@@ -2489,7 +2489,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     const bool use_decode_graph =
         !cparams.training &&
-        !moe_cache &&
+        !(moe_cache && moe_cache->borrow_active()) && // the banks of a borrowed group are in the compute buffer, another graph overwrites them
         !sampler_inputs &&
         sched != nullptr &&
         ubatch.n_tokens >= 1 &&

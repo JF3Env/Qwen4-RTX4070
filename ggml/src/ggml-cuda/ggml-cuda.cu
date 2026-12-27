@@ -628,17 +628,17 @@ ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
 }
 
 ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_ptr, int64_t time_now) {
-    // Give all cached graphs 10s to be reused after an idle period, without updating each graph.
-    if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 10'000'000) {
-        next_graph_eviction_time = time_now + 10'000'000;
+    // Give all cached graphs 120s to be reused after an idle period, without updating each graph.
+    if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 120'000'000) {
+        next_graph_eviction_time = time_now + 120'000'000;
     }
     last_graph_use_time = time_now;
 
-    // Sweep every 5s during active use, evicting graphs unused for at least 10s.
+    // Sweep every 5s during active use, evicting graphs unused for at least 120s.
     if (time_now >= next_graph_eviction_time) {
         next_graph_eviction_time = time_now + 5'000'000;
         for (auto it = cuda_graphs.begin(); it != cuda_graphs.end(); ) {
-            if (it->first != first_node_ptr && time_now - it->second->last_used_time >= 10'000'000) {
+            if (it->first != first_node_ptr && time_now - it->second->last_used_time >= 120'000'000) {
                 it = cuda_graphs.erase(it);
             } else {
                 ++it;
@@ -648,14 +648,14 @@ ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_
 
     auto it = cuda_graphs.find(first_node_ptr);
     if (it == cuda_graphs.end()) {
-        constexpr size_t max_cached_graphs = 4;
+        constexpr size_t max_cached_graphs = 32; // 8 batch sizes with their variants, and the drafter
         if (cuda_graphs.size() >= max_cached_graphs) {
-            auto oldest = cuda_graphs.begin();
-            for (auto it2 = std::next(oldest); it2 != cuda_graphs.end(); ++it2) {
-                if (it2->second->last_used_time < oldest->second->last_used_time) {
-                    oldest = it2;
-                }
-            }
+            // the graphs without a capture go first: a prompt has many of them, and a new capture takes longer than a decode step
+            auto oldest = std::min_element(cuda_graphs.begin(), cuda_graphs.end(), [](const auto & a, const auto & b) {
+                const bool captured_a = !a.second->instances.empty();
+                const bool captured_b = !b.second->instances.empty();
+                return captured_a != captured_b ? captured_b : a.second->last_used_time < b.second->last_used_time;
+            });
             cuda_graphs.erase(oldest);
         }
         it = cuda_graphs.emplace(first_node_ptr, std::make_unique<ggml_cuda_graph>()).first;
