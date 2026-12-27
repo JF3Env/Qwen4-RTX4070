@@ -1179,8 +1179,6 @@ private:
 
     bool sleeping = false;
 
-    int64_t t_last_load_progress_ms = 0;
-
     // keeps the prompts for the next start, the idle slots included
     void flush_prompt_cache() {
         if (!prompt_cache || !prompt_cache->disk) {
@@ -1262,13 +1260,10 @@ private:
             mparams.image_max_tokens = params_base.image_max_tokens;
             mparams.batch_max_tokens = params_base.mtmd_batch_max_tokens;
             mparams.media_marker     = media_marker.c_str();
-            // progress callback
-            mparams.progress_callback           = load_progress_callback;
-            mparams.progress_callback_user_data = &load_progress_mmproj;
         }
 
-        // get the memory usage of mmproj, also used to check image_max_tokens against n_ubatch
-        mtmd_memory_usage mmproj_usage = {{}, -1, false};
+        // get the memory usage of mmproj, used by the fit
+        mtmd_memory_usage mmproj_usage = {{}, -1};
         int64_t mmproj_usage_t_us = 0;
         if (has_mmproj) {
             int64_t t_start = ggml_time_us();
@@ -1308,12 +1303,6 @@ private:
         // it is created with the target context as its ctx_other below (common_speculative_init_from_params)
         params_base.speculative.draft.ctx_paired = true;
 
-        // attach a progress callback
-        {
-            params_base.load_progress_callback = load_progress_callback;
-            params_base.load_progress_callback_user_data = &load_progress_text;
-        }
-
         llama_init = common_init_from_params(params_base);
 
         model_tgt = llama_init->model();
@@ -1344,16 +1333,9 @@ private:
         add_bos_token = llama_vocab_get_add_bos(vocab);
 
         if (has_spec) {
-            // spec_mtp doesn't use load a model internally, so we report 0.0 and 1.0 manually
-            load_progress_callback(0.0f, &load_progress_spec);
-            load_progress_spec.t_last_load_progress_ms = 0;  // reset so internal cbs aren't delayed
 
             {
                 common_params params_dft = common_base_params_to_speculative(params_base);
-
-                // progress callback
-                params_dft.load_progress_callback           = load_progress_callback;
-                params_dft.load_progress_callback_user_data = &load_progress_spec;
 
                 spec_init = common_speculative_init_from_params(params_dft, model_tgt, ctx_tgt);
                 model_dft = spec_init->model();
@@ -1373,29 +1355,11 @@ private:
                 params_base.speculative.draft.ctx_dft = ctx_dft;
             }
 
-            load_progress_callback(1.0f, &load_progress_spec);
         }
 
         if (has_mmproj) {
             if (!is_resume) {
                 mtmd_helper_log_set(common_log_default_callback, nullptr);
-            }
-
-            // the image must fit in one ubatch if the model needs non-causal attention on it
-            // a non-causal model also has the text of the prompt in that ubatch, leave half of it to the text
-            {
-                const int n_ubatch = llama_n_ubatch(ctx_tgt);
-                const bool is_mixed = use_mixed_batch();
-                if (is_mixed || mmproj_usage.use_non_causal) {
-                    const int n_max = is_mixed ? n_ubatch / 2 : n_ubatch;
-                    if (mmproj_usage.image_max_tokens > n_max) {
-                        SRV_WRN("cap image_max_tokens (original=%d) to %d (n_ubatch = %d) because %s\n", mmproj_usage.image_max_tokens, n_max, n_ubatch,
-                                is_mixed ? "the model processes the prompt in one ubatch" : "model needs non-causal attention on image");
-                        SRV_WRN("%s\n", "increase n_ubatch (-ub) to increase vision token budget");
-                        mparams.image_max_tokens = n_max;
-                        mparams.image_min_tokens = std::min(mparams.image_min_tokens, n_max);
-                    }
-                }
             }
 
             mctx = mtmd_init_from_file(mmproj_path.c_str(), model_tgt, mparams);
@@ -1421,10 +1385,7 @@ private:
             }
         }
 
-        mtmd_cap = mtmd_helper_get_capabilities(model_tgt, mctx);
-        // the helper only knows about the built-in video decoder
-        mtmd_cap.video = mtmd_cap.video || (mtmd_cap.vision && init_opt.video_params.decoder != nullptr);
-
+        mtmd_cap = mtmd_helper_get_capabilities(mctx);
         if (!llama_memory_can_shift(llama_get_memory(ctx_tgt))) {
             if (params_base.ctx_shift) {
                 params_base.ctx_shift = false;
@@ -1835,7 +1796,6 @@ private:
             info.is_paused = slot.state == SLOT_STATE_PREEMPTED;
             info.is_alora = lora_all_alora(slot.lora);
             info.is_text_only = slot.prompt.tokens.n_media() == 0;
-            info.audio_wait = slot.audio_wait;
             info.preempt_epoch = slot.preempt_epoch;
             info.n_preempt_tokens = (int32_t) slot.preempt_tokens.size();
 
@@ -2613,24 +2573,6 @@ private:
     // Functions to process the task
     //
 
-    // tokenize the input if it's set by CLI, return false on error
-    bool tokenize_cli_input(server_task & task) {
-        try {
-            auto & prompt = task.cli_prompt;
-            if (mctx != nullptr) {
-                task.tokens = process_mtmd_prompt(mctx, prompt, task.cli_files, init_opt);
-            } else {
-                task.tokens = std::move(tokenize_input_prompts(vocab, mctx, prompt, true, true, init_opt)[0]);
-            }
-            task.cli_prompt.clear();
-            task.cli_files.clear();
-        } catch (const std::exception & e) {
-            send_error(task, std::string("Failed to format input: ") + e.what(), ERROR_TYPE_INVALID_REQUEST);
-            return false;
-        }
-        return true;
-    }
-
     std::vector<server_slot *> get_free_slots(size_t n_slots_needed, int exclude_id_slot) {
         std::vector<server_slot *> free_slots;
         for (int id : slot_sched.get_free_slots(get_slot_infos(), n_slots_needed, exclude_id_slot)) {
@@ -2996,14 +2938,6 @@ private:
             case SERVER_TASK_TYPE_EMBEDDING:
             case SERVER_TASK_TYPE_RERANK:
                 {
-                    // special case: if input is provided via CLI, tokenize it first
-                    // otherwise, no need to tokenize as it's already done inside the HTTP thread
-                    if (task.cli) {
-                        if (!tokenize_cli_input(task)) {
-                            break;
-                        }
-                    }
-
                     const int id_task = task.id;
 
                     const auto plan = slot_sched.select(get_slot_infos(), task, get_task_lora(task), prompt_cache.get());
@@ -4189,13 +4123,6 @@ private:
                             ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ||
                             n_swa > 0);
 
-                    // TODO: do the same for all models, then remove process_mtmd_chunk()
-                    if (use_mixed_batch() && !slot.can_split() && input_tokens.has_mtmd) {
-                        if (!add_prompt_mixed(slot)) {
-                            return;
-                        }
-                    }
-
                     bool has_mtmd = false;
 
                     // check if we should process the mtmd chunk
@@ -4376,60 +4303,6 @@ private:
                 }
             });
         }
-    }
-
-    // see https://github.com/ggml-org/llama.cpp/pull/29969
-    // TODO @ngxson : maybe remove this once we use "mixed" batch everywhere
-    bool use_mixed_batch() const {
-        return !llama_get_memory(ctx_tgt) || !llama_get_causal_attn(ctx_tgt);
-    }
-
-    // add the rest of the prompt to the batch, the mtmd chunks are added as embeddings next to the text tokens
-    // the caller makes sure that it fits in the batch
-    // returns false on error, the slot is then released
-    bool add_prompt_mixed(server_slot & slot) {
-        const auto & input_tokens = slot.task->tokens;
-        const auto n_tokens_prev = batch.size();
-
-        while (slot.prompt.n_tokens() < slot.task->n_tokens()) {
-            const auto cur_token_idx = slot.prompt.n_tokens();
-            const llama_token cur_tok = input_tokens[cur_token_idx];
-
-            if (cur_tok != LLAMA_TOKEN_NULL) {
-                const bool add_ok = batch.add(slot.id,
-                    cur_tok,
-                    /* pos       = */ slot.prompt.tokens.pos_next(),
-                    /* output    = */ slot.need_embd(),
-                    /* is_prompt = */ true);
-                GGML_ASSERT(add_ok);
-                slot.set_batch_span(batch, cur_token_idx);
-                slot.prompt.tokens.push_back(cur_tok);
-                continue;
-            }
-
-            const auto & chunk = input_tokens.find_chunk(cur_token_idx);
-
-            int32_t res = 0;
-            if (!slot.mbatch.contains(cur_token_idx)) {
-                // encode on the worker thread, so we can still handle metrics tasks
-                queue_tasks.yield_to_queue([&]() {
-                    res = encode_mtmd_chunk(slot, slot.mbatch, cur_token_idx);
-                });
-            }
-
-            const int32_t n_batch_before = batch.size();
-            if (res != 0 || !batch.add_media(slot.id, { slot.mbatch, chunk.get(), slot.prompt.tokens.pos_next(), mtmd_decode_use_mrope(slot.mctx) }, slot.need_embd())) {
-                SLT_ERR(slot, "%s", "failed to process mtmd chunk\n");
-                // the batch must not keep the entries of a released slot
-                batch.truncate(n_tokens_prev);
-                send_error(slot, "failed to process mtmd chunk", ERROR_TYPE_SERVER);
-                slot.release();
-                return false;
-            }
-            slot.prompt.tokens.push_back_placeholder(chunk.get());
-        }
-
-        return true;
     }
 
     // the KV cache is full: pause the request that the scheduler picks so that the others can go on
@@ -5156,11 +5029,6 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
     auto & params = this->params;
 
     res->set_req(&req); // will also set spipe if needed
-
-    if (!ctx_server.has_cap_chat()) {
-        res->error(format_error_response("this server does not support chat/completions", ERROR_TYPE_NOT_SUPPORTED));
-        return res;
-    }
 
     int32_t sse_ping_interval = params.sse_ping_interval;
 

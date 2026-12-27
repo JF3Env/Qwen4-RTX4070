@@ -115,8 +115,7 @@ std::string get_media_marker(bool use_global = true);
 //
 json server_model_architecture_json(
         bool inp_image,
-        bool inp_video,
-        const std::vector<std::string> & output_modalities);
+        bool inp_video);
 
 //
 // lora utils

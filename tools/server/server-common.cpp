@@ -200,7 +200,7 @@ json server_model_architecture_json(
 
     return {
         {"input_modalities",  input_modalities},
-        {"output_modalities", {"text"}},
+        {"output_modalities", json::array({"text"})},
     };
 }
 
