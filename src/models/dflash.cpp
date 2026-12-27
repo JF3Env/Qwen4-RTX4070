@@ -83,14 +83,7 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
     }
     LLAMA_LOG_INFO("%s: DFlash extract_layers = [%s]\n", __func__, layers.c_str());
 
-    ml.get_key(LLM_KV_HYPER_CONNECTION_COUNT, hparams.dsv4_hc_mult, false);
-    if (hparams.dsv4_hc_mult > 0) {
-        load_hparams_dsv4(ml);
-        backbone = hparams.dsv4_hc_single_pass ? BACKBONE_DSV41 : BACKBONE_DSV4;
-    } else if (ml.get_key(LLM_KV_ATTENTION_KV_LORA_RANK, hparams.n_lora_kv, false)) {
-        load_hparams_mistral_large4(ml);
-        backbone = BACKBONE_MISTRAL_LARGE4;
-    } else if (ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false) && hparams.n_swa > 0) {
+    if (ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false) && hparams.n_swa > 0) {
         // optional interleaved sliding-window attention with per-layer pattern array.
         // DFlash has a single rope, so the SWA rope == main rope.
         hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
@@ -142,44 +135,10 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
     // a draft with its own embeddings + head references no target tensors and can run on devices the target does not use (e.g. -devd with a tensor-split target)
     output   = create_tensor(tn(LLM_TENSOR_OUTPUT,     "weight"), { n_embd, n_vocab_draft }, TENSOR_NOT_REQUIRED);
 
-    switch (backbone) {
-        case BACKBONE_BASE:           load_tensors_layers_base();           break;
-        case BACKBONE_DSV4:
-        case BACKBONE_DSV41:          load_tensors_layers_dsv4();           break;
-        case BACKBONE_MISTRAL_LARGE4: load_tensors_layers_mistral_large4(); break;
-    }
-}
-
-llama_memory_i * llama_model_dflash::create_memory(const llama_memory_params & params, const llama_cparams & cparams) const {
-    // DSV4 and ML4 DSpark stages store a single MLA-style K per position (window = the draft ring)
-    if (hparams.dsv4_hc_mult > 0 || hparams.n_lora_kv > 0) {
-        GGML_ASSERT(hparams.swa_type != LLAMA_SWA_TYPE_NONE);
-
-        return new llama_kv_cache_iswa(
-                *this,
-                params.no_alloc,
-                params.type_k,
-                params.type_v,
-                !cparams.flash_attn,
-                cparams.offload_kqv,
-                params.swa_full,
-                cparams.kv_unified,
-                cparams.n_ctx_seq,
-                cparams.n_seq_max,
-                cparams.n_ubatch,
-                nullptr,
-                nullptr,
-                nullptr,
-                nullptr);
-    }
-
-    return llama_model_base::create_memory(params, cparams);
+    load_tensors_layers_base();
 }
 
 uint32_t llama_model_dflash::graph_nodes_per_tensor() const {
-    if (hparams.dsv4_hc_mult > 0) {
-        return 32;
-    }
     if (hparams.dflash_selector_rank > 0) {
         // DFlash2's convolutions and selector are shape work rather than matmuls,
         // so they cost ~8.6 nodes per tensor against ~5.9 for a plain DFlash draft.
@@ -735,12 +694,6 @@ std::unique_ptr<llm_graph_context> llama_model_dflash::build_arch_graph(const ll
             return std::make_unique<graph<true>>(params);
         case LLM_GRAPH_TYPE_DEFAULT:
         case LLM_GRAPH_TYPE_DECODER:
-            switch (backbone) {
-                case BACKBONE_BASE:           break;
-                case BACKBONE_DSV4:           return std::make_unique<graph_dsv4>(params);
-                case BACKBONE_DSV41:          return std::make_unique<graph_dsv41>(params);
-                case BACKBONE_MISTRAL_LARGE4: return std::make_unique<graph_mistral_large4>(params);
-            }
             switch (variant) {
                 case VARIANT_DFLASH:   return std::make_unique<graph_dflash>(params);
                 case VARIANT_DFLASH2:  return std::make_unique<graph_dflash2>(params);

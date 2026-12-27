@@ -52,8 +52,6 @@ struct llama_cparams {
     bool auto_fkpd;
     bool fused_conv_2d_dw;   // use the direct depthwise conv instead of im2col + mul_mat
     bool auto_fcdw;
-    bool fused_out_prod;     // weighted sums as an outer product instead of a transposed copy and mul_mat
-    bool auto_fop;
     bool fused_dflash2_conv; // the local conv of the DFlash2 drafts as one op
     bool auto_fdc;
     bool fused_dflash2_selector; // the scores of their candidate pairs as one op

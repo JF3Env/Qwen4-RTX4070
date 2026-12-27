@@ -3690,10 +3690,6 @@ int ggml_cpu_has_fma(void) {
 #endif
 }
 
-int ggml_cpu_get_rvv_vlen(void) {
-    return 0;
-}
-
 int ggml_cpu_has_f16c(void) {
 #if defined(__F16C__)
     return 1;
