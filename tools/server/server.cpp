@@ -177,7 +177,7 @@ static int server_run(common_params & params, server_signal_thread & signals) {
     server_register_routes(ctx_http, routes);
 
     auto clean_up = [&]() {
-        SRV_INF("%s: cleaning up before exit...\n", __func__);
+        SRV_INF("%s", "cleaning up before exit...\n");
         // stop the session GC first, it finalizes live sessions and wakes pending readers
         server_stream_session_manager_stop();
         ctx_http.stop();

@@ -34,7 +34,6 @@
 #include <unordered_set>
 #include <vector>
 
-
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -54,7 +53,6 @@
 #include <sys/types.h>
 #include <pwd.h>
 #endif
-
 
 #if defined(_MSC_VER)
 #pragma warning(disable: 4244 4267) // possible loss of data
@@ -252,7 +250,6 @@ bool set_process_priority(enum ggml_sched_priority prio) {
 //
 // CLI argument parsing
 //
-
 
 void postprocess_cpu_params(common_cpu_params & cpuparams, const common_cpu_params * role_model) {
     int32_t n_set = 0;
@@ -1134,92 +1131,6 @@ struct common_init_result::impl {
     std::vector<llama_sampler_seq_config> samplers_seq_config;
 };
 
-static const std::map<common_decision_type, std::string> COMMON_DECISION_TYPE_NAMES = {
-    { COMMON_DECISION_TYPE_OPENJEV,        "openjev"       },
-    { COMMON_DECISION_TYPE_LEV,            "lev"           },
-    { COMMON_DECISION_TYPE_KEV,            "kev"           },
-    { COMMON_DECISION_TYPE_NIMBLE,         "nimble"        },
-    { COMMON_DECISION_TYPE_LAYA,           "laya"          },
-    { COMMON_DECISION_TYPE_CLEF,           "clef"          },
-    { COMMON_DECISION_TYPE_PPLX_DECIDER,   "pplx-decider"  },
-    { COMMON_DECISION_TYPE_VLLM_DECISION2, "vllm-decision2" },
-    { COMMON_DECISION_TYPE_VLLM_D3,        "vllm-d3"        },
-    { COMMON_DECISION_TYPE_LFM2_D1,        "lfm2-d1"       },
-    { COMMON_DECISION_TYPE_LFM2_D1_OMNI,   "lfm2-d1-omni"  },
-    { COMMON_DECISION_TYPE_GRANITE_SWITCH, "granite-switch"},
-    { COMMON_DECISION_TYPE_H2O_LIGHTNING,  "h2o-lightning" },
-    { COMMON_DECISION_TYPE_NEMOTRON_DECISION, "nvidia-nemotron-decision" },
-    { COMMON_DECISION_TYPE_MINICPM_OCR_JEV, "openbmb-minicpm-ocr-jev" },
-    { COMMON_DECISION_TYPE_LFM3_D1,        "lfm3-d1"       },
-    { COMMON_DECISION_TYPE_LFM3_D1_OMNI,   "lfm3-d1-omni"  },
-    { COMMON_DECISION_TYPE_CLEF_OMNI,      "cloudflare-clef-omni" },
-    // for future models, ALWAYS add org name prefix to avoid name collisions, e.g. "orgname-modelname"
-};
-
-static common_decision_type common_decision_type_from_string(const std::string & str) {
-    for (const auto & pair : COMMON_DECISION_TYPE_NAMES) {
-        if (pair.second == str) {
-            return pair.first;
-        }
-    }
-    return COMMON_DECISION_TYPE_UNKNOWN;
-}
-
-common_decision_type common_get_decision_type(const struct llama_model * model) {
-    char buf[64];
-    if (llama_model_meta_val_str(model, "general.architecture", buf, sizeof(buf)) < 0) {
-        return COMMON_DECISION_TYPE_NONE;
-    }
-    const std::string key = std::string(buf) + ".decision.type";
-    if (llama_model_meta_val_str(model, key.c_str(), buf, sizeof(buf)) < 0) {
-        return COMMON_DECISION_TYPE_NONE;
-    }
-    return common_decision_type_from_string(buf);
-}
-
-common_gguf_info common_get_gguf_info(const std::string & fname) {
-    common_gguf_info info;
-
-    struct gguf_init_params gguf_params = {
-        /* .no_alloc = */ true,
-        /* .ctx      = */ nullptr,
-    };
-
-    gguf_context_ptr gguf_ctx(gguf_init_from_file(fname.c_str(), gguf_params));
-    if (!gguf_ctx) {
-        return info; // missing or unreadable file
-    }
-
-    const int64_t arch_id = gguf_find_key(gguf_ctx.get(), "general.architecture");
-    if (arch_id < 0 || gguf_get_kv_type(gguf_ctx.get(), arch_id) != GGUF_TYPE_STRING) {
-        return info; // no architecture in the metadata
-    }
-    const std::string arch = gguf_get_val_str(gguf_ctx.get(), arch_id);
-    if (arch.empty()) {
-        return info;
-    }
-
-    const int64_t type_id = gguf_find_key(gguf_ctx.get(), (arch + ".decision.type").c_str());
-    if (type_id < 0) {
-        info.decision_type = COMMON_DECISION_TYPE_NONE;
-    } else if (gguf_get_kv_type(gguf_ctx.get(), type_id) == GGUF_TYPE_STRING) {
-        info.decision_type = common_decision_type_from_string(gguf_get_val_str(gguf_ctx.get(), type_id));
-    }
-
-    // same key and type as the model loader
-    const int64_t ctx_id = gguf_find_key(gguf_ctx.get(), (arch + ".context_length").c_str());
-    if (ctx_id >= 0 && gguf_get_kv_type(gguf_ctx.get(), ctx_id) == GGUF_TYPE_UINT32) {
-        info.n_ctx_train = gguf_get_val_u32(gguf_ctx.get(), ctx_id);
-    }
-
-    // same key as llama_model_chat_template(model, nullptr)
-    info.has_chat_tmpl = gguf_find_key(gguf_ctx.get(), "tokenizer.chat_template") >= 0;
-
-    info.is_enc_dec = gguf_find_key(gguf_ctx.get(), (arch + ".decoder_start_token_id").c_str()) >= 0;
-
-    return info;
-}
-
 void common_moe_cache_fit(common_params & params) {
     if (!params.moe_cache_fit) {
         return;
@@ -1763,38 +1674,6 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     }
 
     const llama_vocab * vocab = llama_model_get_vocab(model);
-
-    // these decision models return a score for each token via the embeddings output
-    // TODO: maybe improve this in the future
-    const auto decision_type = common_get_decision_type(model);
-    // minicpm-ocr-jev reads its class scores from the pooled output, the pooling type is the one of the GGUF
-    if (decision_type == COMMON_DECISION_TYPE_LAYA || decision_type == COMMON_DECISION_TYPE_KEV || decision_type == COMMON_DECISION_TYPE_CLEF ||
-        decision_type == COMMON_DECISION_TYPE_CLEF_OMNI ||
-        decision_type == COMMON_DECISION_TYPE_LFM2_D1_OMNI || decision_type == COMMON_DECISION_TYPE_VLLM_DECISION2 ||
-        decision_type == COMMON_DECISION_TYPE_MINICPM_OCR_JEV) {
-        const auto pooling_type = decision_type == COMMON_DECISION_TYPE_MINICPM_OCR_JEV ? LLAMA_POOLING_TYPE_UNSPECIFIED : LLAMA_POOLING_TYPE_NONE;
-
-        params.embedding    = true;
-        params.pooling_type = pooling_type;
-
-        cparams.embeddings            = true;
-        cparams.pooling_type          = pooling_type;
-        cparams.n_outputs_max         = cparams.n_batch;
-        cparams.n_outputs_max_per_seq = 1;
-
-        LOG_INF("%s", "decision model reads the embeddings output, enabling embedding mode\n");
-    }
-
-    // 0 is n_batch
-    if ((decision_type == COMMON_DECISION_TYPE_LFM3_D1 || decision_type == COMMON_DECISION_TYPE_LFM3_D1_OMNI) && cparams.n_outputs_max != 0) {
-        cparams.n_outputs_max = std::max(cparams.n_outputs_max, (uint32_t) COMMON_DECISION_LFM3_D1_MAX_OUTPUTS);
-    }
-
-    if (llama_model_classifier_free_guidance(model)) {
-        params.kv_unified   = true;
-        cparams.kv_unified  = true;
-        cparams.n_seq_max  *= 2;
-    }
 
     // embeddings need the whole batch in one ubatch, so n_batch must not be larger than n_ubatch
     // (server.cpp does this check for --embedding, but before the model is loaded)

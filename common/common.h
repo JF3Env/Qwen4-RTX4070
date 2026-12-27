@@ -22,7 +22,6 @@
 #include <cstdio>
 #include <new>
 
-
 #if defined(_WIN32) && !defined(_WIN32_WINNT)
 #define _WIN32_WINNT 0x0A00
 #endif
@@ -89,32 +88,10 @@ int32_t common_cpu_get_num_math();
 //
 
 enum llama_example {
-    LLAMA_EXAMPLE_BATCHED,
-    LLAMA_EXAMPLE_DEBUG,
     LLAMA_EXAMPLE_COMMON,
-    LLAMA_EXAMPLE_SPECULATIVE,
-    LLAMA_EXAMPLE_COMPLETION,
-    LLAMA_EXAMPLE_CLI,
-    LLAMA_EXAMPLE_EMBEDDING,
-    LLAMA_EXAMPLE_PERPLEXITY,
-    LLAMA_EXAMPLE_RETRIEVAL,
-    LLAMA_EXAMPLE_PASSKEY,
-    LLAMA_EXAMPLE_IMATRIX,
-    LLAMA_EXAMPLE_BENCH,
     LLAMA_EXAMPLE_SERVER,
-    LLAMA_EXAMPLE_CVECTOR_GENERATOR,
-    LLAMA_EXAMPLE_EXPORT_LORA,
-    LLAMA_EXAMPLE_MTMD,
-    LLAMA_EXAMPLE_LOOKUP,
-    LLAMA_EXAMPLE_PARALLEL,
-    LLAMA_EXAMPLE_TTS,
-    LLAMA_EXAMPLE_DIFFUSION,
-    LLAMA_EXAMPLE_FINETUNE,
-    LLAMA_EXAMPLE_FIT_PARAMS,
-    LLAMA_EXAMPLE_RESULTS,
-    LLAMA_EXAMPLE_EXPORT_GRAPH_OPS,
-    LLAMA_EXAMPLE_DOWNLOAD,
-    LLAMA_EXAMPLE_TOKENIZE,
+    LLAMA_EXAMPLE_PERPLEXITY,
+    LLAMA_EXAMPLE_IMATRIX,
 
     LLAMA_EXAMPLE_COUNT,
 };
@@ -177,8 +154,6 @@ enum common_params_sampling_config : uint64_t {
 
 enum common_speculative_type {
     COMMON_SPECULATIVE_TYPE_NONE,           // no speculative decoding
-    COMMON_SPECULATIVE_TYPE_DRAFT_SIMPLE,   // standalone draft model speculative decoding
-    COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3,   // Eagle3 speculative decoding
     COMMON_SPECULATIVE_TYPE_DRAFT_MTP,      // Multi-token prediction
     COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,   // DFlash speculative decoding
     COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK,   // DSpark speculative decoding (DFlash + Markov head)
@@ -452,7 +427,6 @@ struct common_params_speculative {
 
         for (const auto t : types) {
             if (t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP     ||
-                t == COMMON_SPECULATIVE_TYPE_DRAFT_EAGLE3  ||
                 t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH  ||
                 t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK  ||
                 t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2 ||
@@ -500,7 +474,6 @@ enum common_reasoning_format {
     // in most cases, use COMMON_REASONING_FORMAT_AUTO
     // see: https://github.com/ggml-org/llama.cpp/pull/15408
 };
-
 
 struct lr_opt {
     float    lr0          = 1e-5; // learning rate at first epoch
@@ -724,7 +697,7 @@ struct common_params {
     int32_t kv_unified_per_slot = 0;     // max context per parallel slot; 0 = unset
     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
-    bool    cache_ram_explicit  = false; // set by --cache-ram, decision models disable the cache otherwise
+    bool    cache_ram_explicit  = false; // set by --cache-ram
     std::string cache_disk_path;             // directory of the disk prompt cache, empty = disabled
     int32_t cache_disk_max_size_mib = -1;       // -1 = no limit
     int32_t cache_disk_min_tokens = 1024;          // shorter prompts are not saved to disk
@@ -1056,46 +1029,6 @@ bool common_is_tty(FILE * file);
 //
 
 struct common_sampler;
-
-// typed decision models, see "<arch>.decision.type" in the model metadata
-enum common_decision_type {
-    COMMON_DECISION_TYPE_NONE,    // not a decision model
-    COMMON_DECISION_TYPE_OPENJEV, // logits of one label token per option, read at the last prompt token
-    COMMON_DECISION_TYPE_LEV,     // same as openjev, noul is read from a rating scale
-    COMMON_DECISION_TYPE_KEV,     // dot product of the hidden states of the last token and of one end token per option
-    COMMON_DECISION_TYPE_NIMBLE,  // same as openjev, the prompt lists all the questions of the request
-    COMMON_DECISION_TYPE_LAYA,    // score of one marker token per option, read from the embeddings output
-    COMMON_DECISION_TYPE_CLEF,    // all questions in one prompt, score of option i read from the embeddings output at row i
-    COMMON_DECISION_TYPE_PPLX_DECIDER, // same as openjev, label codes of 1 or 2 letters
-    COMMON_DECISION_TYPE_VLLM_DECISION2, // score of each option read from the embeddings output, the options of a question are marked in the batch
-    COMMON_DECISION_TYPE_VLLM_D3, // same as pplx-decider, non-causal attention
-    COMMON_DECISION_TYPE_LFM2_D1, // same as openjev, the labels depend on the question type
-    COMMON_DECISION_TYPE_LFM2_D1_OMNI, // same as laya, other prompt layout
-    COMMON_DECISION_TYPE_GRANITE_SWITCH, // same as openjev, run by the decision aLoRA of granite switch
-    COMMON_DECISION_TYPE_H2O_LIGHTNING, // same as openjev, the labels are read after an answer prefill
-    COMMON_DECISION_TYPE_MINICPM_OCR_JEV, // one score per class, the pooled embeddings output of the last token
-    COMMON_DECISION_TYPE_LFM3_D1,       // same as lfm2-d1, non-causal, label codes A..Z then AA, AB..
-    COMMON_DECISION_TYPE_LFM3_D1_OMNI,  // same as lfm3-d1
-    COMMON_DECISION_TYPE_CLEF_OMNI,     // same as clef, with audio input and no video input
-    COMMON_DECISION_TYPE_NEMOTRON_DECISION, // option logits at the final mask of a bidirectional read
-    COMMON_DECISION_TYPE_UNKNOWN, // a decision model of a type that is not supported
-};
-
-// lfm3-d1: max questions packed in one prompt, and max positions their answers are read at
-#define COMMON_DECISION_LFM3_D1_SET_SIZE    16
-#define COMMON_DECISION_LFM3_D1_MAX_OUTPUTS 256
-
-common_decision_type common_get_decision_type(const struct llama_model * model);
-
-// metadata of a GGUF file, read without loading the model
-struct common_gguf_info {
-    common_decision_type decision_type = COMMON_DECISION_TYPE_UNKNOWN; // UNKNOWN if the file is missing, unreadable, or invalid
-    uint32_t             n_ctx_train   = 0;                            // 0 if unknown
-    bool                 has_chat_tmpl = false;                        // has the default tokenizer.chat_template
-    bool                 is_enc_dec    = false;                        // encoder-decoder model, it has a decoder start token
-};
-
-common_gguf_info common_get_gguf_info(const std::string & fname);
 
 // note: defines the model, context, samplers, ets. lifetimes
 struct common_init_result {

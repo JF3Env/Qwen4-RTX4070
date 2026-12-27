@@ -10,11 +10,6 @@
 #include <cstring>
 #include <memory>
 
-// pseudo-env variable to identify preset-only arguments
-#define COMMON_ARG_PRESET_LOAD_ON_STARTUP    "__PRESET_LOAD_ON_STARTUP"
-#define COMMON_ARG_PRESET_STOP_TIMEOUT       "__PRESET_STOP_TIMEOUT"
-#define COMMON_ARG_PRESET_DEDUP_CACHE_MODELS "__PRESET_DEDUP_CACHE_MODELS"
-
 //
 // CLI argument parsing
 //
@@ -23,7 +18,6 @@ ggml_type common_parse_kv_cache_type(const std::string & value);
 
 struct common_arg {
     std::set<enum llama_example> examples = {LLAMA_EXAMPLE_COMMON};
-    std::set<enum llama_example> excludes = {};
     std::vector<const char *> args;
     std::vector<const char *> args_neg;  // for negated args like --no-xxx
     const char * value_hint   = nullptr; // help text or example for arg value
@@ -32,7 +26,6 @@ struct common_arg {
     std::string help;
     bool is_sampling = false; // is current arg a sampling param?
     bool is_spec = false; // is current arg a speculative decoding param?
-    bool is_preset_only = false; // is current arg preset-only (not treated as CLI arg)
     void (*handler_void)   (common_params & params) = nullptr;
     void (*handler_string) (common_params & params, const std::string &) = nullptr;
     void (*handler_str_str)(common_params & params, const std::string &, const std::string &) = nullptr;
@@ -78,13 +71,10 @@ struct common_arg {
     ) : args(args), value_hint(value_hint), value_hint_2(value_hint_2), help(help), handler_str_str(handler) {}
 
     common_arg & set_examples(std::initializer_list<enum llama_example> examples);
-    common_arg & set_excludes(std::initializer_list<enum llama_example> excludes);
     common_arg & set_env(const char * env);
     common_arg & set_sampling();
     common_arg & set_spec();
-    common_arg & set_preset_only();
     bool in_example(enum llama_example ex);
-    bool is_exclude(enum llama_example ex);
     bool get_value_from_env(std::string & output) const;
     bool has_value_from_env() const;
     std::string to_string() const;
@@ -131,14 +121,6 @@ bool common_params_parse(int argc, char ** argv, common_params & params, llama_e
 // load all backends and print the list of available (non-CPU) devices to stdout
 void common_print_available_devices();
 
-// parse input arguments from CLI into a map
-bool common_params_to_map(int argc, char ** argv, llama_example ex, std::map<common_arg, std::string> & out_map);
-
-// populate preset-only arguments
-// these arguments are not treated as command line arguments
-// see: https://github.com/ggml-org/llama.cpp/issues/18163
-void common_params_add_preset_options(std::vector<common_arg> & args);
-
 struct common_models_handler {
     common_download_hf_plan plan;
     common_download_hf_plan plan_spec;
@@ -146,10 +128,7 @@ struct common_models_handler {
 };
 
 // initialize downloading opts and hf_plan if needed, but does not download anything yet
-common_models_handler common_models_handler_init(const common_params & params, llama_example curr_ex);
-
-// check if the model is a preset repo (i.e. has a preset file)
-bool common_models_handler_is_preset_repo(const common_models_handler & handler);
+common_models_handler common_models_handler_init(const common_params & params, llama_example ex);
 
 // the cache path a model downloaded from a plain url is stored at
 std::string common_get_default_local_path(const std::string & url);

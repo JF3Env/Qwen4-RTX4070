@@ -294,13 +294,7 @@ struct common_sampler * common_sampler_init(
     std::vector<llama_sampler *> samplers;
 
     const std::string & grammar_str = common_grammar_value(params.grammar);
-    if (grammar_str.compare(0, 11, "%llguidance") == 0) {
-#ifdef LLAMA_USE_LLGUIDANCE
-        grmr = llama_sampler_init_llg(vocab, "lark", grammar_str.c_str());
-#else
-        throw std::runtime_error("failed to parse grammar: llguidance is not enabled");
-#endif // LLAMA_USE_LLGUIDANCE
-    } else {
+    {
         std::vector<std::string> trigger_patterns;
         std::vector<llama_token> trigger_tokens;
         for (const auto & trigger : params.grammar_triggers) {

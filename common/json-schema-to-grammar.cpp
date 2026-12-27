@@ -1062,14 +1062,7 @@ public:
     }
 };
 
-std::string json_schema_to_grammar(const common_json & schema, bool force_gbnf) {
-#ifdef LLAMA_USE_LLGUIDANCE
-    if (!force_gbnf) {
-        return "%llguidance {}\nstart: %json " + schema.dump();
-    }
-#else
-    (void)force_gbnf;
-#endif // LLAMA_USE_LLGUIDANCE
+std::string json_schema_to_grammar(const common_json & schema) {
     try {
         return json_schema_to_grammar(common_chat_schema_from_json(schema));
     } catch (const std::runtime_error & e) {

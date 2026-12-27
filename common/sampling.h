@@ -134,9 +134,6 @@ void common_sampling_add_preserved_tokens(common_params_sampling & sampling, con
 // add grammar triggers, a trigger word that is a single token becomes a token trigger and must be a preserved token
 void common_sampling_add_grammar_triggers(common_params_sampling & sampling, const llama_vocab * vocab, std::vector<common_grammar_trigger> triggers);
 
-llama_sampler * llama_sampler_init_llg(const llama_vocab * vocab,
-                const char * grammar_kind, const char * grammar_data);
-
 struct common_sampler_deleter {
     void operator()(common_sampler * s) { common_sampler_free(s); }
 };

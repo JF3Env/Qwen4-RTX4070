@@ -3,7 +3,6 @@
 #include "chat-auto-parser-helpers.h"
 #include "chat-auto-parser.h"
 #include "chat-peg-parser.h"
-#include "chat-tts-norm.h"
 #include "common.h"
 #include "ggml.h"
 #include "json-schema-to-grammar.h"
@@ -319,8 +318,6 @@ struct common_chat_templates {
     common_peg_tokens specials;
     std::unique_ptr<common_chat_template> template_default;  // always set (defaults to chatml)
     std::unique_ptr<common_chat_template> template_tool_use;
-    std::unique_ptr<common_chat_template> template_tts;  // the prompt of a text to speak
-    std::shared_ptr<common_tts_dicts> tts_dicts;         // dictionaries of the model for tts_dict(), by name
 };
 
 bool common_chat_tool_choice::allows(const std::string & name) const {
@@ -634,50 +631,6 @@ static json render_message_to_json(const std::vector<common_chat_msg> & msgs, co
     return messages_inp_normalizer(c).normalize(messages);
 }
 
-// DeepSeek V4.1 reads non-OpenAI message keys and joins content blocks with "\n\n" around images,
-// so keep media markers as separate text parts and restore the extra keys
-static json render_message_to_json_deepseek_v4_1(const std::vector<common_chat_msg> & msgs, const jinja::caps & c) {
-    json messages = json::array();
-    for (const auto & msg : msgs) {
-        json jmsg;
-        if (msg.contains_media() && msg.content.empty()) {
-            common_chat_msg typed = msg;
-            for (auto & part : typed.content_parts) {
-                part.type = "text";
-            }
-            jmsg = typed.to_json_oaicompat(/* concat_typed_text= */ false);
-        } else {
-            jmsg = msg.to_json_oaicompat(/* concat_typed_text= */ false);
-        }
-        if (!msg.extra_json.empty()) {
-            const json extra = json::parse(msg.extra_json);
-            for (const auto & [k, v] : extra.items()) {
-                if (k == "__tool_call_extras") {
-                    if (!jmsg.contains("tool_calls")) {
-                        continue;
-                    }
-                    auto & tcs = jmsg.at("tool_calls");
-                    for (size_t i = 0; i < tcs.size() && i < v.size(); i++) {
-                        for (const auto & [tk, tv] : v[i].items()) {
-                            if (tk == "function") {
-                                for (const auto & [fk, fv] : tv.items()) {
-                                    tcs[i]["function"][fk] = fv;
-                                }
-                            } else {
-                                tcs[i][tk] = tv;
-                            }
-                        }
-                    }
-                } else if (!jmsg.contains(k)) {
-                    jmsg[k] = v;
-                }
-            }
-        }
-        messages.push_back(std::move(jmsg));
-    }
-    return messages_inp_normalizer(c).normalize(messages);
-}
-
 // DEPRECATED: only used in tests
 json common_chat_msgs_to_json_oaicompat(const std::vector<common_chat_msg> & msgs, bool concat_typed_text) {
     jinja::caps c;
@@ -879,171 +832,6 @@ bool common_chat_templates_was_explicit(const struct common_chat_templates * tmp
     return tmpls->has_explicit_template;
 }
 
-// renders a task template (e.g. "tts") with the given variables
-static std::string common_chat_template_render(const common_chat_template & tmpl, const json & vars, const std::shared_ptr<common_tts_dicts> & tts_dicts,
-                                               const common_tts_g2p & g2p = nullptr) {
-    jinja::context ctx(tmpl.source());
-    // text normalization helpers: tts_norm_scan(), tts_norm_sub(), tts_dict() and tts_g2p(), see docs/tts-norm-patterns.md
-    common_chat_tts_norm_add_builtins(ctx, tts_dicts, g2p);
-    jinja::global_from_json(ctx, vars, false);
-    ctx.set_val("bos_token", jinja::mk_val<jinja::value_string>(tmpl.bos_token()));
-    ctx.set_val("eos_token", jinja::mk_val<jinja::value_string>(tmpl.eos_token()));
-    jinja::runtime runtime(ctx);
-    return jinja::runtime::gather_string_parts(runtime.execute(tmpl.prog))->as_string().str();
-}
-
-// LFM3 format detection: template renders deferred tools inside <additional_tools>...</additional_tools>
-static bool is_lfm3_template(const std::string & src) {
-    return src.find("<additional_tools>") != std::string::npos;
-}
-
-static std::string string_lower(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char) std::tolower(c); });
-    return s;
-}
-
-// VibeVoice-ASR: default system prompt of the template written by the converter
-static bool is_vibevoice_asr_template(const std::string & src) {
-    return src.find("transcribes audio input into text output in JSON format") != std::string::npos;
-}
-
-// Qwen3-ASR: the template marks the transcript boundary with <asr_text>
-static bool is_qwen3_asr_template(const std::string & src) {
-    return src.find("<asr_text>") != std::string::npos;
-}
-
-// Cohere Transcribe 2: the decoder prompt, the system turn selects the transcript mode and the language
-static bool is_cohere_asr_template(const std::string & src) {
-    return src.find("<|startofcontext|><|startoftranscript|>") != std::string::npos;
-}
-
-// Qwen3-ASR: language code or name -> name of a supported language, empty if not supported
-static std::string qwen3_asr_language_name(const std::string & language) {
-    static const std::map<std::string, std::string> names = {
-        { "ar", "Arabic" }, { "cs", "Czech" }, { "da", "Danish" }, { "de", "German" }, { "el", "Greek" },
-        { "en", "English" }, { "es", "Spanish" }, { "fa", "Persian" }, { "fi", "Finnish" }, { "fil", "Filipino" },
-        { "fr", "French" }, { "hi", "Hindi" }, { "hu", "Hungarian" }, { "id", "Indonesian" }, { "it", "Italian" },
-        { "ja", "Japanese" }, { "ko", "Korean" }, { "mk", "Macedonian" }, { "ms", "Malay" }, { "nl", "Dutch" },
-        { "pl", "Polish" }, { "pt", "Portuguese" }, { "ro", "Romanian" }, { "ru", "Russian" }, { "sv", "Swedish" },
-        { "th", "Thai" }, { "tl", "Filipino" }, { "tr", "Turkish" }, { "vi", "Vietnamese" }, { "yue", "Cantonese" },
-        { "zh", "Chinese" },
-    };
-    // "en-US" -> "en"
-    const std::string lang = string_lower(language.substr(0, language.find_first_of("-_")));
-    const auto it = names.find(lang);
-    if (it != names.end()) {
-        return it->second;
-    }
-    for (const auto & [code, name] : names) {
-        if (string_lower(name) == lang) {
-            return name;
-        }
-    }
-    return "";
-}
-
-// LFM3-Audio: language code -> name
-static std::string lfm3_language_name(const std::string & language) {
-    static const std::map<std::string, std::string> names = {
-        { "ar", "Arabic" }, { "da", "Danish" }, { "de", "German" }, { "el", "Greek" }, { "en", "English" },
-        { "es", "Spanish" }, { "fi", "Finnish" }, { "fr", "French" }, { "he", "Hebrew" }, { "it", "Italian" },
-        { "ja", "Japanese" }, { "ko", "Korean" }, { "nl", "Dutch" }, { "pl", "Polish" }, { "pt", "Portuguese" },
-        { "sv", "Swedish" }, { "tr", "Turkish" }, { "zh", "Chinese" },
-    };
-    const auto it = names.find(string_lower(language));
-    return it != names.end() ? it->second : language;
-}
-
-// LFM3-Audio: no language = auto detect
-static std::string lfm3_asr_system_prompt(const std::string & language) {
-    if (language.empty()) {
-        return "Perform ASR.";
-    }
-    return "Perform ASR in " + lfm3_language_name(language) + ".";
-}
-
-common_chat_prompt_preset common_chat_get_asr_prompt(const common_chat_templates * chat_templates, const std::string & language,
-                                                     double audio_length, const std::string & context) {
-    common_chat_prompt_preset asr_preset;
-    asr_preset.system = "";
-    asr_preset.user   = "Transcribe audio to text";
-
-    if (chat_templates && chat_templates->template_default) {
-        const std::string src = chat_templates->template_default->source();
-        if (is_lfm2_template(src)) {
-            asr_preset.system = "Perform ASR.";
-            asr_preset.user   = "";
-        } else if (is_lfm3_template(src)) {
-            asr_preset.system = lfm3_asr_system_prompt(language);
-            asr_preset.user   = "";
-            asr_preset.has_language = true;
-        } else if (is_vibevoice_asr_template(src)) {
-            // without the audio length the model does not know where the audio ends and loops
-            const char * keys = "transcribe it with these keys: Start time, End time, Speaker ID, Content";
-            if (context.empty()) {
-                asr_preset.user = string_format("\nThis is a %.2f seconds audio, please %s", audio_length, keys);
-            } else {
-                asr_preset.user = string_format("\nThis is a %.2f seconds audio, with extra info: %s\n\nPlease %s", audio_length, context.c_str(), keys);
-                asr_preset.has_context = true;
-            }
-            asr_preset.media_first        = true;
-            asr_preset.needs_audio_length = true;
-        } else if (is_qwen3_asr_template(src)) {
-            // Context belongs in the system turn and the user turn is audio only.
-            // A known language starts the answer, as the model would write it; else the model detects it.
-            asr_preset.system       = context;
-            asr_preset.user         = "";
-            asr_preset.has_context  = true;
-            asr_preset.has_language = true;
-            const std::string name = language.empty() ? "" : qwen3_asr_language_name(language);
-            if (!name.empty()) {
-                asr_preset.assistant_prefix = "language " + name + "<asr_text>";
-            }
-        } else if (is_cohere_asr_template(src)) {
-            // no language = auto detect, the model takes no context
-            asr_preset.system       = "<|verbatim|><|" + (language.empty() ? std::string("unklang") : string_lower(language)) + "|>";
-            asr_preset.user         = "";
-            asr_preset.has_context  = true;
-            asr_preset.has_language = true;
-        }
-    }
-
-    return asr_preset;
-}
-
-std::string common_chat_get_tts_prompt(const common_chat_templates * chat_templates, const std::string & text,
-                                       const std::string & language, const std::string & voice, const common_tts_g2p & g2p) {
-    if (!chat_templates || !chat_templates->template_tts) {
-        return "";
-    }
-    return common_chat_template_render(*chat_templates->template_tts, {
-        {"messages", json::array({{{"role", "user"}, {"content", text}}})},
-        {"language", language},
-        {"voice",    voice},
-    }, chat_templates->tts_dicts, g2p);
-}
-
-std::string common_chat_get_speech_system_prompt(const common_chat_templates * chat_templates,
-                                                 const std::string & language, const std::string & voice) {
-    if (!chat_templates || !chat_templates->template_default || !is_lfm3_template(chat_templates->template_default->source())) {
-        return "";
-    }
-    // same voices as the "tts" template
-    const std::string v = string_lower(voice);
-    const bool has_voice = v == "female" || v == "male";
-    if (language.empty() && !has_voice) {
-        return "";
-    }
-    std::string out = "Speak";
-    if (!language.empty()) {
-        out += " in " + lfm3_language_name(language);
-    }
-    if (has_voice) {
-        out += " using a " + v + " voice";
-    }
-    return out + ".";
-}
-
 std::string common_chat_templates_source(const struct common_chat_templates * tmpls, const std::string & variant) {
     if (!variant.empty()) {
         if (variant == "tool_use") {
@@ -1143,35 +931,6 @@ common_chat_templates_ptr common_chat_templates_init(const struct llama_model * 
             tmpls->template_tool_use = std::make_unique<common_chat_template>(template_tool_use_src, token_bos, token_eos);
         } catch (const std::exception & e) {
             LOG_ERR("%s: failed to parse tool use chat template (ignoring it): %s\n", __func__, e.what());
-        }
-    }
-    // task templates of the model, kept with a chat template override
-    if (model) {
-        if (const char * src = llama_model_chat_template(model, "tts")) {
-            try {
-                tmpls->template_tts = std::make_unique<common_chat_template>(src, token_bos, token_eos);
-            } catch (const std::exception & e) {
-                LOG_ERR("%s: failed to parse the tts chat template (ignoring it): %s\n", __func__, e.what());
-            }
-        }
-        // dictionaries for tts_dict(), listed by name in tokenizer.tts_dicts
-        tmpls->tts_dicts = std::make_shared<common_tts_dicts>();
-        for (int32_t i = 0; i < llama_model_meta_arr_n(model, "tokenizer.tts_dicts"); i++) {
-            const std::string name    = llama_model_meta_arr_str(model, "tokenizer.tts_dicts", i);
-            const std::string key     = "tokenizer.tts_dict." + name + ".keys";
-            const std::string val_key = "tokenizer.tts_dict." + name + ".values";
-            const int32_t     n       = llama_model_meta_arr_n(model, key.c_str());
-            if (n < 0 || llama_model_meta_arr_n(model, val_key.c_str()) != n) {
-                LOG_ERR("%s: the tts dictionary '%s' has no value for each of its keys (ignoring it)\n", __func__, name.c_str());
-                continue;
-            }
-            auto & dict = (*tmpls->tts_dicts)[name];
-            dict.keys.reserve(n);
-            dict.values.reserve(n);
-            for (int32_t j = 0; j < n; j++) {
-                dict.keys.emplace_back(llama_model_meta_arr_str(model, key.c_str(), j));
-                dict.values.emplace_back(llama_model_meta_arr_str(model, val_key.c_str(), j));
-            }
         }
     }
     return tmpls;
@@ -1439,7 +1198,6 @@ static void map_developer_role_to_system(json & messages) {
     }
 }
 
-
 // if first message is system and template does not support it, merge it with next message
 static void system_message_not_supported(json & messages) {
     if (!messages.empty() && messages.front().at("role") == "system") {
@@ -1486,23 +1244,6 @@ static void func_args_not_string(json & messages) {
     }
 }
 
-// Trim leading/trailing whitespace from message contents before rendering. This
-// has to run on the messages (not on the rendered JSON) because templates with
-// string-only content caps concatenate typed content parts into a single string
-// during rendering, after which the per-part whitespace can no longer be reached.
-// Both the plain string content and the text of typed content parts are trimmed.
-static void trim_all_content(std::vector<common_chat_msg> & messages) {
-    for (auto & message : messages) {
-        message.content           = trim_whitespace(message.content);
-        message.reasoning_content = trim_whitespace(message.reasoning_content);
-        for (auto & part : message.content_parts) {
-            if (part.type == "text") {
-                part.text = trim_whitespace(part.text);
-            }
-        }
-    }
-}
-
 }
 
 void common_chat_tool_choice::apply_prompt_hint(common_json & messages) const {
@@ -1543,41 +1284,10 @@ static json common_chat_extra_context() {
 }
 
 // Pick the dedicated dialect for a template, or null for the autoparser.
-// Order matters: the first match wins, and later checks assume the earlier ones did not match.
 static std::unique_ptr<common_chat_dialect> common_chat_template_detect_dialect(const common_chat_template & tmpl) {
-    using common_chat_dialect_fn = std::unique_ptr<common_chat_dialect> (*)(const common_chat_template &);
-    static const common_chat_dialect_fn dialects[] = {
-        common_chat_dialect_apertus_1_5,
-        common_chat_dialect_ministral_3,
-        common_chat_dialect_llm_jp_harmony,
-        common_chat_dialect_harmony_xml,
-        common_chat_dialect_gpt_oss,
-        common_chat_dialect_muse,
-        common_chat_dialect_olala,
-        common_chat_dialect_functionary_v3_2,
-        common_chat_dialect_kimi_k2,
-        common_chat_dialect_kimi_k3,
-        common_chat_dialect_k2_horizon,
-        common_chat_dialect_ling3,
-        common_chat_dialect_cohere2moe,
-        common_chat_dialect_lfm2,
-        common_chat_dialect_gigachat_v3,
-        common_chat_dialect_minimax_m3,
-        common_chat_dialect_deepseek_v3_2,
-        common_chat_dialect_gemma4,
-        common_chat_dialect_minicpm5,
-        common_chat_dialect_translate_gemma,
-        common_chat_dialect_qwen3_coder,
-        common_chat_dialect_inkling,
-    };
-
-    for (auto fn : dialects) {
-        if (auto dialect = fn(tmpl)) {
-            if (dialect->name()) {
-                LOG_DBG("Using specialized template: %s\n", dialect->name());
-            }
-            return dialect;
-        }
+    if (auto dialect = common_chat_dialect_qwen3_coder(tmpl)) {
+        LOG_DBG("Using specialized template: %s\n", dialect->name());
+        return dialect;
     }
 
     return nullptr;
@@ -1622,21 +1332,9 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     params.tools = common_chat_tools_to_json_oaicompat(inputs.tools);
     const auto & tmpl =
         params.tools.is_array() && tmpls->template_tool_use ? *tmpls->template_tool_use : *tmpls->template_default;
-    const auto & src             = tmpl.source();
     const auto & caps            = tmpl.original_caps();
-    std::vector<common_chat_msg>        trimmed_messages;
-    const std::vector<common_chat_msg> * messages_to_render = &inputs.messages;
-    if (src.find("You have access to the following functions in JSONSchema format") != std::string::npos) {
-        // StepFun: trim message contents (including typed content parts) before rendering,
-        // otherwise leftover whitespace drives the model into reasoning loops (issue #24181)
-        trimmed_messages   = inputs.messages;
-        workaround::trim_all_content(trimmed_messages);
-        messages_to_render = &trimmed_messages;
-    }
-    params.media_markers = chat_collect_media_markers(*messages_to_render);
-    params.messages              = src.find("｜DSML｜ calls>") != std::string::npos ?
-                                       render_message_to_json_deepseek_v4_1(*messages_to_render, tmpl.original_caps()) :
-                                       render_message_to_json(*messages_to_render, tmpl.original_caps());
+    params.media_markers = chat_collect_media_markers(inputs.messages);
+    params.messages              = render_message_to_json(inputs.messages, tmpl.original_caps());
     params.tool_choice           = inputs.tool_choice;
     params.reasoning_format      = inputs.reasoning_format;
     params.enable_thinking       = inputs.enable_thinking;
@@ -1668,10 +1366,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
         }
     }
 
-    if (src.find("<|channel|>") == std::string::npos) {
-        // map developer to system for all models except for GPT-OSS
-        workaround::map_developer_role_to_system(params.messages);
-    }
+    workaround::map_developer_role_to_system(params.messages);
 
     if (!tmpl.original_caps().supports_system_role) {
         workaround::system_message_not_supported(params.messages);

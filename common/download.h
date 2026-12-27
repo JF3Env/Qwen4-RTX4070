@@ -59,7 +59,6 @@ struct common_download_opts {
     bool offline = false;
     bool download_mmproj  = false;
     bool download_mtp     = false;
-    bool download_eagle3  = false;
     bool download_dflash  = false;
     bool download_dspark  = false;
     common_download_callback * callback = nullptr;
@@ -106,10 +105,6 @@ int common_download_file_single(const std::string & url,
                                 const std::string & lock_path = "",
                                 const std::string & alt_path = "");
 
-// resolve and download model from Docker registry
-// return local path to downloaded model file
-std::string common_docker_resolve_model(const std::string & docker);
-
 // Remove a cached model from disk
 // input format: "user/model" or "user/model:tag"
 // - if tag is omitted, removes the entire repo cache directory
@@ -129,10 +124,8 @@ struct common_download_hf_plan {
     hf_cache::hf_files model_files;
     hf_cache::hf_file mmproj;
     hf_cache::hf_file mtp;
-    hf_cache::hf_file eagle3;
     hf_cache::hf_file dflash;
     hf_cache::hf_file dspark;
-    hf_cache::hf_file preset; // if set, only this file is downloaded
 };
 common_download_hf_plan common_download_get_hf_plan(const common_params_model & model, const common_download_opts & opts);
 

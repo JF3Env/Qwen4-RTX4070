@@ -1096,7 +1096,7 @@ static cmd_params parse_cmd_params(int argc, char ** argv) {
             }
 
             // only the text model file is needed
-            common_models_handler models_handler = common_models_handler_init(p, LLAMA_EXAMPLE_BENCH);
+            common_models_handler models_handler = common_models_handler_init(p, LLAMA_EXAMPLE_COMMON);
             common_models_handler_apply(models_handler, p);
             if (p.model.path.empty()) {
                 fprintf(stderr, "error: failed to download model from HuggingFace\n");
