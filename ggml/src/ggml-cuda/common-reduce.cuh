@@ -44,34 +44,6 @@ static __device__ __forceinline__ int ggml_cuda_any(int predicate, ggml_cuda_thr
 // If only_lane0_is_used is set to true, then the performance can be better but only lane 0 is guaranteed to have the correct result.
 template<typename T, int width, bool only_lane0_is_used = false>
 static __device__ __forceinline__ T warp_reduce_sum_impl(T x) {
-#if defined(GGML_USE_HIP)
-    if constexpr (width <= 64 && width <= ggml_cuda_get_physical_warp_size()) {
-        static_assert(width >= 2 && width <= 64 && (width & (width - 1)) == 0, "width must be a power of two between 2 and 64");
-        x += ggml_hip_dpp_update<GGML_HIP_DPP_QUAD_PERM_1032>(x);
-        if constexpr (width >= 4) {
-            x += ggml_hip_dpp_update<GGML_HIP_DPP_QUAD_PERM_2301>(x);
-        }
-        if constexpr (width >= 8) {
-            x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_HALF_MIRROR>(x);
-        }
-        if constexpr (width >= 16) {
-            x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_ROR_8>(x);
-        }
-        if constexpr (width == 64) {
-            x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_BCAST_15>(x);
-            x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_BCAST_31>(x);
-            if constexpr (only_lane0_is_used) {
-                return ggml_hip_dpp_update<GGML_HIP_DPP_WAVE_ROR_1>(x);
-            } else {
-                return ggml_cuda_shfl(x, 63, 64);
-            }
-        }
-        if constexpr (width == 32) {
-            return x + ggml_hip_swizzle<GGML_HIP_SWIZZLE_SWAP16>(x);
-        }
-        return x;
-    } else
-#endif // defined(GGML_USE_HIP)
     {
 #pragma unroll
         for (int offset = width/2; offset > 0; offset >>= 1) {
@@ -83,7 +55,7 @@ static __device__ __forceinline__ T warp_reduce_sum_impl(T x) {
 
 template<int width = WARP_SIZE, bool only_lane0_is_used = false>
 static __device__ __forceinline__ int warp_reduce_sum(int x) {
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC) && __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
+#if __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
     if (width == WARP_SIZE) {
         return __reduce_add_sync(GGML_CUDA_FULL_THREAD_MASK, x);
     }
@@ -156,32 +128,6 @@ static __device__ __forceinline__ float warp_reduce_max(float x) {
 template<typename T, int width = WARP_SIZE>
 static __device__ __forceinline__ T warp_prefix_inclusive_sum(T x) {
     static_assert(width <= ggml_cuda_get_physical_warp_size(), "width must not exceed the physical warp size");
-#if defined(GGML_USE_HIP)
-    if constexpr (std::is_same_v<T, float> && (width == 32 || width == 64)) {
-        x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_SHR_1, 0xf, false>(x);
-        x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_SHR_2, 0xf, false>(x);
-        x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_SHR_4, 0xf, false>(x);
-        x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_SHR_8, 0xf, false>(x);
-
-#if defined(GCN) || defined(CDNA)
-        x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_BCAST_15, 0xa, false>(x);
-        if constexpr (width == 64) {
-            x += ggml_hip_dpp_update<GGML_HIP_DPP_ROW_BCAST_31, 0xc, false>(x);
-        }
-#else
-        // Propagate the previous 16-lane row sum to rows 1 and 3.
-        const float sum_16 = __uint_as_float(__builtin_amdgcn_permlanex16(0u, __float_as_uint(x), 0xffffffffu, 0xffffffffu, false, false));
-        x += ggml_hip_dpp_update<GGML_HIP_DPP_QUAD_PERM_ID, 0xa, false>(sum_16);
-
-        if constexpr (width == 64) {
-            // Propagate the lower 32-lane sum to rows 2 and 3.
-            const float sum_32 = __int_as_float(__builtin_amdgcn_readlane(__float_as_int(x), 31));
-            x += ggml_hip_dpp_update<GGML_HIP_DPP_QUAD_PERM_ID, 0xc, false>(sum_32);
-        }
-#endif // defined(GCN) || defined(CDNA)
-        return x;
-    }
-#endif // defined(GGML_USE_HIP)
     const int lane_id = threadIdx.x % width;
 #pragma unroll
     for (int offset = 1; offset < width; offset <<= 1) {
@@ -311,7 +257,7 @@ static __device__ T block_reduce(T val, [[maybe_unused]] T * shared_vals) {
 static __device__ __forceinline__ half ggml_cuda_hmax(const half a, const half b) {
 #ifdef FP16_AVAILABLE
 
-#if !defined(GGML_USE_HIP) && CUDART_VERSION < CUDART_HMAX
+#if CUDART_VERSION < CUDART_HMAX
     return __float2half(fmaxf(__half2float(a), __half2float(b)));
 #else
     return __hmax(a, b);
@@ -325,9 +271,7 @@ static __device__ __forceinline__ half ggml_cuda_hmax(const half a, const half b
 }
 
 static __device__ __forceinline__ half2 ggml_cuda_hmax2(const half2 a, const half2 b) {
-#if defined(GGML_USE_HIP)
-    return half2(__hmax(a.x, b.x), __hmax(a.y, b.y));
-#elif CUDART_VERSION >= CUDART_HMAX
+#if CUDART_VERSION >= CUDART_HMAX
     return __hmax2(a, b);
 #else
     half2 ret;
@@ -346,8 +290,7 @@ static __device__ __forceinline__ half2 warp_reduce_max(half2 x) {
    return x;
 }
 
-#if (defined(CUDART_VERSION) && CUDART_VERSION < CUDART_HMASK) || defined(GGML_USE_HIP) || \
-    (defined(MUSART_VERSION) && MUSART_VERSION < MUSART_HMASK)
+#if defined(CUDART_VERSION) && CUDART_VERSION < CUDART_HMASK || defined(MUSART_VERSION) && MUSART_VERSION < MUSART_HMASK
 static __device__ __forceinline__ uint32_t __hgt2_mask(const half2 a, const half2 b) {
     const uint32_t mask_low  = 0x0000FFFF * (float( __low2half(a)) > float( __low2half(b)));
     const uint32_t mask_high = 0xFFFF0000 * (float(__high2half(a)) > float(__high2half(b)));

@@ -34,10 +34,6 @@
 #include <unordered_set>
 #include <vector>
 
-#if defined(__APPLE__) && defined(__MACH__)
-#include <sys/types.h>
-#include <sys/sysctl.h>
-#endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -59,9 +55,6 @@
 #include <pwd.h>
 #endif
 
-#if defined(_AIX)
-#include <sys/systemcfg.h>
-#endif
 
 #if defined(_MSC_VER)
 #pragma warning(disable: 4244 4267) // possible loss of data
@@ -80,16 +73,7 @@ common_time_meas::~common_time_meas() {
 //
 
 int32_t common_cpu_get_num_physical_cores() {
-#if defined(_AIX)
-    int32_t logical_cpus = _system_configuration.ncpus;
-    int32_t smt_threads = _system_configuration.smt_threads;
-    if (smt_threads > 0) {
-        return static_cast<int32_t>(logical_cpus / smt_threads);
-    }
-    if (logical_cpus > 0) {
-        return static_cast<int32_t>(logical_cpus);
-    }
-#elif defined(__linux__)
+#ifdef __linux__
     // enumerate the set of thread siblings, num entries is num cores
     std::unordered_set<std::string> siblings;
     for (uint32_t cpu=0; cpu < UINT32_MAX; ++cpu) {
@@ -105,17 +89,6 @@ int32_t common_cpu_get_num_physical_cores() {
     }
     if (!siblings.empty()) {
         return static_cast<int32_t>(siblings.size());
-    }
-#elif defined(__APPLE__) && defined(__MACH__)
-    int32_t num_physical_cores;
-    size_t len = sizeof(num_physical_cores);
-    int result = sysctlbyname("hw.perflevel0.physicalcpu", &num_physical_cores, &len, NULL, 0);
-    if (result == 0) {
-        return num_physical_cores;
-    }
-    result = sysctlbyname("hw.physicalcpu", &num_physical_cores, &len, NULL, 0);
-    if (result == 0) {
-        return num_physical_cores;
     }
 #elif defined(_WIN32) && (_WIN32_WINNT >= 0x0601) && !defined(__MINGW64__) // windows 7 and later
     // TODO: windows + arm64 + mingw64
@@ -150,7 +123,7 @@ int32_t common_cpu_get_num_physical_cores() {
     return n_threads > 0 ? (n_threads <= 4 ? n_threads : n_threads / 2) : 4;
 }
 
-#if defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__)
+#if defined(__x86_64__) && defined(__linux__)
 #include <pthread.h>
 
 static void cpuid(unsigned leaf, unsigned subleaf,
@@ -204,7 +177,7 @@ static int cpu_count_math_cpus(int n_cpu) {
  * Returns number of CPUs on system that are useful for math.
  */
 int32_t common_cpu_get_num_math() {
-#if defined(__x86_64__) && defined(__linux__) && !defined(__ANDROID__)
+#if defined(__x86_64__) && defined(__linux__)
     int n_cpu = sysconf(_SC_NPROCESSORS_ONLN);
     if (n_cpu < 1) {
         return common_cpu_get_num_physical_cores();
@@ -219,31 +192,6 @@ int32_t common_cpu_get_num_math() {
             }
         }
     }
-#elif defined(__riscv) && defined(__linux__)
-    std::ifstream cpuinfo("/proc/cpuinfo");
-    std::string line;
-    int32_t n_a100 = 0;
-    while (std::getline(cpuinfo, line)) {
-        std::istringstream fields(line);
-        std::string key;
-        std::string separator;
-        uint64_t marchid;
-        if (fields >> key >> separator >> std::hex >> marchid &&
-            key == "marchid" && separator == ":" && marchid == UINT64_C(0x8000000041000002)) {
-            ++n_a100;
-        }
-    }
-    if (n_a100 > 0) {
-        return n_a100;
-    }
-#elif defined(__powerpc64__) || defined(__powerpc__)
-    int32_t smt_factor = 1;
-    int phy_cpus = common_cpu_get_num_physical_cores();
-    int logical_cpus = sysconf(_SC_NPROCESSORS_ONLN);
-    if (phy_cpus > 0 && logical_cpus > phy_cpus) {
-        smt_factor = logical_cpus / phy_cpus;
-    }
-    return phy_cpus * std::min(smt_factor, 2);
 #endif
     return common_cpu_get_num_physical_cores();
 }
@@ -998,8 +946,6 @@ std::filesystem::path fs_get_cache_directory() {
     if (cache_directory.empty()) {
         throw std::runtime_error("Failed to find %LOCALAPPDATA% directory");
     }
-#elif defined(__APPLE__)
-    cache_directory = get_home_directory() / "Library/Caches";
 #else
     cache_directory = common_get_env("XDG_CACHE_HOME");
     if (cache_directory.empty()) {

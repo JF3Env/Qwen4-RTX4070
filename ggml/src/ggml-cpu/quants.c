@@ -383,7 +383,7 @@ void ggml_vec_dot_f8_e4m3_f32_generic(int n, float * GGML_RESTRICT s, size_t bs,
 
     float sumf = 0.0f;
     int pos = 0;
-#if defined(GGML_SIMD) && !defined(__ARM_FEATURE_SVE) && !defined(__riscv_v_intrinsic)
+#ifdef GGML_SIMD
     GGML_F32_VEC sum[GGML_F32_ARR] = { GGML_F32_VEC_ZERO };
     const int np = n - n % GGML_F32_STEP;
     for (; pos < np; pos += GGML_F32_STEP) {

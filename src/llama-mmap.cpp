@@ -39,9 +39,6 @@
     #include <io.h>
 #endif
 
-#if defined(__APPLE__)
-#include <TargetConditionals.h>
-#endif
 
 #ifdef _WIN32
 #    define llama_mmap_ftell _ftelli64
@@ -937,22 +934,11 @@ struct llama_mlock::impl {
             return true;
         }
 
-#ifdef __APPLE__
-#define MLOCK_SUGGESTION \
-        "Try increasing the sysctl values 'vm.user_wire_limit' and 'vm.global_user_wire_limit' and/or " \
-        "decreasing 'vm.global_no_user_wire_amount'.  Also try increasing RLIMIT_MEMLOCK (ulimit -l).\n"
-#else
 #define MLOCK_SUGGESTION \
         "Try increasing RLIMIT_MEMLOCK ('ulimit -l' as root).\n"
-#endif
 
         char* errmsg = std::strerror(errno);
         bool suggest = (errno == ENOMEM);
-#if defined(TARGET_OS_VISION) || defined(TARGET_OS_TV) || defined(_AIX) || defined(__HAIKU__)
-        // visionOS/tvOS/Haiku don't support RLIMIT_MEMLOCK
-        // Skip resource limit checks on these platforms
-        suggest = false;
-#else
         struct rlimit lock_limit;
         if (suggest && getrlimit(RLIMIT_MEMLOCK, &lock_limit)) {
             suggest = false;
@@ -960,7 +946,6 @@ struct llama_mlock::impl {
         if (suggest && ((uint64_t)lock_limit.rlim_max > (uint64_t)lock_limit.rlim_cur + size)) {
             suggest = false;
         }
-#endif
 
         LLAMA_LOG_WARN("warning: failed to mlock %zu-byte buffer (after previously locking %zu bytes): %s\n%s",
                 size, this->size, errmsg, suggest ? MLOCK_SUGGESTION : "");
@@ -1071,7 +1056,7 @@ const bool llama_mlock::SUPPORTED = false;
 #endif
 
 void llama_prefetch(llama_memory_ranges mr) {
-#if defined(__linux__) || defined(__APPLE__) || (defined(_WIN32) && _WIN32_WINNT >= 0x602)
+#if defined(__linux__) || defined(_WIN32) && _WIN32_WINNT >= 0x602
     if (mr.empty()) {
         return;
     }

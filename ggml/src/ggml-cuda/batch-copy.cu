@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <climits>
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 struct ggml_cuda_batch_copy_descriptor {
     const unsigned char * src;
     unsigned char * dst;
@@ -82,21 +81,10 @@ struct ggml_cuda_batch_copy_mapping {
         }
     }
 };
-#endif
 
 static bool ggml_cuda_copy_tensor_n(int device, cudaMemcpyKind direction,
         const ggml_tensor * const * tensors, const void * const * data, const size_t * offsets,
         const size_t * sizes, size_t n_tensors) {
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
-    GGML_UNUSED(device);
-    GGML_UNUSED(direction);
-    GGML_UNUSED(tensors);
-    GGML_UNUSED(data);
-    GGML_UNUSED(offsets);
-    GGML_UNUSED(sizes);
-    GGML_UNUSED(n_tensors);
-    return false;
-#else
     const bool to_host = direction == cudaMemcpyDeviceToHost;
     // Provisional dispatch values based on experiments.
     constexpr size_t min_batch_reads = 128;
@@ -205,7 +193,6 @@ static bool ggml_cuda_copy_tensor_n(int device, cudaMemcpyKind direction,
     // Wait for transfers before releasing the CPU mapping and descriptor buffers.
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
     return true;
-#endif
 }
 
 bool ggml_cuda_get_tensor_n(int device,

@@ -363,19 +363,11 @@ static __host__ uint32_t ggml_cuda_fattn_tile_get_config_impl(
 
 static constexpr __device__ uint32_t ggml_cuda_fattn_tile_get_config_impl(
         const ggml_type type_K, const ggml_type type_V, const int DKQ, const int DV, const int ncols) {
-#ifdef GGML_USE_HIP
-#ifdef RDNA
-    return ggml_cuda_fattn_tile_get_config_amd_rdna_impl(type_K, type_V, DKQ, DV, ncols);
-#else
-    return ggml_cuda_fattn_tile_get_config_amd_impl(type_K, type_V, DKQ, DV, ncols);
-#endif // RDNA
-#else
 #ifdef FAST_FP16_AVAILABLE
     return ggml_cuda_fattn_tile_get_config_nvidia_fp16_impl(type_K, type_V, DKQ, DV, ncols);
 #else
     return ggml_cuda_fattn_tile_get_config_nvidia_fp32_impl(type_K, type_V, DKQ, DV, ncols);
 #endif // FAST_FP16_AVAILABLE
-#endif // GGML_USE_HIP
 }
 
 // K/V types without a config of their own use the config for FP16.
@@ -431,18 +423,6 @@ static constexpr __device__ int ggml_cuda_fattn_tile_get_nbatch_K(
     return (ggml_cuda_fattn_tile_get_config(type_K, type_V, DKQ, DV, ncols) >> 23) & ((1 << 9) - 1);
 }
 
-#ifdef GGML_USE_HIP
-// The sparse launch pins ncols1 == 1, so the ncols2 parameter is the total number of Q columns per block.
-// Sparse attention is only implemented for FP16 data.
-static constexpr bool ggml_cuda_flash_attn_ext_tile_may_use_sparse(
-        const ggml_type type_K, const ggml_type type_V, const int DKQ, const int DV, const int ncols2, const bool use_logit_softcap) {
-    return type_K == GGML_TYPE_F16 && type_V == GGML_TYPE_F16 && DKQ > 64 && ncols2 > 1 && !use_logit_softcap &&
-           ggml_cuda_fattn_tile_get_config_amd_impl(type_K, type_V, DKQ, DV, ncols2) != 0 &&
-           ggml_cuda_fattn_tile_get_config_amd_rdna_impl(type_K, type_V, DKQ, DV, ncols2) != 0;
-}
-
-bool ggml_cuda_flash_attn_ext_tile_shall_use_sparse(const int cc, const ggml_tensor * dst, const int DKQ, const int DV);
-#endif // GGML_USE_HIP
 
 // Function that performs a single iteration in for the KQ matrix multiplication:
 template <int warp_size, int nwarps, int ncols1, int ncols2, int DKQ, int nbatch_fa, int nbatch_K,
@@ -1196,35 +1176,7 @@ static void launch_fattn_tile_switch_ncols1(ggml_backend_cuda_context & ctx, ggm
 
     constexpr size_t nbytes_shared = 0;
 
-#ifdef GGML_USE_HIP
-    if constexpr (!bias_indexed && !use_kv_rows && ggml_cuda_flash_attn_ext_tile_may_use_sparse(type_K, type_V, DKQ, DV, ncols2, use_logit_softcap)) {
-        if (ggml_cuda_flash_attn_ext_tile_shall_use_sparse(cc, dst, DKQ, DV)) {
-            const int nwarps = ggml_cuda_fattn_tile_get_nthreads(type_K, type_V, DKQ, DV, ncols2, cc) / warp_size;
-            const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(type_K, type_V, DKQ, DV, ncols2, cc);
-            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, 1, ncols2, use_logit_softcap, false, type_K, type_V, false, true>;
-            launch_fattn<DV, 1, ncols2, T_K, T_V>
-                (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, true, true, false, true, warp_size);
-            return;
-        }
-    }
-
-    // Limit indexed bias tile widths to avoid spilling registers on AMD.
-    // TODO: select the tile width in one function.
-    constexpr int max_cols = !bias_indexed ? 64 : DKQ == 64 ? 32 : use_kv_rows ? 16 : 8;
-    if constexpr (DKQ <= 128 && max_cols >= 64) {
-        if (!(amd_mfma_available(cc) && ncols2 == 1) && Q->ne[1] > 32/ncols2) {
-            constexpr int cols_per_block = 64;
-            const int nwarps    = ggml_cuda_fattn_tile_get_nthreads (type_K, type_V, DKQ, DV, cols_per_block, cc) / warp_size;
-            const int nbatch_fa = ggml_cuda_fattn_tile_get_nbatch_fa(type_K, type_V, DKQ, DV, cols_per_block, cc);
-            fattn_kernel_t fattn_kernel = flash_attn_tile<DKQ, DV, cols_per_block/ncols2, ncols2, use_logit_softcap, bias_indexed, type_K, type_V, use_kv_rows>;
-            launch_fattn<DV, cols_per_block/ncols2, ncols2, T_K, T_V>
-                (ctx, dst, fattn_kernel, nwarps, nbytes_shared, nbatch_fa, need_f16_K, need_f16_V, false, false, warp_size);
-            return;
-        }
-    }
-#else
     constexpr int max_cols = DKQ <= 256 ? 32 : 16;
-#endif // GGML_USE_HIP
 
     if constexpr (max_cols >= 32) {
         if (Q->ne[1] > 16/ncols2) {
@@ -1323,17 +1275,10 @@ static void launch_fattn_tile_switch_ncols2(ggml_backend_cuda_context & ctx, ggm
         // On AMD, simply use that GQA ratio with 32 columns / block since we always have enough SRAM.
         // On NVIDIA however, the tile kernel is only used for GPUs that can't use the mma kernel (Pascal and older).
         // Therefore, use a GQA ratio of 16 with 16 columns / block to stay below 48 kiB of SRAM / block.
-#ifdef GGML_USE_HIP
-        if (use_gqa_opt && gqa_ratio % 32 == 0) {
-            launch_fattn_tile_switch_ncols1<DKQ, DV, 32, use_logit_softcap, type_K, type_V, false, false>(ctx, dst);
-            return;
-        }
-#else
         if (use_gqa_opt && gqa_ratio % 16 == 0) {
             launch_fattn_tile_switch_ncols1<DKQ, DV, 16, use_logit_softcap, type_K, type_V, false, false>(ctx, dst);
             return;
         }
-#endif // GGML_USE_HIP
         GGML_ABORT("flash-attn tile (320/256): expected GQA ratio multiple of 32");
     }
 

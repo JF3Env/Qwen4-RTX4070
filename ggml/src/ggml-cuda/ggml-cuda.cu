@@ -93,10 +93,8 @@
 #include <string>
 #include <vector>
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC)
 #include "ggml-backend-dl.h"
 #include <nvml.h>
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC)
 
 static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
 
@@ -187,7 +185,7 @@ static void * ggml_cuda_host_malloc(size_t size) {
 }
 
 static bool ggml_cuda_register_host_enabled() {
-#if defined(_WIN32) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#ifdef _WIN32
     const int def = 1;
 #else
     // pinning the mmap'd model hung or slowed some Linux systems (#6149), and the open kernel modules cannot pin read-only memory
@@ -222,64 +220,12 @@ static cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device)
     cudaError_t err;
     if (ggml_cuda_unified_memory_enabled()) {
         err = cudaMallocManaged(ptr, size);
-#if defined(GGML_USE_HIP)
-        if (err == hipSuccess) {
-            // hipMemAdviseSetCoarseGrain is an optional performance hint;
-            // ignore errors (e.g. hipErrorInvalidValue on some APU/iGPU configs).
-            (void)cudaMemAdvise(*ptr, size, hipMemAdviseSetCoarseGrain, device);
-            (void)hipGetLastError(); // clear any error
-        }
-
-        // fall back to cudaMalloc if not supported (e.g. on Windows)
-        if (err == hipErrorNotSupported) {
-            static bool warned_unsupported = false;
-            if (!warned_unsupported) {
-                GGML_LOG_WARN("hipMallocManaged unsupported, falling back to hipMalloc.\n");
-                warned_unsupported = true;
-            }
-
-            err = cudaMalloc(ptr, size);
-        }
-#endif // defined(GGML_USE_HIP)
     } else {
         err = cudaMalloc(ptr, size);
     }
     return err;
 }
 
-#if defined(GGML_USE_HIP)
-static int ggml_cuda_parse_id(const char * devName) {
-    // A list of possible Target IDs can be found under the rocclr/clr repo in device.cpp
-    // these values are not stable so this is susceptible to breakage
-    // https://github.com/ROCm/clr/blob/amd-staging/rocclr/device/device.cpp
-    // Extract the base architecture model ("gfx908:sramecc+:xnack-" -> "908")
-    std::string archName = devName;
-    archName.erase(0, 3);
-    archName = archName.substr(0, archName.find(':'));
-
-    const auto hex = [](const std::string & s) { return (int) strtoul(s.c_str(), nullptr, 16); };
-
-    int cc = 0;
-
-    // tease out the version information
-    if (archName.size() > 8) {
-        // versions labeled generic use '-' as delimiter
-        if (archName.compare(archName.size() - 8, 8, "-generic") == 0) {
-            archName.resize(archName.size() - 8);
-            const size_t sep = archName.find('-');
-            cc = 0x100 * hex(archName.substr(0, sep));
-            if (sep != std::string::npos) {
-                cc += 0x10 * hex(archName.substr(sep + 1));
-            }
-        }
-    } else if (archName.size() >= 3) {
-        // ordinary IDs are the version in hex
-        cc = hex(archName);
-    }
-
-    return GGML_CUDA_CC_OFFSET_AMD + cc;
-}
-#endif // defined(GGML_USE_HIP)
 
 static ggml_cuda_device_info ggml_cuda_init() {
     ggml_cuda_device_info info = {};
@@ -333,16 +279,13 @@ static ggml_cuda_device_info ggml_cuda_init() {
         GGML_LOG_INFO("%s: emulating %d virtual device(s) on %d physical device(s) (GGML_CUDA_DEVICES)\n",
                       __func__, info.device_count, info.physical_device_count);
     }
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC)
     CUDA_CHECK(cudaDriverGetVersion(&info.driver_version));
     CUDA_CHECK(cudaRuntimeGetVersion(&info.runtime_version));
     GGML_LOG_INFO("%s: driver %d.%d, runtime %d.%d\n", __func__,
                   info.driver_version / 1000, info.driver_version % 1000 / 10,
                   info.runtime_version / 1000, info.runtime_version % 1000 / 10);
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC)
     total_vram = 0;
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC)
 #if defined(_WIN32)
     // NVML is installed by the driver; its NVSMI directory is not added to PATH on Windows.
     dl_handle_ptr library(LoadLibraryExW(L"nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
@@ -398,7 +341,6 @@ static ggml_cuda_device_info ggml_cuda_init() {
         }
         return prefer_fp32_acc;
     };
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC)
 
     std::vector<std::pair<int, std::string>> turing_devices_without_mma;
     for (int id = 0; id < info.device_count; ++id) {
@@ -443,39 +385,6 @@ static ggml_cuda_device_info ggml_cuda_init() {
         CUDA_CHECK(cudaDeviceGetAttribute(&supports_coop_launch, cudaDevAttrCooperativeLaunch, physical_id));
         info.devices[id].supports_cooperative_launch = !!supports_coop_launch;
 
-#if defined(GGML_USE_HIP)
-        info.devices[id].smpbo = prop.sharedMemPerBlock;
-
-        info.devices[id].cc = ggml_cuda_parse_id(prop.gcnArchName);
-        if ((info.devices[id].cc & 0xff00) == 0x0) {
-            GGML_LOG_WARN("invalid architecture ID received for device %d %s: %s  cc %d.%d\n",
-                            id, prop.name, prop.gcnArchName, prop.major, prop.minor);
-
-            // Fallback to prop.major and prop.minor
-            if (prop.major > 0) {
-                info.devices[id].cc = GGML_CUDA_CC_OFFSET_AMD + prop.major * 0x100;
-                info.devices[id].cc += prop.minor * 0x10;
-            }
-        }
-        GGML_LOG_INFO("  Device %d: %s, %s (0x%x), VMM: %s, Wave Size: %d, VRAM: %zu MiB\n",
-                      id, prop.name, prop.gcnArchName, info.devices[id].cc & 0xffff,
-                      device_vmm ? "yes" : "no", prop.warpSize,
-                      device_vram_mib);
-#elif defined(GGML_USE_MUSA)
-        info.devices[id].smpbo = prop.sharedMemPerBlockOptin;
-        info.devices[id].cc = GGML_CUDA_CC_OFFSET_MTHREADS + prop.major * 0x100;
-        info.devices[id].cc += prop.minor * 0x10;
-        GGML_LOG_INFO("  Device %d: %s, compute capability %d.%d, VMM: %s, VRAM: %zu MiB\n",
-                      id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
-                      device_vram_mib);
-#elif defined(GGML_USE_HGGC)
-        info.devices[id].smpbo = prop.sharedMemPerBlockOptin;
-        info.devices[id].cc = GGML_CUDA_CC_OFFSET_HGGC + prop.major * 0x100;
-        info.devices[id].cc += prop.minor * 0x10;
-        GGML_LOG_INFO("  Device %d: %s, compute capability %d.%d, VMM: %s, VRAM: %zu MiB\n",
-                      id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
-                      device_vram_mib);
-#else
         info.devices[id].smpbo = prop.sharedMemPerBlockOptin;
         info.devices[id].cc = 100*prop.major + 10*prop.minor;
         if (info.devices[id].virtual_index == 0) {
@@ -504,15 +413,12 @@ static ggml_cuda_device_info ggml_cuda_init() {
             CUDA_CHECK(cudaSetDeviceFlags(cudaDeviceScheduleSpin));
         }
 
-#endif  // defined(GGML_USE_HIP)
     }
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC)
     if (nvml_initialized) {
         (void) shutdown();
     }
     library.reset();
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC)
 
     if (ggml_cuda_highest_compiled_arch(GGML_CUDA_CC_TURING) >= GGML_CUDA_CC_TURING && !turing_devices_without_mma.empty()) {
         GGML_LOG_INFO("The following devices will have suboptimal performance due to a lack of tensor cores:\n");
@@ -520,7 +426,7 @@ static ggml_cuda_device_info ggml_cuda_init() {
             GGML_LOG_INFO(
                 "  Device %d: %s\n", turing_devices_without_mma[device_pos].first, turing_devices_without_mma[device_pos].second.c_str());
         }
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 13000
+#if CUDART_VERSION >= 13000
         // CUDA 13 dropped compute_61, so the Pascal code can only be compiled with an older toolkit
         GGML_LOG_INFO(
             "Consider compiling with CUDA 12, -DCMAKE_CUDA_ARCHITECTURES=\"61-virtual;80-virtual\" and -DGGML_CUDA_FORCE_MMQ=ON to force the use of the Pascal code for Turing (CUDA 13 cannot compile for compute_61).\n");
@@ -709,9 +615,6 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
     size_t pool_size = 0;
     size_t max_size = CUDA_POOL_VMM_MAX_SIZE;
     size_t granularity;
-#if defined(GGML_USE_HIP)
-    std::vector<std::pair<CUdeviceptr, size_t>> mappings;
-#endif
 
     explicit ggml_cuda_pool_vmm(int device) :
         device(device),
@@ -721,14 +624,7 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
 
     ~ggml_cuda_pool_vmm() {
         if (pool_addr != 0) {
-#if defined(GGML_USE_HIP)
-            // Workaround for https://github.com/ROCm/ROCR-Runtime/issues/285
-            for (std::pair<CUdeviceptr, size_t> & mapping : mappings) {
-                CU_CHECK(cuMemUnmap(mapping.first, mapping.second));
-            }
-#else
             CU_CHECK(cuMemUnmap(pool_addr, pool_size));
-#endif
             CU_CHECK(cuMemAddressFree(pool_addr, max_size));
         }
     }
@@ -772,9 +668,6 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
             // map at the end of the pool
             CUdeviceptr start_ptr = (CUdeviceptr)((char *)(pool_addr) + pool_size);
             CU_CHECK(cuMemMap(start_ptr, reserve_size, 0, handle, 0));
-#if defined(GGML_USE_HIP)
-            mappings.push_back({start_ptr, reserve_size});
-#endif
 
             // the memory allocation handle is no longer needed after mapping
             CU_CHECK(cuMemRelease(handle));
@@ -1059,7 +952,7 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
                 CUDA_CHECK(cudaFree(cublas_workspaces[i][j]));
             }
         }
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && CUDART_VERSION >= 11080
+#if CUDART_VERSION >= 11080
         if (cublaslt_handles[i] != nullptr) {
             CUBLAS_CHECK(cublasLtDestroy(cublaslt_handles[i]));
         }
@@ -1075,109 +968,6 @@ struct ggml_backend_cuda_buffer_context {
     void * dev_ptr = nullptr;
     std::string name;
 
-#ifdef GGML_USE_HIP
-    // hipMemcpyAsync() from pageable memory keeps the source range mapped for DMA.
-    // For mmap() models this can exceed the resident memory limit and hang (ggml-org/llama.cpp#19482).
-    // Stage large uploads through a 2x1 MiB pinned buffer on two streams.
-    // Stream ordering synchronizes each host memcpy with its H2D DMA.
-
-    static constexpr size_t staged_memcpy_min_bytes  = 128 * 1024 * 1024;
-    static constexpr size_t staged_memcpy_chunk_size =   1 * 1024 * 1024;
-
-    struct upload_chunk {
-        char       * dst;
-        const char * src;
-        size_t       row_size;
-        size_t       stride_src;
-        size_t       n_rows;
-    };
-
-    static void upload_memcpy(void * user_data) {
-        auto * c = (upload_chunk *) user_data;
-        if (c->stride_src == c->row_size || c->n_rows == 1) {
-            memcpy(c->dst, c->src, c->row_size * c->n_rows);
-        } else {
-            for (size_t r = 0; r < c->n_rows; r++) {
-                memcpy(c->dst + r*c->row_size, c->src + r*c->stride_src, c->row_size);
-            }
-        }
-    }
-
-    std::mutex   staged_mutex;
-    cudaStream_t staged_stream   = nullptr;
-    char *       staged_host_buf = nullptr;
-
-    bool memcpy_host_to_device_staged(
-            char * dst, size_t stride_dst,
-            const char * src, size_t stride_src,
-            size_t row_size, size_t n_rows, cudaStream_t stream) {
-        if (row_size == 0 || n_rows == 0) {
-            return true;
-        }
-
-        std::lock_guard<std::mutex> lock(staged_mutex);
-
-        if (staged_host_buf == nullptr) {
-            staged_host_buf = (char *) ggml_cuda_host_malloc(2 * staged_memcpy_chunk_size);
-            if (staged_host_buf == nullptr) {
-                return false;
-            }
-        }
-
-        if (staged_stream == nullptr) {
-            if (cudaStreamCreateWithFlags(&staged_stream, cudaStreamNonBlocking) != cudaSuccess) {
-                (void) cudaGetLastError();
-                return false;
-            }
-        }
-
-        cudaStream_t strm[2] = { stream, staged_stream };
-        std::vector<upload_chunk> chunks;
-
-        if (row_size < staged_memcpy_chunk_size && n_rows > 1) {
-            const size_t rows_per_chunk = staged_memcpy_chunk_size / row_size;
-            const size_t n_chunks       = (n_rows + rows_per_chunk - 1) / rows_per_chunk;
-            chunks.reserve(n_chunks);
-
-            for (size_t r = 0, i = 0; r < n_rows; r += rows_per_chunk, i++) {
-                const size_t chunk_rows = std::min(rows_per_chunk, n_rows - r);
-                const int    s          = i % 2;
-                char *       h          = staged_host_buf + s*staged_memcpy_chunk_size;
-
-                chunks.push_back({ h, src + r*stride_src, row_size, stride_src, chunk_rows });
-                CUDA_CHECK(cudaLaunchHostFunc(strm[s], upload_memcpy, &chunks.back()));
-                if (stride_dst == row_size) {
-                    CUDA_CHECK(cudaMemcpyAsync(
-                        dst + r*stride_dst, h, row_size*chunk_rows, cudaMemcpyHostToDevice, strm[s]));
-                } else {
-                    CUDA_CHECK(cudaMemcpy2DAsync(
-                        dst + r*stride_dst, stride_dst, h, row_size, row_size, chunk_rows, cudaMemcpyHostToDevice, strm[s]));
-                }
-            }
-        } else {
-            const size_t chunk_size     = std::min(row_size, staged_memcpy_chunk_size);
-            const size_t chunks_per_row = (row_size + chunk_size - 1) / chunk_size;
-            chunks.reserve(n_rows * chunks_per_row);
-
-            for (size_t r = 0; r < n_rows; r++) {
-                for (size_t c = 0; c < chunks_per_row; c++) {
-                    const size_t nbytes = std::min(chunk_size, row_size - c*chunk_size);
-                    const int    s      = (r*chunks_per_row + c) % 2;
-                    char *       h      = staged_host_buf + s*staged_memcpy_chunk_size;
-
-                    chunks.push_back({ h, src + r*stride_src + c*chunk_size, nbytes, nbytes, 1 });
-                    CUDA_CHECK(cudaLaunchHostFunc(strm[s], upload_memcpy, &chunks.back()));
-                    CUDA_CHECK(cudaMemcpyAsync(dst + r*stride_dst + c*chunk_size, h, nbytes, cudaMemcpyHostToDevice, strm[s]));
-                }
-            }
-        }
-
-        CUDA_CHECK(cudaStreamSynchronize(strm[0]));
-        CUDA_CHECK(cudaStreamSynchronize(strm[1]));
-
-        return true;
-    }
-#endif // GGML_USE_HIP
 
     ggml_backend_cuda_buffer_context(int device, void * dev_ptr) :
         device(device), dev_ptr(dev_ptr),
@@ -1185,14 +975,6 @@ struct ggml_backend_cuda_buffer_context {
     }
 
     ~ggml_backend_cuda_buffer_context() {
-#ifdef GGML_USE_HIP
-        if (staged_host_buf != nullptr) {
-            CUDA_CHECK(cudaFreeHost(staged_host_buf));
-        }
-        if (staged_stream != nullptr) {
-            CUDA_CHECK(cudaStreamDestroy(staged_stream));
-        }
-#endif // GGML_USE_HIP
         CUDA_CHECK(cudaFree(dev_ptr));
     }
 };
@@ -1245,14 +1027,6 @@ static void ggml_backend_cuda_buffer_set_tensor(ggml_backend_buffer_t buffer, gg
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
-#ifdef GGML_USE_HIP
-    if (size >= ggml_backend_cuda_buffer_context::staged_memcpy_min_bytes &&
-            ctx->memcpy_host_to_device_staged(
-                (char *) tensor->data + offset, size,
-                (const char *) data, size, size, 1, cudaStreamPerThread)) {
-        return;
-    }
-#endif // GGML_USE_HIP
     CUDA_CHECK(cudaMemcpyAsync((char *) tensor->data + offset, data, size, cudaMemcpyHostToDevice, cudaStreamPerThread));
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
 }
@@ -1270,14 +1044,6 @@ static void ggml_backend_cuda_buffer_set_tensor_2d(ggml_backend_buffer_t buffer,
     ggml_backend_cuda_buffer_context * ctx = (ggml_backend_cuda_buffer_context *) buffer->context;
 
     ggml_cuda_set_device(ctx->device);
-#ifdef GGML_USE_HIP
-    if (size*n_copies >= ggml_backend_cuda_buffer_context::staged_memcpy_min_bytes &&
-            ctx->memcpy_host_to_device_staged(
-                (char *) tensor->data + offset, stride_tensor,
-                (const char *) data, stride_data, size, n_copies, cudaStreamPerThread)) {
-        return;
-    }
-#endif // GGML_USE_HIP
     CUDA_CHECK(cudaMemcpy2DAsync(
         (char *) tensor->data + offset, stride_tensor, data, stride_data, size, n_copies, cudaMemcpyHostToDevice, cudaStreamPerThread));
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
@@ -1805,10 +1571,8 @@ static void ggml_backend_cuda_comm_init_nccl(ggml_backend_cuda_comm_context * re
     GGML_LOG_WARN("NCCL init failed (%s); falling back to internal AllReduce\n",
                   ncclGetErrorString(rc));
 #else // GGML_USE_NCCL
-#ifndef GGML_USE_HIP
     GGML_LOG_WARN("NCCL not compiled in; falling back to internal AllReduce.  "
                   "Recompile with -DGGML_CUDA_NCCL=ON for best multi-GPU performance.\n");
-#endif // !GGML_USE_HIP
 #endif // GGML_USE_NCCL
 
     ggml_backend_cuda_comm_init_internal(ret);
@@ -3103,15 +2867,6 @@ static void ggml_backend_cuda_event_wait(ggml_backend_t backend, ggml_backend_ev
     if (ggml_backend_is_cuda(backend)) {
         CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx->stream(), (cudaEvent_t)event->context, 0));
     } else {
-#if 0
-        // untested
-        auto wait_fn = [](void * user_data) {
-            ggml_backend_event_t event = (ggml_backend_event_t)user_data;
-            ggml_backend_event_synchronize(event);
-        };
-
-        CUDA_CHECK(cudaLaunchHostFunc(cuda_ctx->stream(), wait_fn, event));
-#endif
         GGML_ABORT("fatal error");
     }
 }
@@ -3463,7 +3218,7 @@ bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size) {
         return false;
     }
 
-#if CUDART_VERSION >= 11010 || defined(GGML_USE_MUSA) || defined(GGML_USE_HIP) || defined(GGML_USE_HGGC)
+#if CUDART_VERSION >= 11010
     cudaError_t err = cudaHostRegister(buffer, size, cudaHostRegisterPortable | cudaHostRegisterReadOnly);
     if (err != cudaSuccess) {
         // clear the error
@@ -3603,7 +3358,7 @@ static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t *
     }
 
 // ref: https://github.com/ggml-org/llama.cpp/pull/17368
-#if defined(__linux__) && !defined(GGML_USE_HIP)
+#ifdef __linux__
     // Check if this is a UMA (Unified Memory Architecture) system
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, ggml_cuda_get_physical_device(ctx->device)));
@@ -3759,12 +3514,6 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 if (op->op == GGML_OP_MUL_MAT_ID && b->type != GGML_TYPE_F32 && b->type != GGML_TYPE_BF16) {
                     return false;
                 }
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
-                // the BF16 result paths are not tested on AMD and Moore Threads GPUs
-                if (op->type != GGML_TYPE_F32) {
-                    return false;
-                }
-#endif // defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
                 if (op->type != GGML_TYPE_F32 && op->type != GGML_TYPE_BF16) {
                     return false;
                 }
@@ -3786,19 +3535,6 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 if (prec_src1 == GGML_PREC_BF16 && (op->op == GGML_OP_MUL_MAT_ID || a->type != GGML_TYPE_F32)) {
                     return false;
                 }
-#ifdef GGML_USE_MUSA
-                const int cc = ggml_cuda_info().devices[dev_ctx->device].cc;
-                if (b->ne[2]*b->ne[3] > 1 && !ggml_is_transposed(a) && !ggml_is_transposed(b)) {
-                    if (GGML_CUDA_CC_IS_QY1(cc) && op->op == GGML_OP_MUL_MAT &&
-                            a->type == GGML_TYPE_F16 && b->type == GGML_TYPE_F16) {
-                        return false;
-                    }
-                    if (GGML_CUDA_CC_IS_QY2(cc) && op->op == GGML_OP_MUL_MAT_ID &&
-                            a->type == GGML_TYPE_Q2_K && (b->type == GGML_TYPE_F32 || b->type == GGML_TYPE_BF16)) {
-                        return false;
-                    }
-                }
-#endif // GGML_USE_MUSA
                 switch (a->type) {
                     case GGML_TYPE_F32:
                     case GGML_TYPE_F16:
@@ -4221,11 +3957,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_CUSTOM:
             return ggml_cuda_internal_op_supported(op);
         case GGML_OP_SLEEP:
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA) || defined(GGML_USE_HGGC)
-            return false;
-#else
             return true;
-#endif // defined(GGML_USE_HIP) || defined(GGML_USE_MUSA) || defined(GGML_USE_HGGC)
 
         default:
             return false;

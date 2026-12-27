@@ -12,11 +12,7 @@
 
 // heads whose queries the tile kernel stages per pass, MUSA arch 21 caps static shared memory
 // at 28 KB and the queries of four heads do not fit there next to the key tile
-#if defined(GGML_USE_MUSA) && defined(__MUSA_ARCH__) && __MUSA_ARCH__ < 220
-#define LIGHTNING_INDEXER_TILE_HEADS_PER_PASS 2
-#else
 #define LIGHTNING_INDEXER_TILE_HEADS_PER_PASS 4
-#endif
 
 
 template <int WARPS_PER_BLOCK, int K_VECS_PER_BLOCK, int64_t N_EMBD, int64_t N_HEAD, ggml_type TYPE_K>

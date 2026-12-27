@@ -167,12 +167,7 @@ __global__ void topk_moe_cuda(const float *         logits,
                               const topk_moe_config config) {
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
 
-#if defined(GGML_USE_MUSA)
-    // MUSA: every warp of a partially filled block must reach the barrier below.
-    const int row = MIN(blockIdx.x * blockDim.y + threadIdx.y, n_rows - 1);
-#else
     const int row = blockIdx.x * blockDim.y + threadIdx.y;
-#endif // defined(GGML_USE_MUSA)
     if (row >= n_rows) {
         return;
     }
@@ -392,7 +387,6 @@ __global__ void topk_moe_cuda(const float *         logits,
     }
 }
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 static __device__ __forceinline__ uint32_t topk_float_to_ordered_u32(float f) {
     const uint32_t b    = __float_as_uint(f);
     const uint32_t mask = (uint32_t) (-(int32_t) (b >> 31)) | 0x80000000u;
@@ -521,7 +515,6 @@ static __global__ void topk_moe_softmax_norm_256_k8(
     NO_DEVICE_CODE;
 #endif // __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
 }
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
 template<bool has_bias>
 static void launch_topk_moe_cuda(ggml_backend_cuda_context & ctx,
@@ -542,7 +535,6 @@ static void launch_topk_moe_cuda(ggml_backend_cuda_context & ctx,
     const int    warp_size      = dev_info.warp_size;
     cudaStream_t stream         = ctx.stream();
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     if constexpr (!has_bias) {
         if (dev_info.cc >= GGML_CUDA_CC_AMPERE && warp_size == 32 && n_expert == 256 && n_expert_used == 8 &&
                 !config.use_sigmoid && !config.use_sqrt_softplus && !config.delayed_softmax &&
@@ -568,7 +560,6 @@ static void launch_topk_moe_cuda(ggml_backend_cuda_context & ctx,
             return;
         }
     }
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
     dim3         grid_dims((n_rows + rows_per_block - 1) / rows_per_block, 1, 1);
     dim3         block_dims(warp_size, rows_per_block, 1);

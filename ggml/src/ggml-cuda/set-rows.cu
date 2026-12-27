@@ -84,7 +84,6 @@ static __global__ void k_set_rows_quant(const src_t * __restrict__ src0,
     GGML_UNUSED(ne13);
 }
 
-#if !defined(GGML_USE_HIP)
 template <typename src_t, typename idx_t>
 static __global__ void k_set_rows_q8_0_warp(const src_t * __restrict__ src0,
                                             const idx_t * __restrict__ src1,
@@ -139,7 +138,6 @@ static __global__ void k_set_rows_q8_0_warp(const src_t * __restrict__ src0,
 
     ggml_cuda_store_q8_0_warp32(dst_block, lane, ggml_cuda_cast<float>(src_block[lane]));
 }
-#endif
 
 // Template dispatch function for quantized set_rows
 template<typename src_t, typename idx_t, typename block_type, int qk, void (*quantize_func)(const float*, block_type*)>
@@ -175,7 +173,6 @@ static void set_rows_cuda_quant(
         const uint3 ne11_fd = init_fastdiv_values((uint32_t) ne11);
         const uint3 ne12_fd = init_fastdiv_values((uint32_t) ne12);
 
-#if !defined(GGML_USE_HIP)
         if constexpr (std::is_same_v<block_type, block_q8_0> && qk == QK8_0) {
             if (ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size == QK8_0) {
                 constexpr int warps_per_block = 4;
@@ -188,7 +185,6 @@ static void set_rows_cuda_quant(
                 return;
             }
         }
-#endif
 
         k_set_rows_quant<src_t, idx_t, block_type, qk, quantize_func><<<grid_size, block_size, 0, stream>>>(
             src0_d, src1_d, dst_d, ne_total, ne10, ne11, ne12, ne13, s01, s02, s03, s10, s11, s12, s1, s2, s3, ne00_fd,

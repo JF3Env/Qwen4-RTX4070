@@ -14,7 +14,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#if defined(__linux__) || defined(__APPLE__)
+#ifdef __linux__
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -311,7 +311,7 @@ llama_kv_cache::llama_kv_cache(
         }
         ctxs_bufs.bufs.emplace_back(std::move(ctx_file), ggml_backend_buffer_ptr(buf));
     } else if (ctx_file) {
-#if !defined(__linux__) && !defined(__APPLE__)
+#ifndef __linux__
         throw std::runtime_error("kv_offload_dir is only supported on Linux and macOS");
 #else
         const size_t page = 4096;
@@ -531,7 +531,7 @@ void llama_kv_cache::clear(bool data) {
 
     if (data) {
         for (auto & [_, buf] : ctxs_bufs) {
-#if defined(__linux__) || defined(__APPLE__)
+#ifdef __linux__
             if (kv_file && ggml_backend_buffer_get_base(buf.get()) == kv_file->addr) {
                 // drop the pages: the file reads as zeros again and stays sparse, the mapping stays valid
                 const bool ok = ftruncate(kv_file->fd, 0) == 0 && ftruncate(kv_file->fd, kv_file->size) == 0;
@@ -565,7 +565,7 @@ bool llama_kv_cache::tensor_in_file(const ggml_tensor * t) {
 }
 
 llama_kv_cache::kv_file_map::~kv_file_map() {
-#if defined(__linux__) || defined(__APPLE__)
+#ifdef __linux__
     if (addr) {
         munmap(addr, size);
     }

@@ -11,13 +11,10 @@
 // FIXME: required here for quantization functions
 #include "ggml-quants.h"
 
-#ifdef GGML_USE_CPU_HBM
-#include <hbwmalloc.h>
-#endif
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
 #include <malloc.h> // using malloc.h with MSC/MINGW
-#elif !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__)
+#else
 #include <alloca.h>
 #endif
 
@@ -38,11 +35,6 @@
 #include <syscall.h>
 #endif
 
-#if defined(__APPLE__)
-#include <unistd.h>
-#include <mach/mach.h>
-#include <TargetConditionals.h>
-#endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -81,9 +73,7 @@ uint64_t ggml_graph_next_uid(void) {
 #endif // defined(_MSC_VER) && !defined(__clang__)
 #endif // defined(__AVX512BF16__)
 
-#if defined(__linux__) || \
-    defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || \
-    (defined(__APPLE__) && !TARGET_OS_TV && !TARGET_OS_WATCH)
+#ifdef __linux__
 
 #include <unistd.h>
 #include <sys/types.h>
@@ -93,58 +83,7 @@ uint64_t ggml_graph_next_uid(void) {
 #include <sys/prctl.h>
 #endif
 
-#if defined(__ANDROID__)
-#include <unwind.h>
-#include <dlfcn.h>
-#include <stdio.h>
-
-struct backtrace_state {
-    void ** current;
-    void ** end;
-};
-
-static _Unwind_Reason_Code unwind_callback(struct _Unwind_Context* context, void* arg) {
-    struct backtrace_state * state = (struct backtrace_state *)arg;
-    uintptr_t pc = _Unwind_GetIP(context);
-    if (pc) {
-        if (state->current == state->end) {
-            return _URC_END_OF_STACK;
-        } else {
-            *state->current++ = (void*)pc;
-        }
-    }
-    return _URC_NO_REASON;
-}
-
-static void ggml_print_backtrace_symbols(void) {
-    const int max = 100;
-    void* buffer[max];
-
-    struct backtrace_state state = {buffer, buffer + max};
-    _Unwind_Backtrace(unwind_callback, &state);
-
-    int count = state.current - buffer;
-
-    for (int idx = 0; idx < count; ++idx) {
-        const void * addr = buffer[idx];
-        const char * symbol = "";
-
-        Dl_info info;
-        if (dladdr(addr, &info) && info.dli_sname) {
-            symbol = info.dli_sname;
-        }
-
-        fprintf(stderr, "%d: %p %s\n", idx, addr, symbol);
-    }
-}
-#elif defined(__linux__) && defined(__GLIBC__)
-#include <execinfo.h>
-static void ggml_print_backtrace_symbols(void) {
-    void * trace[100];
-    int nptrs = backtrace(trace, sizeof(trace)/sizeof(trace[0]));
-    backtrace_symbols_fd(trace, nptrs, STDERR_FILENO);
-}
-#elif defined(__APPLE__)
+#if defined(__linux__) && defined(__GLIBC__)
 #include <execinfo.h>
 static void ggml_print_backtrace_symbols(void) {
     void * trace[100];
@@ -162,20 +101,6 @@ void ggml_print_backtrace(void) {
     if (GGML_NO_BACKTRACE) {
         return;
     }
-#if defined(__APPLE__)
-    // On macOS, fork+debugger attachment is problematic due to:
-    // 1. libdispatch "poisons" forked child processes
-    // 2. lldb has issues attaching to parent from forked child
-    // Use simple backtrace() instead to avoid Terminal.app crashes
-    const char * GGML_BACKTRACE_LLDB = getenv("GGML_BACKTRACE_LLDB");
-    if (!GGML_BACKTRACE_LLDB) {
-        fprintf(stderr, "WARNING: Using native backtrace. Set GGML_BACKTRACE_LLDB for more info.\n");
-        fprintf(stderr, "WARNING: GGML_BACKTRACE_LLDB may cause native MacOS Terminal.app to crash.\n");
-        fprintf(stderr, "See: https://github.com/ggml-org/llama.cpp/pull/17869\n");
-        ggml_print_backtrace_symbols();
-        return;
-    }
-#endif
 #if defined(__linux__)
     FILE * f = fopen("/proc/self/status", "r");
     size_t size = 0;
@@ -324,13 +249,6 @@ void ggml_log_callback_default(enum ggml_log_level level, const char * text, voi
 // end of logging block
 //
 
-#ifdef GGML_USE_ACCELERATE
-// uncomment to use vDSP for soft max computation
-// note: not sure if it is actually faster
-//#define GGML_SOFT_MAX_ACCELERATE
-#endif
-
-
 // the thread sanitizer does not intercept vm_allocate and vm_deallocate, so it produces false positives
 #if defined(__has_feature)
 #if __has_feature(thread_sanitizer)
@@ -343,11 +261,7 @@ void ggml_log_callback_default(enum ggml_log_level level, const char * text, voi
 #endif
 
 void * ggml_aligned_malloc(size_t size) {
-#if defined(__s390x__)
-    const int alignment = 256;
-#else
     const int alignment = 64;
-#endif
 
 #if defined(_MSC_VER) || defined(__MINGW32__)
     return _aligned_malloc(size, alignment);
@@ -357,30 +271,7 @@ void * ggml_aligned_malloc(size_t size) {
         return NULL;
     }
     void * aligned_memory = NULL;
-  #ifdef GGML_USE_CPU_HBM
-    int result = hbw_posix_memalign(&aligned_memory, alignment, size);
-  #elif defined(__APPLE__) && !defined(GGML_TSAN_ENABLED)
-    // libmalloc can keep freed pages in the process footprint, vm_deallocate returns them at once
-    GGML_UNUSED(alignment);
-    kern_return_t alloc_status = vm_allocate((vm_map_t) mach_task_self(), (vm_address_t *) &aligned_memory, size, VM_FLAGS_ANYWHERE);
-    int result = EFAULT;
-    switch (alloc_status) {
-        case KERN_SUCCESS:
-            result = 0;
-            break;
-        case KERN_INVALID_ADDRESS:
-            result = EINVAL;
-            break;
-        case KERN_NO_SPACE:
-            result = ENOMEM;
-            break;
-        default:
-            result = EFAULT;
-            break;
-    }
-  #else
     int result = posix_memalign(&aligned_memory, alignment, size);
-  #endif
     if (result != 0) {
         // Handle allocation failure
         const char *error_desc = "unknown allocation error";
@@ -403,14 +294,6 @@ void ggml_aligned_free(void * ptr, size_t size) {
     GGML_UNUSED(size);
 #if defined(_MSC_VER) || defined(__MINGW32__)
     _aligned_free(ptr);
-#elif GGML_USE_CPU_HBM
-    if (ptr != NULL) {
-        hbw_free(ptr);
-    }
-#elif defined(__APPLE__) && !defined(GGML_TSAN_ENABLED)
-    if (ptr != NULL) {
-        vm_deallocate((vm_map_t)mach_task_self(), (vm_address_t)ptr, size);
-    }
 #else
     free(ptr);
 #endif

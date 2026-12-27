@@ -168,9 +168,6 @@ static __global__ void flash_attn_combine_results(
         VKQ_numerator += meta[l].x * VKQ_parts[(int64_t) l*D + tid];
     }
 #else
-#ifdef GGML_USE_HIP
-#pragma unroll 8
-#endif // GGML_USE_HIP
     for (int l = 0; l < parallel_blocks; ++l) {
         const float KQ_max_scale = expf(meta[l].x - kqmax);
 
@@ -202,7 +199,6 @@ DECL_FATTN_COMBINE(512);
 
 #undef DECL_FATTN_COMBINE
 
-#if !defined(GGML_USE_MUSA)
 
 // columns per thread and pass of flash_attn_mask_to_sparse_indices, fewer for 8 queries to limit the registers for the loads
 static constexpr __host__ __device__ int flash_attn_mask_to_sparse_indices_cpt(const int ncols1) {
@@ -353,14 +349,9 @@ static void launch_mask_to_sparse_indices(
         launch_mask_to_sparse_indices<aligned, 1024>(mask, indices, counts, n_queries, ncols1, n_kv_max, s31, s33, blocks_num, stream);
     }
 }
-#endif // !defined(GGML_USE_MUSA)
 
 void ggml_cuda_flash_attn_ext_compact_mask(
         const ggml_tensor * mask, int32_t * indices, int32_t * counts, int32_t n_queries, int32_t ncols1, int32_t n_kv_max, cudaStream_t stream) {
-#ifdef GGML_USE_MUSA
-    GGML_UNUSED_VARS(mask, indices, counts, n_queries, ncols1, n_kv_max, stream);
-    GGML_ABORT("sparse flash attention is not supported on MUSA");
-#else
     const int64_t s31 = mask->nb[1] / sizeof(half);
     const int64_t s33 = mask->nb[3] / sizeof(half);
     const dim3 blocks_num((n_queries + ncols1 - 1)/ncols1, mask->ne[3], 1);
@@ -372,107 +363,10 @@ void ggml_cuda_flash_attn_ext_compact_mask(
     } else {
         launch_mask_to_sparse_indices<false>(mask, indices, counts, n_queries, ncols1, n_kv_max, s31, s33, blocks_num, stream);
     }
-#endif // !defined(GGML_USE_MUSA)
 }
 
-#ifdef GGML_USE_HIP
-bool ggml_cuda_flash_attn_ext_tile_shall_use_sparse(const int cc, const ggml_tensor * dst, const int DKQ, const int DV) {
-    const ggml_tensor * Q    = dst->src[0];
-    const ggml_tensor * K    = dst->src[1];
-    const ggml_tensor * mask = dst->src[3];
-
-    const int n_kv_max = ggml_get_op_params_i32(dst, 4);
-    const int64_t n_kv = K->ne[1];
-
-    float max_bias = 0.0f;
-    float logit_softcap = 0.0f;
-    memcpy(&max_bias,      (const float *) dst->op_params + 1, sizeof(float));
-    memcpy(&logit_softcap, (const float *) dst->op_params + 2, sizeof(float));
-
-    // the sparse tile variants are compiled without logit softcap, see ggml_cuda_flash_attn_ext_tile_may_use_sparse
-    if (!mask || mask->ne[0] != n_kv || mask->ne[1] < Q->ne[1] ||
-        mask->ne[2] != 1 || dst->src[5] || n_kv_max <= 0 || max_bias != 0.0f || logit_softcap != 0.0f) {
-        return false;
-    }
-
-    // CDNA and RDNA: the cost of the sparse kernel grows with the number of gathered rows nq*n_kv_max,
-    // the break even depends on the fraction of selected positions n_kv_max/n_kv. Tuned on gfx908, gfx1100 and gfx1201.
-    const int64_t n_gather = Q->ne[1]*int64_t(n_kv_max);
-    if (GGML_CUDA_CC_IS_CDNA(cc)) {
-        if (4*int64_t(n_kv_max) > n_kv) {
-            return 2*n_gather <= n_kv;
-        }
-        return n_gather <= (8*int64_t(n_kv_max) > n_kv ? 4 : 8)*n_kv;
-    }
-    if (GGML_CUDA_CC_IS_RDNA2(cc) || GGML_CUDA_CC_IS_RDNA3(cc)) {
-        if (2*int64_t(n_kv_max) > n_kv) {
-            return false;
-        }
-        return 4*int64_t(n_kv_max) > n_kv ? n_gather <= 4*n_kv : true;
-    }
-    if (GGML_CUDA_CC_IS_RDNA4(cc)) {
-        if (2*int64_t(n_kv_max) > n_kv) {
-            return false;
-        }
-        if (4*int64_t(n_kv_max) > n_kv) {
-            return n_gather <= n_kv;
-        }
-        return 8*int64_t(n_kv_max) > n_kv ? n_gather <= 2*n_kv : true;
-    }
-
-    if (GGML_CUDA_CC_IS_GCN(cc)) {
-        // Sparse compaction is not beneficial when the selected positions exceed 25% of the KV cache.
-        if (n_kv_max > n_kv/4) {
-            return false;
-        }
-
-        const int gqa_ratio = Q->ne[2] / K->ne[2];
-
-        if (DKQ == 72 && DV == 72) {
-            return n_kv >= 8192;
-        }
-        if (DKQ == 80 && DV == 80) {
-            return n_kv >= 16384;
-        }
-        if (DKQ == 96 && DV == 96) {
-            return n_kv >= 16384;
-        }
-        if (DKQ == 112 && DV == 112) {
-            return n_kv >= 16384;
-        }
-        if (DKQ == 128 && DV == 128) {
-            return n_kv >= 8192;
-        }
-        if (DKQ == 192 && DV == 128) {
-            return n_kv >= 16384;
-        }
-        if (DKQ == 256 && DV == 256) {
-            if (gqa_ratio == 2) {
-                return (n_kv_max <= DKQ && n_kv >= 16384) ||
-                       (n_kv >= 32768 && (Q->ne[1] == 1 || n_kv_max <= 2*DKQ));
-            }
-            return n_kv >= 4096 && (Q->ne[1] == 1 || n_kv_max < n_kv/8);
-        }
-        if (DKQ == 320 && DV == 256) {
-            return n_kv >= 65536 && gqa_ratio >= 64;
-        }
-        if (DKQ == 512 && DV == 512) {
-            return n_kv >= 16384 && gqa_ratio >= 16;
-        }
-        if (DKQ == 576 && DV == 512) {
-            return n_kv >= 32768 && gqa_ratio >= 32;
-        }
-    }
-
-    return false;
-}
-#endif // GGML_USE_HIP
 
 bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_tensor * dst, const int ncols1, const int ncols2) {
-#ifdef GGML_USE_MUSA
-    GGML_UNUSED_VARS(cc, dst, ncols1, ncols2);
-    return false;
-#else
     const ggml_tensor * Q    = dst->src[0];
     const ggml_tensor * K    = dst->src[1];
     const ggml_tensor * V    = dst->src[2];
@@ -497,7 +391,6 @@ bool ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(const int cc, const ggml_
         mask != nullptr && n_kv_max > 0 && max_bias == 0.0f && logit_softcap == 0.0f &&
         mask->ne[0] == K->ne[1] && mask->ne[1] >= Q->ne[1] && mask->ne[2] == 1 &&
         K->ne[1] >= std::max<int64_t>(4096, GGML_CUDA_CC_IS_NVIDIA(cc) ? 2*n_gather : 2LL*n_kv_max);
-#endif // !defined(GGML_USE_MUSA)
 }
 
 template <int DKQ, int DV, int ncols2, ggml_type type_K, ggml_type type_V>
@@ -505,7 +398,6 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1(ggml_backend_cuda_con
     const int cc = ggml_cuda_info().devices[ggml_cuda_get_device()].cc;
     const ggml_tensor * Q = dst->src[0];
 
-#if !defined(GGML_USE_MUSA)
     if constexpr (ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(DKQ, DV, 1, ncols2)) {
         // a sparse variant at the full tile width gathers the union of its queries once, prefer it for large batches
         constexpr bool has_wide_sparse = ggml_cuda_flash_attn_ext_mma_f16_may_use_sparse(DKQ, DV, 64/ncols2, ncols2);
@@ -514,7 +406,6 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1(ggml_backend_cuda_con
             return;
         }
     }
-#endif // !defined(GGML_USE_MUSA)
 
     if constexpr (ncols2 <= 8) {
         if (turing_mma_available(cc) && Q->ne[1] <= 8/ncols2) {
@@ -1169,19 +1060,6 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const int device, const
         return BEST_FATTN_KERNEL_MMA_F16;
     }
 
-#ifdef GGML_USE_HIP
-    // the sparse tile kernel needs ncols2 > 1, it also handles quantized K/V by converting them to f16
-    // the conversion of all of K/V is slower than the vector kernel at small batch sizes unless the GQA ratio is large,
-    // K/V are contiguous (fast conversion) and, on RDNA, the context is long
-    const bool quantized_kv = ggml_is_quantized(K->type) || ggml_is_quantized(V->type);
-    const bool fast_convert = ggml_is_contiguously_allocated(K) && ggml_is_contiguously_allocated(V) &&
-        (!GGML_CUDA_CC_IS_RDNA(cc) || n_kv >= 8192);
-    if (tile_kernel != BEST_FATTN_KERNEL_NONE &&
-            gqa_opt_applies && gqa_ratio % 2 == 0 && (!quantized_kv || Q->ne[1] > 2 || (gqa_ratio >= 12 && fast_convert)) &&
-            ggml_cuda_flash_attn_ext_tile_shall_use_sparse(cc, dst, Q->ne[0], V->ne[0])) {
-        return BEST_FATTN_KERNEL_TILE;
-    }
-#endif // GGML_USE_HIP
 
     // AMD MFMA needs a certain minimum batch size to outscale the tile kernel for large head sizes.
     if (amd_mfma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {

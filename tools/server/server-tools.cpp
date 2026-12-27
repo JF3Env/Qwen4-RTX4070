@@ -494,16 +494,7 @@ extern char ** environ;
 
 // a pipe no concurrent spawn inherits
 static bool subprocess_pipe(int fd[2]) {
-#if defined(__APPLE__) || defined(_AIX)
-    if (pipe(fd) != 0) {
-        return false;
-    }
-    fcntl(fd[0], F_SETFD, FD_CLOEXEC);
-    fcntl(fd[1], F_SETFD, FD_CLOEXEC);
-    return true;
-#else
     return pipe2(fd, O_CLOEXEC) == 0;
-#endif
 }
 
 // the spelling of the chdir file action follows the detection of the vendored subprocess.h
@@ -511,14 +502,7 @@ static int subprocess_addchdir(posix_spawn_file_actions_t * actions, const char 
 #if SUBPROCESS_ADDCHDIR_IS_POSIX
     return posix_spawn_file_actions_addchdir(actions, cwd);
 #elif SUBPROCESS_HAVE_CWD && !SUBPROCESS_SPAWN_VIA_FORK
-#if defined(__APPLE__) && defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#endif
     return posix_spawn_file_actions_addchdir_np(actions, cwd);
-#if defined(__APPLE__) && defined(__clang__)
-#pragma clang diagnostic pop
-#endif
 #else
     (void) actions;
     (void) cwd;

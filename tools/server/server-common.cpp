@@ -52,9 +52,6 @@
 #   define NOMINMAX
 #endif
 #include <windows.h>
-#elif defined(__APPLE__) && defined(__MACH__)
-#include <mach-o/dyld.h>
-#include <limits.h>
 #else
 #include <unistd.h>
 #endif
@@ -67,29 +64,6 @@ std::filesystem::path get_server_exec_path() {
         throw std::runtime_error("GetModuleFileNameW failed or path too long");
     }
     return std::filesystem::path(buf);
-#elif defined(__APPLE__) && defined(__MACH__)
-    char small_path[PATH_MAX];
-    uint32_t size = sizeof(small_path);
-
-    if (_NSGetExecutablePath(small_path, &size) == 0) {
-        // resolve any symlinks to get absolute path
-        try {
-            return std::filesystem::canonical(std::filesystem::path(small_path));
-        } catch (...) {
-            return std::filesystem::path(small_path);
-        }
-    } else {
-        // buffer was too small, allocate required size and call again
-        std::vector<char> buf(size);
-        if (_NSGetExecutablePath(buf.data(), &size) == 0) {
-            try {
-                return std::filesystem::canonical(std::filesystem::path(buf.data()));
-            } catch (...) {
-                return std::filesystem::path(buf.data());
-            }
-        }
-        throw std::runtime_error("_NSGetExecutablePath failed after buffer resize");
-    }
 #else
     char path[FILENAME_MAX];
     ssize_t count = readlink("/proc/self/exe", path, FILENAME_MAX);

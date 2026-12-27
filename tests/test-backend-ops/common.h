@@ -18,12 +18,8 @@ extern const std::array<ggml_type, 30> all_types;
 
 extern const std::array<ggml_type, 12> base_types;
 
-#ifdef __EMSCRIPTEN__
-#   define N_THREADS 1
-#else
 unsigned test_hardware_concurrency();
 #   define N_THREADS test_hardware_concurrency()
-#endif
 
 int test_parallel_workers(int default_workers);
 

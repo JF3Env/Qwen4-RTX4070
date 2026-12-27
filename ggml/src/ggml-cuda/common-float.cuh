@@ -21,31 +21,10 @@ static __device__ __forceinline__ float ggml_cuda_e8m0_to_fp32(uint8_t x) {
 }
 
 static __device__ __forceinline__ float ggml_cuda_ue4m3_to_fp32(uint8_t x) {
-#if defined(GGML_USE_HIP) && defined(CDNA3) && defined(FP8_AVAILABLE)
-    // ROCm does not support fp8 in software on devices with fp8 hardware,
-    // but CDNA3 supports only e4m3_fnuz (no inf).
-    const uint32_t bits = x * (x != 0x7F && x != 0xFF); // Convert NaN to 0.0f to match CPU implementation.
-    const __hip_fp8_e4m3_fnuz xf = *reinterpret_cast<const __hip_fp8_e4m3_fnuz *>(&bits);
-    return static_cast<float>(xf);
-#else
-#if defined(FP8_AVAILABLE) && !defined(GGML_USE_HIP)
+#ifdef FP8_AVAILABLE
     const uint32_t bits = x * (x != 0x7F && x != 0xFF); // Convert NaN to 0.0f to match CPU implementation.
     const __nv_fp8_e4m3 xf = *reinterpret_cast<const __nv_fp8_e4m3 *>(&bits);
     return static_cast<float>(xf) / 2;
-#elif defined(GGML_USE_HIP) && (defined(GCN) || defined(CDNA))
-    // Prefer v_ldexp_f32 over 32-bit literals in VGPRs to preserve occupancy; RDNA uses bit-construct because v_ldexp_f32 is quarter-rate.
-    // Zero decodes naturally. Remap only 0x7F so the unrolled columns can share the weight decode.
-    x = x == 0x7Fu ? 0u : x;
-    const uint32_t exp = (x >> 3) & 0xFu;
-    const float man = (float) ((x & 7u) | (exp ? 8u : 0u));
-    return ldexpf(man, max((int) exp - 11, -10));
-#elif defined(GGML_USE_HIP)
-    const uint32_t mag = x & 0x7Fu;
-    const uint32_t normal_bits = (mag << 20) + (119u << 23);
-    float normal;
-    memcpy(&normal, &normal_bits, sizeof(float));
-    const float res = (mag < 8u) ? (float) mag * (1.0f / 1024.0f) : normal;
-    return (x == 0x7Fu) ? 0.0f : res;
 #else
     if (x == 0 || (x == 0x7F && x != 0xFF)) { // Convert NaN to 0.0f
         return 0.0f;
@@ -60,11 +39,10 @@ static __device__ __forceinline__ float ggml_cuda_ue4m3_to_fp32(uint8_t x) {
     }
     return static_cast<float>(raw / 2);
 #endif // defined(FP8_AVAILABLE) && !defined(GGML_USE_HIP)
-#endif // defined(GGML_USE_HIP) && defined(CDNA3) && defined(FP8_AVAILABLE) && HIP_VERSION >= 60200000
 }
 
 static __host__ __device__ __forceinline__ float ggml_cuda_f8_e4m3_to_fp32(uint8_t x) {
-#if defined(FP8_AVAILABLE) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#ifdef FP8_AVAILABLE
     __nv_fp8_e4m3 xf;
     xf.__x = x;
     return static_cast<float>(xf);
@@ -79,9 +57,6 @@ static __host__ __device__ __forceinline__ float ggml_cuda_f8_e4m3_to_fp32(uint8
     out_bits = ((x & 0x7Fu) == 0x7Fu) ? 0xFFFFFFFFu : out_bits;
     memcpy(&out, &out_bits, sizeof(float));
     return out;
-#elif defined(GGML_USE_HIP)
-    // Host side of a HIP build.
-    return ggml_f8_e4m3_to_fp32(x);
 #else
     const uint8_t magnitude = x & 0x7F;
     if (magnitude == 0x7F) {
@@ -101,7 +76,7 @@ static __host__ __device__ __forceinline__ float ggml_cuda_f8_e4m3_to_fp32(uint8
 }
 
 static __host__ __device__ __forceinline__ uint8_t ggml_cuda_fp32_to_f8_e4m3(float x) {
-#if defined(FP8_AVAILABLE) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#ifdef FP8_AVAILABLE
     return __nv_cvt_float_to_fp8(x, __NV_SATFINITE, __NV_E4M3);
 #elif !defined(__CUDA_ARCH__) && !defined(__HIP_DEVICE_COMPILE__) && !defined(__MUSA_ARCH__)
     // ggml_cuda_cast also runs on the host, where __float2int_rn is not available.

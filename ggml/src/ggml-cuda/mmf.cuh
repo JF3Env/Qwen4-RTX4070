@@ -757,14 +757,6 @@ static void mul_mat_f_switch_rows_per_block(
                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, stream, ids_data);
         } break;
-#ifdef GGML_USE_HIP
-        case MMF_ROWS_PER_BLOCK_CDNA: {
-            mul_mat_f_switch_cols_per_block<T, MMF_ROWS_PER_BLOCK_CDNA>(
-                x, y, ids, dst, ncols_x, nrows_x, ncols_dst, stride_row, stride_col_y, stride_col_dst,
-                nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
-                nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, stream, ids_data);
-        } break;
-#endif // GGML_USE_HIP
         default:
             GGML_ABORT("unsupported rows_per_block: %i", rows_per_block);
     }
@@ -779,19 +771,12 @@ static void mul_mat_f_switch_rows_per_block(
         const int64_t nsamples_dst, const int64_t stride_sample_x, const int64_t stride_sample_y, const int64_t stride_sample_dst, \
         cudaStream_t stream, const mmf_ids_data * ids_data);
 
-#if !defined(GGML_USE_MUSA)
 #define DECL_MMF_CASE_ROWS(prefix, rows, cols) \
     prefix DECL_MMF_CASE_HELPER(float, rows, cols) \
     prefix DECL_MMF_CASE_HELPER(half2, rows, cols) \
     prefix DECL_MMF_CASE_HELPER(nv_bfloat162, rows, cols)
 
-#ifdef GGML_USE_HIP
-#define DECL_MMF_CASE_ALL(prefix, cols) \
-    DECL_MMF_CASE_ROWS(prefix, MMF_ROWS_PER_BLOCK, cols) \
-    DECL_MMF_CASE_ROWS(prefix, MMF_ROWS_PER_BLOCK_CDNA, cols)
-#else
 #define DECL_MMF_CASE_ALL(prefix, cols) DECL_MMF_CASE_ROWS(prefix, MMF_ROWS_PER_BLOCK, cols)
-#endif
 
 #define DECL_MMF_CASE_EXTERN(cols) DECL_MMF_CASE_ALL(extern, cols)
 #define DECL_MMF_CASE(cols)        DECL_MMF_CASE_ALL(, cols)
@@ -812,6 +797,3 @@ DECL_MMF_CASE_EXTERN(13)
 DECL_MMF_CASE_EXTERN(14)
 DECL_MMF_CASE_EXTERN(15)
 DECL_MMF_CASE_EXTERN(16)
-#else
-#define DECL_MMF_CASE(ncols_dst)
-#endif

@@ -15,7 +15,6 @@
 #include <type_traits>
 
 // mul_mat_q_few for NVIDIA uses the int8 MMA fragment layout and cp.async, mul_mat_q_few_wmma for RDNA the WMMA layout. Not on MUSA.
-#if !defined(GGML_USE_MUSA)
 
 using namespace ggml_cuda_mma;
 
@@ -2394,27 +2393,3 @@ bool ggml_cuda_should_fuse_mmq_few(const ggml_tensor * up, const ggml_tensor * g
     return ggml_cuda_is_aligned(x_up, x_alignment) && ggml_cuda_is_aligned(x_gate, x_alignment) && ggml_cuda_is_aligned(src1, 16);
 }
 
-#else // !defined(GGML_USE_MUSA)
-
-void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
-        const ggml_cuda_mm_fusion_args_host * fusion) {
-    GGML_UNUSED_VARS(ctx, src0, src1, ids, dst, fusion);
-    GGML_ABORT("few-row MMQ is not supported on MUSA");
-}
-
-bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, const int cc) {
-    GGML_UNUSED_VARS(src0, src1, ids, dst, cc);
-    return false;
-}
-
-bool ggml_cuda_mmq_few_fusion_supported(const ggml_type type) {
-    GGML_UNUSED(type);
-    return false;
-}
-
-bool ggml_cuda_should_fuse_mmq_few(const ggml_tensor * up, const ggml_tensor * gate, const ggml_tensor * glu, const int cc) {
-    GGML_UNUSED_VARS(up, gate, glu, cc);
-    return false;
-}
-
-#endif // !defined(GGML_USE_MUSA)

@@ -626,7 +626,7 @@ static const char * get_ftype(const float bpw) {
 
 static std::atomic<int> interrupt_signal{ 0 };
 
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (_WIN32)
+#if defined(__unix__) || defined(_WIN32)
 // try to save the state checkpoint if interrupted while scoring
 static void signal_handler(int signo) {
     int expected = 0;
@@ -1005,7 +1005,7 @@ int llama_quantize(int argc, char ** argv) {
 
     // handle SIGINT and SIGTERM
     {
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
+#ifdef __unix__
         struct sigaction sigint_action;
         sigint_action.sa_handler = signal_handler;
         sigemptyset(&sigint_action.sa_mask);
@@ -1032,7 +1032,7 @@ int llama_quantize(int argc, char ** argv) {
         if (llama_model_quantize(fname_inp.c_str(), fname_out.c_str(), &params)) {
             fprintf(stderr, "%s: failed to quantize model from '%s'\n", __func__, fname_inp.c_str());
             const int signo = interrupt_signal.load();
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
+#ifdef __unix__
             // ensure that a calling shell or script stops too...
             if (signo) {
                 signal(signo, SIG_DFL);

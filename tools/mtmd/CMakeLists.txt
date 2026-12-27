@@ -169,10 +169,6 @@ if (NOT MSVC)
     target_compile_options(mtmd PRIVATE -Wno-cast-qual)
 endif()
 
-if (ANDROID)
-    # miniaudio.h defines ma_android_sdk_version() without a prior prototype
-    target_compile_options(mtmd PRIVATE -Wno-missing-prototypes)
-endif()
 
 # MSVC defines _M_X64 for ARM64EC, so miniaudio.h takes its x64 path.
 # ARM64EC does not support AVX types.

@@ -15,7 +15,7 @@
 #include <cinttypes>
 #include <clocale>
 
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
+#ifdef __unix__
 #include <signal.h>
 #include <unistd.h>
 #elif defined (_WIN32)
@@ -49,7 +49,7 @@ static void show_additional_info(int /*argc*/, char ** argv) {
     );
 }
 
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__)) || defined (_WIN32)
+#if defined(__unix__) || defined(_WIN32)
 static void sigint_handler(int signo) {
     if (signo == SIGINT) {
         if (g_is_generating) {
@@ -580,7 +580,7 @@ int main(int argc, char ** argv) {
 
     // Ctrl+C handling
     {
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
+#ifdef __unix__
         struct sigaction sigint_action;
         sigint_action.sa_handler = sigint_handler;
         sigemptyset (&sigint_action.sa_mask);

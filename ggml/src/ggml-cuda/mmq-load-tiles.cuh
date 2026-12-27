@@ -81,25 +81,6 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
         for (int j = 0; j < 2; ++j) {
             const int q  = qxi[j];
 
-#if defined(GGML_USE_HIP)
-            const uint32_t q_bits = (uint16_t) q;
-
-            // Expand each group of four Q1_0 bits into byte selectors for v_perm_b32.
-            const uint32_t q0_bits = q_bits >>  0;
-            const uint32_t q1_bits = q_bits >>  4;
-            const uint32_t q2_bits = q_bits >>  8;
-            const uint32_t q3_bits = q_bits >> 12;
-
-            const uint32_t q0_indices = (q0_bits & 0x01) | ((q0_bits & 0x02) << 7) | ((q0_bits & 0x04) << 14) | ((q0_bits & 0x08) << 21);
-            const uint32_t q1_indices = (q1_bits & 0x01) | ((q1_bits & 0x02) << 7) | ((q1_bits & 0x04) << 14) | ((q1_bits & 0x08) << 21);
-            const uint32_t q2_indices = (q2_bits & 0x01) | ((q2_bits & 0x02) << 7) | ((q2_bits & 0x04) << 14) | ((q2_bits & 0x08) << 21);
-            const uint32_t q3_indices = (q3_bits & 0x01) | ((q3_bits & 0x02) << 7) | ((q3_bits & 0x04) << 14) | ((q3_bits & 0x08) << 21);
-
-            const int v0 = ggml_hip_perm(0x000001FF, 0x000001FF, q0_indices);
-            const int v1 = ggml_hip_perm(0x000001FF, 0x000001FF, q1_indices);
-            const int v2 = ggml_hip_perm(0x000001FF, 0x000001FF, q2_indices);
-            const int v3 = ggml_hip_perm(0x000001FF, 0x000001FF, q3_indices);
-#else
             // unpack crumbs into nibble indices
             const int n0 = __byte_perm(0x11100100, 0x11100100, q >> 0); // [0, 1, 4, 5] [ 8,  9, 12, 13]
             const int n1 = __byte_perm(0x11100100, 0x11100100, q >> 2); // [2, 3, 6, 7] [10, 11, 14, 15]
@@ -113,7 +94,6 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
             const int v1 = __byte_perm(s0, s1, 0x7632);
             const int v2 = __byte_perm(s2, s3, 0x5410);
             const int v3 = __byte_perm(s2, s3, 0x7632);
-#endif // defined(GGML_USE_HIP)
 
             x_qs[i*sram_stride + dst_offset + j*4+0] = v0;
             x_qs[i*sram_stride + dst_offset + j*4+1] = v1;
@@ -178,20 +158,12 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
         for (int j = 0; j < 4; ++j) {
             const int q  = qxi[j];
 
-#if defined(GGML_USE_HIP)
-            const uint32_t qx_indices = (q & 0x03) | ((q & 0x0C) << 6) | ((q & 0x30) << 12) | ((q & 0xC0) << 18);
-            const uint32_t qy_bits    = q >> 8;
-            const uint32_t qy_indices = (qy_bits & 0x03) | ((qy_bits & 0x0C) << 6) | ((qy_bits & 0x30) << 12) | ((qy_bits & 0xC0) << 18);
-            const int      qx         = ggml_hip_perm(0x020100FF, 0x020100FF, qx_indices);
-            const int      qy         = ggml_hip_perm(0x020100FF, 0x020100FF, qy_indices);
-#else
             // unpack even and odd crumbs into byte values
             const int qe = __byte_perm(0x020100FF, 0x020100FF, q >> 0);
             const int qo = __byte_perm(0x020100FF, 0x020100FF, q >> 2);
             // unshuffle values
             const int qx = __byte_perm(qe, qo, 0x5140);
             const int qy = __byte_perm(qe, qo, 0x7362);
-#endif // defined(GGML_USE_HIP)
 
             x_qs[i*sram_stride + dst_offset + j*2+0] = qx;
             x_qs[i*sram_stride + dst_offset + j*2+1] = qy;
@@ -576,15 +548,9 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
         const int q1 = q0 + dq;
         const int q2 = q1 + dq;
         const int q3 = q2 + dq;
-#ifdef GGML_USE_HIP
-        const uint32_t lut01 = ggml_hip_perm(q1, q0, 0x00000501u);
-        const uint32_t lut23 = ggml_hip_perm(q3, q2, 0x00000501u);
-        const uint32_t lut   = ggml_hip_perm(lut23, lut01, 0x05040100u);
-#else
         const uint32_t lut01 = __byte_perm(q0, q1, 0x0051);
         const uint32_t lut23 = __byte_perm(q2, q3, 0x0051);
         const uint32_t lut   = __byte_perm(lut01, lut23, 0x5410);
-#endif // GGML_USE_HIP
 
 #pragma unroll
         for (int l = 0; l < QR2_K; ++l) {
@@ -594,14 +560,9 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
             const uint32_t lut_l = ggml_cuda_shfl(lut, s, 16);
 
             const int x_qs_k = (x_ql_0 >> (2*l)) & 0x03030303;
-#ifdef GGML_USE_HIP
-            // Use v_perm_b32 directly (x_qs_k bytes are already 0..3 selectors); HIP __byte_perm with a runtime selector spills to scratch.
-            x_qs[i*sram_stride + k] = ggml_hip_perm(0, lut_l, x_qs_k);
-#else
             // Pack the 4 byte-spaced 2-bit quants in x_qs_k into the 4 low nibbles expected by __byte_perm.
             const int sel = __byte_perm(x_qs_k | (x_qs_k >> 4), 0, 0x0020);
             x_qs[i*sram_stride + k] = __byte_perm(lut_l, 0, sel);
-#endif // GGML_USE_HIP
         }
     }
 }
@@ -655,21 +616,12 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
             // 8-entry int8 LUT indexed by q_u in 0..7:
             //   lut_lo = [4*sc, 3*sc, 2*sc, sc]
             //   lut_hi = [0, -sc, -2*sc, -3*sc]
-#ifdef GGML_USE_HIP
-            const uint32_t lo01   = ggml_hip_perm(sc3,  sc4,  0x00000400u);
-            const uint32_t lo23   = ggml_hip_perm(sc,   sc2,  0x00000400u);
-            const uint32_t lut_lo = ggml_hip_perm(lo23, lo01, 0x05040100u);
-            const uint32_t hi01   = ggml_hip_perm(-sc,  0,    0x00000400u);
-            const uint32_t hi23   = ggml_hip_perm(-sc3, -sc2, 0x00000400u);
-            const uint32_t lut_hi = ggml_hip_perm(hi23, hi01, 0x05040100u);
-#else
             const uint32_t lo01   = __byte_perm(sc4,  sc3,  0x0040);
             const uint32_t lo23   = __byte_perm(sc2,  sc,   0x0040);
             const uint32_t lut_lo = __byte_perm(lo01, lo23, 0x5410);
             const uint32_t hi01   = __byte_perm(0,    -sc,  0x0040);
             const uint32_t hi23   = __byte_perm(-sc2, -sc3, 0x0040);
             const uint32_t lut_hi = __byte_perm(hi01, hi23, 0x5410);
-#endif // GGML_USE_HIP
 
 #pragma unroll
             for (int l = 0; l < QR3_K; ++l) {
@@ -683,12 +635,8 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
                 const int x_qh_k = ((x_qh_0 >>    l)  << 2) & 0x04040404;
                 const int x_q_u  = x_ql_k | x_qh_k; // 4 unsigned 3-bit quants in 0..7.
 
-#ifdef GGML_USE_HIP
-                x_qs[i*sram_stride + k] = ggml_hip_perm(lut_hi_l, lut_lo_l, x_q_u);
-#else
                 const int sel = __byte_perm(x_q_u | (x_q_u >> 4), 0, 0x0020);
                 x_qs[i*sram_stride + k] = __byte_perm(lut_lo_l, lut_hi_l, sel);
-#endif // GGML_USE_HIP
             }
         }
     } else {
@@ -1247,7 +1195,7 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
 
         const block_iq2_xxs * bxi = x_rows.get(i);
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(AMPERE_MMA_AVAILABLE)
+#ifdef AMPERE_MMA_AVAILABLE
         // Coalesced 32-bit aligned loads + 8-lane warp shuffle (zero OOB bytes: p covers [bxi+mis, bxi+mis+64)).
         const uint32_t mis = (uint32_t) (((uintptr_t) bxi) & 2u);
         const uint32_t * p = (const uint32_t *) ((const char *) bxi + mis);
@@ -1345,15 +1293,9 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
         // Pack byte 0 of (q0, q1, q2v) into bytes [0, 1, 2] of lut_min_pos (and negated into lut_min_neg):
         //   inner perm: [q0, q1, q0, q0]  (byte 0 from q0, byte 4 = byte 0 of q1)
         //   outer perm: [q0, q1, q2v, q0] (bytes 0, 1 from inner, byte 4 = byte 0 of q2v; byte 3 is unused)
-#ifdef GGML_USE_HIP
-        // ggml_hip_perm(hi, lo, sel): 1 selector byte per output byte (0..3 -> lo, 4..7 -> hi).
-        const uint32_t lut_min_pos = ggml_hip_perm( q2v, ggml_hip_perm( q1,  q0, 0x00000400u), 0x00040100u);
-        const uint32_t lut_min_neg = ggml_hip_perm(-q2v, ggml_hip_perm(-q1, -q0, 0x00000400u), 0x00040100u);
-#else
         // __byte_perm(lo, hi, sel): 1 selector nibble per output byte (0..3 -> lo, 4..7 -> hi).
         const uint32_t lut_min_pos = __byte_perm(__byte_perm( q0,  q1, 0x0040),  q2v, 0x0410);
         const uint32_t lut_min_neg = __byte_perm(__byte_perm(-q0, -q1, 0x0040), -q2v, 0x0410);
-#endif // GGML_USE_HIP
 
         const int2 q2_packed = make_int2(get_int_b2(bxi->qs, 2*kqsx+0), get_int_b2(bxi->qs, 2*kqsx+1));
         const uint16_t * q2 = (const uint16_t *) &q2_packed;
@@ -1374,11 +1316,6 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
             const uint32_t idx0 = ((grid_pos.x >> 4) & 0x03030303u) | (__vcmpne4(signs & 0x08040201u, 0) & 0x04040404u);
             const uint32_t idx1 = ((grid_pos.y >> 4) & 0x03030303u) | (__vcmpne4(signs & 0x80402010u, 0) & 0x04040404u);
 
-#ifdef GGML_USE_HIP
-            // ggml_hip_perm(hi, lo, sel) takes 1 selector byte per output byte directly (0..3 -> lut_pos, 4..7 -> lut_neg).
-            x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = ggml_hip_perm(lut_neg, lut_pos, idx0);
-            x_qs[i*sram_stride + 8*kqsx + (2*l + 1)] = ggml_hip_perm(lut_neg, lut_pos, idx1);
-#else
             // __byte_perm(lo, hi, sel) takes 4 selector nibbles packed in the low 16 bits: 0x0000[i3][i2][i1][i0].
             // Since each i_k only uses bits 0..2:
             //   idx | (idx >> 4) -> [..., (i3<<4)|i2, ..., (i1<<4)|i0] in bytes [3, 2, 1, 0]
@@ -1387,7 +1324,6 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
             const int sel1 = __byte_perm(idx1 | (idx1 >> 4), 0, 0x0020);
             x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = __byte_perm(lut_pos, lut_neg, sel0);
             x_qs[i*sram_stride + 8*kqsx + (2*l + 1)] = __byte_perm(lut_pos, lut_neg, sel1);
-#endif // GGML_USE_HIP
         }
     }
 }
@@ -1446,15 +1382,9 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
         // Pack byte 0 of (q0, q1, q2v) into bytes [0, 1, 2] of lut_min_pos (and negated into lut_min_neg):
         //   inner perm: [q0, q1, q0, q0]  (byte 0 from q0, byte 4 = byte 0 of q1)
         //   outer perm: [q0, q1, q2v, q0] (bytes 0, 1 from inner, byte 4 = byte 0 of q2v; byte 3 is unused)
-#ifdef GGML_USE_HIP
-        // ggml_hip_perm(hi, lo, sel): 1 selector byte per output byte (0..3 -> lo, 4..7 -> hi).
-        const uint32_t lut_min_pos = ggml_hip_perm( q2v, ggml_hip_perm( q1,  q0, 0x00000400u), 0x00040100u);
-        const uint32_t lut_min_neg = ggml_hip_perm(-q2v, ggml_hip_perm(-q1, -q0, 0x00000400u), 0x00040100u);
-#else
         // __byte_perm(lo, hi, sel): 1 selector nibble per output byte (0..3 -> lo, 4..7 -> hi).
         const uint32_t lut_min_pos = __byte_perm(__byte_perm( q0,  q1, 0x0040),  q2v, 0x0410);
         const uint32_t lut_min_neg = __byte_perm(__byte_perm(-q0, -q1, 0x0040), -q2v, 0x0410);
-#endif // GGML_USE_HIP
 
         const int       qs_packed       = get_int_b2(bxi->qs, kqsx);
         const uint8_t * qs              = (const uint8_t *) &qs_packed;
@@ -1471,11 +1401,7 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
 
             // Broadcast byte l of signs_packed_32 into all 4 bytes so bitmasks 0x08040201 / 0x80402010
             // test sign bits 0..3 / 4..7 in bytes 0..3 respectively.
-#ifdef GGML_USE_HIP
-            const uint32_t signs = ggml_hip_perm(0u, signs_packed_32, 0x01010101u * l);
-#else
             const uint32_t signs = __byte_perm(signs_packed_32, 0u, 0x1111u * l);
-#endif // GGML_USE_HIP
 
             // Build 4 byte-wide LUT indices in {0, 1, 2, 4, 5, 6}:
             //   bits 0..1: (grid_byte >> 4) maps {8, 25, 43} -> {0, 1, 2}
@@ -1484,11 +1410,6 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
             const uint32_t idx0 = ((grid_pos.x >> 4) & 0x03030303u) | (__vcmpne4(signs & 0x08040201u, 0) & 0x04040404u);
             const uint32_t idx1 = ((grid_pos.y >> 4) & 0x03030303u) | (__vcmpne4(signs & 0x80402010u, 0) & 0x04040404u);
 
-#ifdef GGML_USE_HIP
-            // ggml_hip_perm(hi, lo, sel) takes 1 selector byte per output byte directly (0..3 -> lut_pos, 4..7 -> lut_neg).
-            x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = ggml_hip_perm(lut_neg, lut_pos, idx0);
-            x_qs[i*sram_stride + 8*kqsx + (2*l + 1)] = ggml_hip_perm(lut_neg, lut_pos, idx1);
-#else
             // __byte_perm(lo, hi, sel) takes 4 selector nibbles packed in the low 16 bits: 0x0000[i3][i2][i1][i0].
             // Since each i_k only uses bits 0..2:
             //   idx | (idx >> 4) -> [..., (i3<<4)|i2, ..., (i1<<4)|i0] in bytes [3, 2, 1, 0]
@@ -1497,7 +1418,6 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
             const int sel1 = __byte_perm(idx1 | (idx1 >> 4), 0, 0x0020);
             x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = __byte_perm(lut_pos, lut_neg, sel0);
             x_qs[i*sram_stride + 8*kqsx + (2*l + 1)] = __byte_perm(lut_pos, lut_neg, sel1);
-#endif // GGML_USE_HIP
         }
     }
 }
@@ -1530,7 +1450,7 @@ template <ggml_type type, int J, bool fallback, bool has_fusion> static __device
 
         const block_iq2_s * bxi = x_rows.get(i);
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(AMPERE_MMA_AVAILABLE)
+#ifdef AMPERE_MMA_AVAILABLE
         // Coalesced 32-bit aligned loads + 8-lane warp shuffle (zero OOB bytes: p covers [bxi+mis, bxi+mis+64)).
         const uint32_t mis = (uint32_t) (((uintptr_t) bxi) & 2u);
         const uint32_t * p = (const uint32_t *) ((const char *) bxi + mis);

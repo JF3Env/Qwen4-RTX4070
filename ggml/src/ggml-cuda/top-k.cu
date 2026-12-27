@@ -6,12 +6,7 @@
 
 // Adjusted implementation thresholds from #28547, can be overridden at build time
 #ifndef GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC
-#    if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
-// not measured on HIP/MUSA, keep the old split
-#        define GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC 1024
-#    else
 #        define GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC 512
-#    endif
 #endif // GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC
 
 #ifndef GGML_CUDA_TOP_K_NCOLS_THRESHOLD_ARGSORT
@@ -20,11 +15,7 @@
 
 // bitonic up to this width while nrows fits in one wave of SMs, 0 disables
 #ifndef GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC_FEW_ROWS
-#    if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
-#        define GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC_FEW_ROWS 0
-#    else
 #        define GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC_FEW_ROWS 1024
-#    endif
 #endif // GGML_CUDA_TOP_K_NCOLS_THRESHOLD_BITONIC_FEW_ROWS
 
 #ifdef GGML_CUDA_USE_CUB
@@ -324,7 +315,7 @@ static __global__ void top_k_block_radix_kernel(
                 const int col = tid + i * BLOCK_SIZE;
                 if (col < ncols && (keys[i] & prefix_mask) == prefix) {
                     const uint32_t bin = (keys[i] >> shift) & 255u;
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA
+#if __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA
                     const uint32_t peers  = __match_any_sync(__activemask(), bin);
                     const int      leader = __ffs(peers) - 1;
                     if (lane == leader) {
@@ -537,7 +528,6 @@ void ggml_cuda_op_top_k(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 
     const int device = ggml_cuda_get_device();
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     if (ncols <= 8192 && ggml_cuda_info().devices[device].warp_size == 32) {
         // for few rows, 512 threads per row use more of the GPU
         if (nrows <= ggml_cuda_info().devices[device].nsm && ncols > 1024) {
@@ -561,7 +551,6 @@ void ggml_cuda_op_top_k(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
         }
         return;
     }
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
 #ifdef CUB_TOP_K_AVAILABLE
     // a single row always uses DeviceTopK if available

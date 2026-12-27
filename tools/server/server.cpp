@@ -384,7 +384,7 @@ struct server_signal_handlers {
     std::atomic<bool> stopping{false};
 
     void install() {
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
+#ifdef __unix__
         if (signal_waiter == nullptr) {
             signal_waiter = new server_fd_waiter();
         }
@@ -413,7 +413,7 @@ struct server_signal_handlers {
     }
 
     ~server_signal_handlers() {
-#if defined (__unix__) || (defined (__APPLE__) && defined (__MACH__))
+#ifdef __unix__
         if (th.joinable()) {
             stopping.store(true);
             signal_waiter->wake();

@@ -1252,7 +1252,6 @@ static void llama_sampler_dist_apply(struct llama_sampler * smpl, llama_token_da
         sum_cum += p;
     }
 
-#if 1
     // sample from the obtained probabilities and normalize the probs in a single pass
     // this is ~3x faster on Mac with full gpt-oss vocab than the version below
     //
@@ -1281,14 +1280,6 @@ static void llama_sampler_dist_apply(struct llama_sampler * smpl, llama_token_da
     if (!found) {
         cur_p->selected = cur_p->size - 1;
     }
-#else
-    // for clarity, this is the same as above but does one pass for normalization and one extra pass for sampling
-    for (size_t i = 0; i < cur_p->size; ++i) {
-        cur_p->data[i].p /= sum_cum;
-    }
-
-    cur_p->selected = llama_sample_dist(cur_p, ctx->rng);
-#endif
 }
 
 static void llama_sampler_dist_reset(struct llama_sampler * smpl) {
@@ -2996,15 +2987,6 @@ static void llama_sampler_penalties_accept(struct llama_sampler * smpl, llama_to
 
     ctx->prev.push_back(token);
 
-#if 0
-    // sanity check
-    std::unordered_map<llama_token, int> tmp;
-    for (int i = 0; i < std::min<int>(ctx->penalty_last_n, ctx->prev.size()); ++i) {
-        tmp[ctx->prev.rat(i)]++;
-    }
-
-    assert(ctx->token_count == tmp);
-#endif
 }
 
 static void llama_sampler_penalties_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {

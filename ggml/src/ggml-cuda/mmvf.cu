@@ -10,7 +10,7 @@
 #include "convert.cuh"
 
 static __device__ __forceinline__ float2 mmvf_load_fp8x2(const ggml_fp8_e4m3_t * x, const int col2) {
-#if defined(FP8_AVAILABLE) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(FP8_AVAILABLE) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
     return ggml_cuda_cast<float2>(reinterpret_cast<const __nv_fp8x2_e4m3 *>(x)[col2]);
 #else
     return make_float2(ggml_cuda_cast<float>(x[2*col2]), ggml_cuda_cast<float>(x[2*col2 + 1]));
@@ -268,41 +268,6 @@ static __global__ void mul_mat_vec_f(
         } else if constexpr (std::is_same_v<T, nv_bfloat16>) {
             const T_y2 * y2 = (const T_y2 *) y;
 //TODO: add support for ggml_cuda_mad for hip_bfloat162
-#if defined(GGML_USE_HIP)
-            const int * x2 = (const int *) x;
-            const int * gate_x2 = nullptr;
-            if constexpr (has_fusion) {
-                if (use_gate) {
-                    gate_x2 = (const int *) gate_x;
-                }
-            }
-            for (int col2 = tid; col2 < ncols2; col2 += block_size) {
-                const int tmpx = x2[col2];
-                int tmpx_gate = 0;
-                if constexpr (has_fusion) {
-                    if (use_gate) {
-                        tmpx_gate = gate_x2[col2];
-                    }
-                }
-#pragma unroll
-                for (int j = 0; j < ncols_dst; ++j) {
-                    const float2 tmpy = ggml_cuda_cast<float2>(y2[j*stride_col_y2 + col2]);
-                    const float tmpx0 = ggml_cuda_cast<float>(reinterpret_cast<const nv_bfloat16 *>(&tmpx)[0]);
-                    const float tmpx1 = ggml_cuda_cast<float>(reinterpret_cast<const nv_bfloat16 *>(&tmpx)[1]);
-                    ggml_cuda_mad(sumf[j], tmpx0, tmpy.x);
-                    ggml_cuda_mad(sumf[j], tmpx1, tmpy.y);
-
-                    if constexpr (has_fusion) {
-                        if (use_gate) {
-                            const float tmpx0_gate = ggml_cuda_cast<float>(reinterpret_cast<const nv_bfloat16 *>(&tmpx_gate)[0]);
-                            const float tmpx1_gate = ggml_cuda_cast<float>(reinterpret_cast<const nv_bfloat16 *>(&tmpx_gate)[1]);
-                            ggml_cuda_mad(sumf_gate[j], tmpx0_gate, tmpy.x);
-                            ggml_cuda_mad(sumf_gate[j], tmpx1_gate, tmpy.y);
-                        }
-                    }
-                }
-            }
-#else
             const nv_bfloat162 * x2 = (const nv_bfloat162 *) x;
             [[maybe_unused]] const nv_bfloat162 * gate_x2 = nullptr;
             if constexpr (has_fusion) {
@@ -333,7 +298,6 @@ static __global__ void mul_mat_vec_f(
                     }
                 }
             }
-#endif
         } else if constexpr (std::is_same_v<T, ggml_fp8_e4m3_t>) {
             const T_y2 * y2 = (const T_y2 *) y;
             for (int col2 = tid; col2 < ncols2; col2 += block_size) {
@@ -498,7 +462,6 @@ static __global__ void mul_mat_vec_f(
     }
 }
 
-#if !defined(GGML_USE_HIP)
 // one warp per row at niter == 1; lane 0 replays mul_mat_vec_f's cross-warp reduction, so results are bitwise equal
 template <int nw>
 static __global__ void mul_mat_vec_f_bf16_warp_rows(
@@ -572,7 +535,6 @@ static __global__ void mul_mat_vec_f_bf16_warp_rows(
     }
     dst[row] = value;
 }
-#endif // !defined(GGML_USE_HIP)
 
 template<typename T, typename type_acc, int ncols_dst, int block_size, bool is_multi_token_id = false, typename T_y = float,
     typename T_dst = float>
@@ -752,7 +714,6 @@ void launch_mul_mat_vec_f_cuda(
     const bool has_fusion = fusion.gate != nullptr || fusion.x_bias != nullptr || fusion.gate_bias != nullptr ||
         fusion.x_scale != nullptr || fusion.gate_scale != nullptr;
 
-#if !defined(GGML_USE_HIP)
     if constexpr (ncols_dst == 1 && !is_multi_token_id && std::is_same_v<T, nv_bfloat16> && std::is_same_v<T_y, float> &&
                   std::is_same_v<T_dst, float>) {
         // short BF16 rows (e.g. a vocab-wide projection of a small rank): one warp per row instead of a block-wide reduction through shared memory
@@ -774,7 +735,6 @@ void launch_mul_mat_vec_f_cuda(
             }
         }
     }
-#endif // !defined(GGML_USE_HIP)
 
     if constexpr (!is_multi_token_id && std::is_same_v<T_y, float> && std::is_same_v<T_dst, float> && (std::is_same_v<T, float> || std::is_same_v<T, nv_bfloat16>)) {
         const int cc = ggml_cuda_info().devices[device].cc;

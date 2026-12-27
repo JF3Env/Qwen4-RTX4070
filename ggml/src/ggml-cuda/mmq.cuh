@@ -238,7 +238,7 @@ static __device__ __forceinline__ void ggml_cuda_mmq_write_glu_q(
         const float * __restrict__ sum, const float * __restrict__ y_scale, const int j_sup,
         const ggml_glu_op glu_op, const float glu_limit, const float * __restrict__ x_scale, const float * __restrict__ gate_scale,
         const ggml_cuda_mmq_q_out & q_out, const int row0, const int col0) {
-#if defined(TURING_MMA_AVAILABLE) && !defined(GGML_USE_HIP)
+#ifdef TURING_MMA_AVAILABLE
     typedef tile<16, 8, int> tile_C;
     constexpr int warp_size     = ggml_cuda_get_physical_warp_size();
     constexpr int nthreads      = ggml_cuda_mmq_get_nthreads(type, J, false, prec_src1);
@@ -574,14 +574,8 @@ static __global__ void mul_mat_q(
         const uint2 tmp2 = fast_div_modulo(blockIdx.z, nchannels_y);
         const int wt = tmp2.x;
         int       zt = tmp2.y;
-#if defined(GGML_USE_HIP)
-        // Row tiles innermost for MoE, see launch_mul_mat_q.
-        const int jt = ids_dst ? blockIdx.y : blockIdx.x;
-        const int it = ids_dst ? blockIdx.x : blockIdx.y;
-#else
         const int jt = blockIdx.x;
         const int it = blockIdx.y;
-#endif // defined(GGML_USE_HIP)
 
         // Defaults for regular matrix multiplication:
         int col_low        = jt*J;
@@ -971,14 +965,7 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
     const int I_dst = has_fusion ? config.I/2 : config.I; // Rows of dst per tile, see mul_mat_q.
     const int nti   = (args.nrows_x + I_dst - 1) / I_dst;
     const int ntzw  = args.nchannels_y * args.nsamples_y;
-#if defined(GGML_USE_HIP)
-    // For MoE the column tiles are tied to experts, so the column-innermost order does not improve the reuse of x in L2.
-    // It also groups blocks with very different runtimes which schedules poorly on AMD GPUs, see #31599.
-    // Therefore the row tiles are innermost for MoE. The column-innermost order is kept for dense multiplication.
-    const bool rows_innermost = args.ids_dst != nullptr;
-#else
     constexpr bool rows_innermost = false;
-#endif // defined(GGML_USE_HIP)
     const dim3 block_nums_xy_tiling = rows_innermost ? dim3(nti, args.ntj, ntzw) : dim3(args.ntj, nti, ntzw);
 
     GGML_ASSERT(args.ids_dst || args.nchannels_y % args.nchannels_x == 0);
@@ -1019,27 +1006,6 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
     const bool tiles_by_col = args.ids_dst && ggml_cuda_mm_ids_tiles_by_col(args.nchannels_x, args.ncols_dst, J);
 
     const int k_chunks = (args.ncols_x + config.K_vram - 1) / config.K_vram;
-#ifdef GGML_USE_HIP
-    // Use tiling when Stream-K is unlikely to improve performance:
-    // Prefer tiling after one full wave for per-column tiles and two waves for other layouts.
-    // With few K chunks per tile, the extra parallelism of Stream-K is not needed.
-    const bool force_tiling = multi_block_cu &&
-        ((tiles_by_col && ntiles_dst >= stream_k_blocks) ||
-         tiles_efficiency_percent >= 90 || ntiles_dst >= 2*stream_k_blocks ||
-         k_chunks <= config.occupancy * tiles_nwaves);
-
-    if (force_tiling && block_nums_xy_tiling.y <= 65535) {
-        CUDA_SET_SHARED_MEMORY_LIMIT((mul_mat_q<type, J, fallback, prec_src1, has_fusion, true>), nbytes_shared);
-        mul_mat_q<type, J, fallback, prec_src1, has_fusion, true><<<block_nums_xy_tiling, block_dims, nbytes_shared, stream>>>
-            (args.x, (const char *) args.fusion.gate, args.y, args.ids_dst, args.tile_spec, args.dst, nullptr,
-             args.y_scale, args.fusion.glu_op, args.fusion.glu_limit, (const float *) args.fusion.x_scale, (const float *) args.fusion.gate_scale,
-             blocks_per_ne00_fd, args.nrows_x, args.ncols_dst, args.stride_row_x, args.ncols_y, args.nrows_dst,
-             channel_ratio_fd, nchannels_y_fd, args.stride_channel_x, args.stride_channel_y, args.stride_channel_dst,
-             sample_ratio_fd, nsamples_y_fd, args.stride_sample_x, args.stride_sample_y, args.stride_sample_dst,
-             ntj_fd, make_uint3(0, 0, 0), args.type_dst, 0u, 0u, make_uint3(1, 0, 1), ggml_cuda_mmq_q_out{});
-        return;
-    }
-#endif // GGML_USE_HIP
 
     GGML_ASSERT(ntiles_dst * blocks_per_ne00_fd.z < (1 << 30)); // Assert that variable kbc will not overflow.
 
@@ -1083,7 +1049,6 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
     const dim3 block_dims_fixup(block_dims.x, nwarps_fixup, block_dims.z);
 
     auto kernel = mul_mat_q<type, J, fallback, prec_src1, has_fusion>;
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 #ifdef __CUDA_ARCH_LIST__
     constexpr bool has_gb10 = ggml_cuda_has_arch(GGML_CUDA_CC_GB10);
 #else
@@ -1095,7 +1060,6 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
             kernel = mul_mat_q<type, J, fallback, prec_src1, false, false, MMQ_ITER_ORDER_JIWZ>;
         }
     }
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
     kernel<<<block_nums_stream_k, block_dims, nbytes_shared, stream>>>
         (args.x, (const char *) args.fusion.gate, args.y, args.ids_dst, args.tile_spec, args.dst, tmp_fixup.ptr,
          args.y_scale, args.fusion.glu_op, args.fusion.glu_limit, (const float *) args.fusion.x_scale, (const float *) args.fusion.gate_scale,
@@ -1129,7 +1093,7 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
 
 // Keep a launch if any target can select this configuration in ggml_cuda_mmq_get_J_best.
 static constexpr bool mmq_has_config(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-#if defined(__CUDA_ARCH_LIST__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#ifdef __CUDA_ARCH_LIST__
     constexpr int archs[] = { __CUDA_ARCH_LIST__ };
     for (int cc : archs) {
         if (ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1).type != GGML_TYPE_COUNT) {

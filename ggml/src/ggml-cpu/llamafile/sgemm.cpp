@@ -63,15 +63,12 @@
 #define NOINLINE __attribute__((__noinline__))
 #endif
 
-#if defined(__ARM_NEON) || defined(__AVX512F__) || defined(__VXE__) || defined(__VXE2__)
+#ifdef __AVX512F__
 #define VECTOR_REGISTERS 32
 #else
 #define VECTOR_REGISTERS 16
 #endif
 
-#if defined(__riscv_v)
-#define LMUL 4
-#endif
 
 #define MM256_SET_M128I(a, b) _mm256_insertf128_si256(_mm256_castsi128_si256(b), (a), 1)
 
@@ -101,24 +98,6 @@ inline __m512 add(__m512 x, __m512 y) { return _mm512_add_ps(x, y); }
 inline __m512 sub(__m512 x, __m512 y) { return _mm512_sub_ps(x, y); }
 inline __m512 mul(__m512 x, __m512 y) { return _mm512_mul_ps(x, y); }
 #endif // __AVX512F__
-
-#if defined(__ARM_NEON)
-inline float32x4_t add(float32x4_t x, float32x4_t y) { return vaddq_f32(x, y); }
-inline float32x4_t sub(float32x4_t x, float32x4_t y) { return vsubq_f32(x, y); }
-inline float32x4_t mul(float32x4_t x, float32x4_t y) { return vmulq_f32(x, y); }
-#endif // __ARM_NEON
-
-#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
-inline float16x8_t add(float16x8_t x, float16x8_t y) { return vaddq_f16(x, y); }
-inline float16x8_t sub(float16x8_t x, float16x8_t y) { return vsubq_f16(x, y); }
-inline float16x8_t mul(float16x8_t x, float16x8_t y) { return vmulq_f16(x, y); }
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-#if defined(__VXE__) || defined(__VXE2__)
-inline float32x4_t add(float32x4_t x, float32x4_t y) { return vec_add(x, y); }
-inline float32x4_t sub(float32x4_t x, float32x4_t y) { return vec_sub(x, y); }
-inline float32x4_t mul(float32x4_t x, float32x4_t y) { return vec_mul(x, y); }
-#endif
 
 #if defined(__MMA__)
 typedef vector unsigned char vec_t;
@@ -160,93 +139,8 @@ inline __m256 madd(__m256bh a, __m256bh b, __m256 c) {
 #endif
 #endif
 
-#if defined(__ARM_FEATURE_FMA)
-template <>
-inline float32x4_t madd(float32x4_t a, float32x4_t b, float32x4_t c) {
-    return vfmaq_f32(c, b, a);
-}
-#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && !defined(_MSC_VER)
-template <>
-inline float16x8_t madd(float16x8_t a, float16x8_t b, float16x8_t c) {
-    return vfmaq_f16(c, b, a);
-}
-#endif
-#endif
-
-#if defined(__VXE__) || defined(__VXE2__)
-template <>
-inline float32x4_t madd(float32x4_t a, float32x4_t b, float32x4_t c) {
-    return vec_madd(a, b, c);
-}
-#endif
-
-#if defined(__riscv_v)
-template <> inline vfloat32m1_t madd(vfloat32m1_t a, vfloat32m1_t b, vfloat32m1_t c) {
-    return __riscv_vfmacc_vv_f32m1(c, a, b, __riscv_vsetvlmax_e32m1());
-}
-template <> inline vfloat32m2_t madd(vfloat32m2_t a, vfloat32m2_t b, vfloat32m2_t c) {
-    return __riscv_vfmacc_vv_f32m2(c, a, b, __riscv_vsetvlmax_e32m2());
-}
-template <> inline vfloat32m4_t madd(vfloat32m4_t a, vfloat32m4_t b, vfloat32m4_t c) {
-    return __riscv_vfmacc_vv_f32m4(c, a, b, __riscv_vsetvlmax_e32m4());
-}
-template <> inline vfloat32m8_t madd(vfloat32m8_t a, vfloat32m8_t b, vfloat32m8_t c) {
-    return __riscv_vfmacc_vv_f32m8(c, a, b, __riscv_vsetvlmax_e32m8());
-}
-#endif
-
-#if defined(__riscv_zvfh)
-template <> inline vfloat32m1_t madd(vfloat16mf2_t a, vfloat16mf2_t b, vfloat32m1_t c) {
-    return __riscv_vfwmacc_vv_f32m1(c, a, b, __riscv_vsetvlmax_e32m1());
-}
-template <> inline vfloat32m2_t madd(vfloat16m1_t a, vfloat16m1_t b, vfloat32m2_t c) {
-    return __riscv_vfwmacc_vv_f32m2(c, a, b, __riscv_vsetvlmax_e32m2());
-}
-template <> inline vfloat32m4_t madd(vfloat16m2_t a, vfloat16m2_t b, vfloat32m4_t c) {
-    return __riscv_vfwmacc_vv_f32m4(c, a, b, __riscv_vsetvlmax_e32m4());
-}
-template <> inline vfloat32m8_t madd(vfloat16m4_t a, vfloat16m4_t b, vfloat32m8_t c) {
-    return __riscv_vfwmacc_vv_f32m8(c, a, b, __riscv_vsetvlmax_e32m8());
-}
-#endif
-
-#if defined(__riscv_zvfbfwma)
-template <> inline vfloat32m1_t madd(vbfloat16mf2_t a, vbfloat16mf2_t b, vfloat32m1_t c) {
-    return __riscv_vfwmaccbf16_vv_f32m1(c, a, b, __riscv_vsetvlmax_e32m1());
-}
-template <> inline vfloat32m2_t madd(vbfloat16m1_t a, vbfloat16m1_t b, vfloat32m2_t c) {
-    return __riscv_vfwmaccbf16_vv_f32m2(c, a, b, __riscv_vsetvlmax_e32m2());
-}
-template <> inline vfloat32m4_t madd(vbfloat16m2_t a, vbfloat16m2_t b, vfloat32m4_t c) {
-    return __riscv_vfwmaccbf16_vv_f32m4(c, a, b, __riscv_vsetvlmax_e32m4());
-}
-template <> inline vfloat32m8_t madd(vbfloat16m4_t a, vbfloat16m4_t b, vfloat32m8_t c) {
-    return __riscv_vfwmaccbf16_vv_f32m8(c, a, b, __riscv_vsetvlmax_e32m8());
-}
-#endif
-
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // VECTORIZED HORIZONTAL SUM
-
-#if defined(__ARM_NEON) || defined(_M_ARM64) || defined(_M_ARM64EC)
-inline float hsum(float32x4_t x) {
-    return vaddvq_f32(x);
-}
-#endif // __ARM_NEON
-
-#if defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && !defined(_MSC_VER)
-inline float hsum(float16x8_t x) {
-    return vaddvq_f32(vaddq_f32(vcvt_f32_f16(vget_low_f16(x)),
-                                vcvt_f32_f16(vget_high_f16(x))));
-}
-#endif // __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-
-#if defined(__VXE__) || defined(__VXE2__)
-inline float hsum(float32x4_t x) {
-    float32x4_t tmp = x + vec_reve(x);
-    return tmp[0] + tmp[1];
-}
-#endif
 
 #if defined(__SSE__) || defined(__AVX__) || defined(__AVX2__) || defined(__AVX512F__)
 inline float hsum(__m128 x) {
@@ -277,65 +171,11 @@ inline float hsum(__m512 x) {
 }
 #endif // __AVX512F__
 
-#if defined(__riscv_v)
-inline float hsum(vfloat32m1_t x) {
-    return __riscv_vfmv_f_s_f32m1_f32(
-        __riscv_vfredusum_vs_f32m1_f32m1(x, __riscv_vfmv_v_f_f32m1(0, 1), __riscv_vsetvlmax_e32m1()));
-}
-inline float hsum(vfloat32m2_t x) {
-    return __riscv_vfmv_f_s_f32m1_f32(
-        __riscv_vfredusum_vs_f32m2_f32m1(x, __riscv_vfmv_v_f_f32m1(0, 1), __riscv_vsetvlmax_e32m2()));
-}
-inline float hsum(vfloat32m4_t x) {
-    return __riscv_vfmv_f_s_f32m1_f32(
-        __riscv_vfredusum_vs_f32m4_f32m1(x, __riscv_vfmv_v_f_f32m1(0, 1), __riscv_vsetvlmax_e32m4()));
-}
-inline float hsum(vfloat32m8_t x) {
-    return __riscv_vfmv_f_s_f32m1_f32(
-        __riscv_vfredusum_vs_f32m8_f32m1(x, __riscv_vfmv_v_f_f32m1(0, 1), __riscv_vsetvlmax_e32m8()));
-}
-#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 // VECTORIZED MEMORY LOADING
 
 template <typename T, typename U> T load(const U *);
-
-#if defined(__ARM_NEON)
-template <> inline float32x4_t load(const float *p) {
-    return vld1q_f32(p);
-}
-#if !defined(_MSC_VER)
-// FIXME: this should check for __ARM_FEATURE_FP16_VECTOR_ARITHMETIC
-template <> inline float16x8_t load(const ggml_fp16_t *p) {
-    return vld1q_f16((const float16_t *)p);
-}
-template <> inline float32x4_t load(const ggml_fp16_t *p) {
-    return vcvt_f32_f16(vld1_f16((const float16_t *)p));
-}
-#endif // _MSC_VER
-#endif // __ARM_NEON
-
-#if defined(__VXE__) || defined(__VXE2__)
-template <> inline float32x4_t load(const ggml_fp16_t * p) {
-    float tmp[4];
-
-    for (int i = 0; i < 4; i++) {
-        tmp[i] = GGML_CPU_FP16_TO_FP32(p[i]);
-    }
-
-    return vec_xl(0, (const float *)(tmp));
-}
-template <> inline float32x4_t load(const ggml_bf16_t * p) {
-    uint64_t bits;
-    memcpy(&bits, p, sizeof(bits));
-    const uint64x2_t v_bits = { bits, bits };
-    return GGML_BF16_TO_F32_HI((GGML_BF16_VEC) v_bits);
-}
-template <> inline float32x4_t load(const float * p) {
-    return vec_xl(0, p);
-}
-#endif
 
 #if defined(__SSE__) || defined(__AVX__) || defined(__AVX2__) || defined(__AVX512F__)
 template <> inline __m128 load(const float *p) {
@@ -462,90 +302,6 @@ template <> inline __m512bh load_partial(const ggml_bf16_t *p, int n) {
     return (__m512bh) _mm512_maskz_loadu_epi16((uint64_t(1) << n) - 1, p);
 }
 #endif
-#endif
-
-#if defined(__riscv_v)
-template <> inline vfloat32m1_t load(const float *p) {
-    return __riscv_vle32_v_f32m1(p, __riscv_vsetvlmax_e32m1());
-}
-template <> inline vfloat32m2_t load(const float *p) {
-    return __riscv_vle32_v_f32m2(p, __riscv_vsetvlmax_e32m2());
-}
-template <> inline vfloat32m4_t load(const float *p) {
-    return __riscv_vle32_v_f32m4(p, __riscv_vsetvlmax_e32m4());
-}
-template <> inline vfloat32m8_t load(const float *p) {
-    return __riscv_vle32_v_f32m8(p, __riscv_vsetvlmax_e32m8());
-}
-#endif
-
-#if defined(__riscv_zvfh)
-template <> inline vfloat16mf2_t load(const ggml_fp16_t *p) {
-    return __riscv_vle16_v_f16mf2(reinterpret_cast<const _Float16 *>(p), __riscv_vsetvlmax_e16mf2());
-}
-template <> inline vfloat16m1_t load(const ggml_fp16_t *p) {
-    return __riscv_vle16_v_f16m1(reinterpret_cast<const _Float16 *>(p), __riscv_vsetvlmax_e16m1());
-}
-template <> inline vfloat16m2_t load(const ggml_fp16_t *p) {
-    return __riscv_vle16_v_f16m2(reinterpret_cast<const _Float16 *>(p), __riscv_vsetvlmax_e16m2());
-}
-template <> inline vfloat16m4_t load(const ggml_fp16_t *p) {
-    return __riscv_vle16_v_f16m4(reinterpret_cast<const _Float16 *>(p), __riscv_vsetvlmax_e16m4());
-}
-#endif
-
-#if defined(__riscv_zvfbfwma)
-template <> inline vbfloat16mf2_t load(const ggml_bf16_t *p) {
-    return __riscv_vle16_v_bf16mf2(reinterpret_cast<const __bf16*>(p), __riscv_vsetvlmax_e16mf2());
-}
-template <> inline vbfloat16m1_t load(const ggml_bf16_t *p) {
-    return __riscv_vle16_v_bf16m1(reinterpret_cast<const __bf16*>(p), __riscv_vsetvlmax_e16m1());
-}
-template <> inline vbfloat16m2_t load(const ggml_bf16_t *p) {
-    return __riscv_vle16_v_bf16m2(reinterpret_cast<const __bf16*>(p), __riscv_vsetvlmax_e16m2());
-}
-template <> inline vbfloat16m4_t load(const ggml_bf16_t *p) {
-    return __riscv_vle16_v_bf16m4(reinterpret_cast<const __bf16*>(p), __riscv_vsetvlmax_e16m4());
-}
-#endif
-
-#if defined(__riscv_v)
-template <typename T> T set_zero();
-
-template <> inline vfloat32m1_t set_zero() {
-    return __riscv_vfmv_v_f_f32m1(0.0f, __riscv_vsetvlmax_e32m1());
-}
-template <> inline vfloat32m2_t set_zero() {
-    return __riscv_vfmv_v_f_f32m2(0, __riscv_vsetvlmax_e32m2());
-}
-template <> inline vfloat32m4_t set_zero() {
-    return __riscv_vfmv_v_f_f32m4(0, __riscv_vsetvlmax_e32m4());
-}
-template <> inline vfloat32m8_t set_zero() {
-    return __riscv_vfmv_v_f_f32m8(0, __riscv_vsetvlmax_e32m8());
-}
-#endif
-
-#if defined(__riscv_v)
-template <typename T> size_t vlmax() {
-    if constexpr (std::is_same_v<T, vfloat32m1_t>) { return  __riscv_vsetvlmax_e32m1(); }
-    else if constexpr (std::is_same_v<T, vfloat32m2_t>) { return  __riscv_vsetvlmax_e32m2(); }
-    else if constexpr (std::is_same_v<T, vfloat32m4_t>) { return  __riscv_vsetvlmax_e32m4(); }
-    else if constexpr (std::is_same_v<T, vfloat32m8_t>) { return  __riscv_vsetvlmax_e32m8(); }
-    #if defined (__riscv_zvfh)
-    else if constexpr (std::is_same_v<T, vfloat16mf2_t>) { return  __riscv_vsetvlmax_e16mf2(); }
-    else if constexpr (std::is_same_v<T, vfloat16m1_t>) { return  __riscv_vsetvlmax_e16m1(); }
-    else if constexpr (std::is_same_v<T, vfloat16m2_t>) { return  __riscv_vsetvlmax_e16m2(); }
-    else if constexpr (std::is_same_v<T, vfloat16m4_t>) { return  __riscv_vsetvlmax_e16m4(); }
-    #endif
-    #if defined (__riscv_zvfbfwma)
-    else if constexpr (std::is_same_v<T, vbfloat16mf2_t>) { return  __riscv_vsetvlmax_e16mf2(); }
-    else if constexpr (std::is_same_v<T, vbfloat16m1_t>) { return  __riscv_vsetvlmax_e16m1(); }
-    else if constexpr (std::is_same_v<T, vbfloat16m2_t>) { return  __riscv_vsetvlmax_e16m2(); }
-    else if constexpr (std::is_same_v<T, vbfloat16m4_t>) { return  __riscv_vsetvlmax_e16m4(); }
-    #endif
-    return 0;
-}
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -738,1160 +494,9 @@ class tinyBLAS {
     const int64_t ldc;
 };
 
-#if defined(__riscv_v)
-template <typename D, typename V, typename TA, typename TB, typename TC>
-class tinyBLAS_RVV {
-  public:
-    tinyBLAS_RVV(const ggml_compute_params * params, int64_t k,
-             const TA *A, int64_t lda,
-             const TB *B, int64_t ldb,
-             TC *C, int64_t ldc)
-        : params(params), A(A), B(B), C(C), k(k), lda(lda), ldb(ldb), ldc(ldc) {
-    }
-
-    bool matmul(int64_t m, int64_t n) {
-        if (k % vlmax<V>() != 0) {
-            return false;
-        }
-
-#if LMUL == 1
-        if (m % 16 == 0 && (m/16 >= params->nth)) {
-            const int64_t SIZE_N = BLOCK_SIZE<6>(n);
-            mnpack<4, 6, 4>(m, n, SIZE_N, 12);
-            return true;
-        }
-        if (m % 8 == 0 ) {
-            const int64_t SIZE_N = BLOCK_SIZE<6>(n);
-            mnpack<4, 6, 2>(m, n, SIZE_N, 12);
-            return true;
-        }
-        if (m % 4 == 0) {
-            const int64_t SIZE_N = BLOCK_SIZE<6>(n);
-            mnpack<4, 6, 1>(m, n, SIZE_N, 12);
-            return true;
-        }
-#elif LMUL == 2
-        if (m % 16 == 0 && (m/16 >= params->nth)) {
-            const int64_t SIZE_N = BLOCK_SIZE<3>(n);
-            mnpack<4, 3, 4>(m, n, SIZE_N, 24);
-            return true;
-        }
-        if (m % 8 == 0 ) {
-            const int64_t SIZE_N = BLOCK_SIZE<3>(n);
-            mnpack<4, 3, 2>(m, n, SIZE_N, 24);
-            return true;
-        }
-        if (m % 4 == 0) {
-            const int64_t SIZE_N = BLOCK_SIZE<3>(n);
-            mnpack<4, 3, 1>(m, n, SIZE_N, 24);
-            return true;
-        }
-#else // LMUL = 4
-        if (m % 16 == 0 && (m/16 >= params->nth)) {
-            const int64_t SIZE_N = BLOCK_SIZE<2>(n);
-            mnpack<2, 2, 8>(m, n, SIZE_N, 36);
-            return true;
-        }
-        if (m % 8 == 0 ) {
-            const int64_t SIZE_N = BLOCK_SIZE<2>(n);
-            mnpack<2, 2, 4>(m, n, SIZE_N, 36);
-            return true;
-        }
-        if (m % 4 == 0) {
-            const int64_t SIZE_N = BLOCK_SIZE<2>(n);
-            mnpack<2, 2, 2>(m, n, SIZE_N, 36);
-            return true;
-        }
-#endif
-        return false;
-    }
-
-  private:
-    template<int RM, int RN, int BM>
-    inline void mnpack(int64_t m, int64_t n, int64_t SIZE_N, int64_t BN) {
-        if (SIZE_N == RN) {
-            return gemm<RM, RN, BM>(m, n, BN);
-        }
-        if constexpr (RN > 1) {
-            return mnpack<RM, RN-1, BM>(m, n, SIZE_N, BN);
-        } else {
-            GGML_LOG_ERROR("mnpack<%d, %d> block size not supported\n", RM, (int)SIZE_N);
-            GGML_ASSERT(false); // we have miss something.
-        }
-    }
-
-    inline void gemm_bloc_4x6(int64_t ii, int64_t jj) {
-        size_t vl = vlmax<V>();
-        D Cv00 = set_zero<D>();
-        D Cv01 = set_zero<D>();
-        D Cv02 = set_zero<D>();
-        D Cv03 = set_zero<D>();
-        D Cv10 = set_zero<D>();
-        D Cv11 = set_zero<D>();
-        D Cv12 = set_zero<D>();
-        D Cv13 = set_zero<D>();
-        D Cv20 = set_zero<D>();
-        D Cv21 = set_zero<D>();
-        D Cv22 = set_zero<D>();
-        D Cv23 = set_zero<D>();
-        D Cv30 = set_zero<D>();
-        D Cv31 = set_zero<D>();
-        D Cv32 = set_zero<D>();
-        D Cv33 = set_zero<D>();
-        D Cv40 = set_zero<D>();
-        D Cv41 = set_zero<D>();
-        D Cv42 = set_zero<D>();
-        D Cv43 = set_zero<D>();
-        D Cv50 = set_zero<D>();
-        D Cv51 = set_zero<D>();
-        D Cv52 = set_zero<D>();
-        D Cv53 = set_zero<D>();
-
-        for (int64_t l = 0; l < k; l += vl) {
-            V Bv0 = load<V>(B + ldb * (jj + 0) + l);
-            V Bv1 = load<V>(B + ldb * (jj + 1) + l);
-            V Bv2 = load<V>(B + ldb * (jj + 2) + l);
-            V Bv3 = load<V>(B + ldb * (jj + 3) + l);
-            V Bv4 = load<V>(B + ldb * (jj + 4) + l);
-            V Bv5 = load<V>(B + ldb * (jj + 5) + l);
-
-            V Av0 = load<V>(A + lda * (ii + 0) + l);
-            Cv00 = madd(Av0, Bv0, Cv00);
-            Cv10 = madd(Av0, Bv1, Cv10);
-            Cv20 = madd(Av0, Bv2, Cv20);
-            Cv30 = madd(Av0, Bv3, Cv30);
-            Cv40 = madd(Av0, Bv4, Cv40);
-            Cv50 = madd(Av0, Bv5, Cv50);
-
-            V Av1 = load<V>(A + lda * (ii + 1) + l);
-            Cv01 = madd(Av1, Bv0, Cv01);
-            Cv11 = madd(Av1, Bv1, Cv11);
-            Cv21 = madd(Av1, Bv2, Cv21);
-            Cv31 = madd(Av1, Bv3, Cv31);
-            Cv41 = madd(Av1, Bv4, Cv41);
-            Cv51 = madd(Av1, Bv5, Cv51);
-
-            V Av2 = load<V>(A + lda * (ii + 2) + l);
-            Cv02 = madd(Av2, Bv0, Cv02);
-            Cv12 = madd(Av2, Bv1, Cv12);
-            Cv22 = madd(Av2, Bv2, Cv22);
-            Cv32 = madd(Av2, Bv3, Cv32);
-            Cv42 = madd(Av2, Bv4, Cv42);
-            Cv52 = madd(Av2, Bv5, Cv52);
-
-            V Av3 = load<V>(A + lda * (ii + 3) + l);
-            Cv03 = madd(Av3, Bv0, Cv03);
-            Cv13 = madd(Av3, Bv1, Cv13);
-            Cv23 = madd(Av3, Bv2, Cv23);
-            Cv33 = madd(Av3, Bv3, Cv33);
-            Cv43 = madd(Av3, Bv4, Cv43);
-            Cv53 = madd(Av3, Bv5, Cv53);
-        }
-
-        C[ldc * (jj + 0) + (ii + 0)] = hsum(Cv00);
-        C[ldc * (jj + 0) + (ii + 1)] = hsum(Cv01);
-        C[ldc * (jj + 0) + (ii + 2)] = hsum(Cv02);
-        C[ldc * (jj + 0) + (ii + 3)] = hsum(Cv03);
-        C[ldc * (jj + 1) + (ii + 0)] = hsum(Cv10);
-        C[ldc * (jj + 1) + (ii + 1)] = hsum(Cv11);
-        C[ldc * (jj + 1) + (ii + 2)] = hsum(Cv12);
-        C[ldc * (jj + 1) + (ii + 3)] = hsum(Cv13);
-        C[ldc * (jj + 2) + (ii + 0)] = hsum(Cv20);
-        C[ldc * (jj + 2) + (ii + 1)] = hsum(Cv21);
-        C[ldc * (jj + 2) + (ii + 2)] = hsum(Cv22);
-        C[ldc * (jj + 2) + (ii + 3)] = hsum(Cv23);
-        C[ldc * (jj + 3) + (ii + 0)] = hsum(Cv30);
-        C[ldc * (jj + 3) + (ii + 1)] = hsum(Cv31);
-        C[ldc * (jj + 3) + (ii + 2)] = hsum(Cv32);
-        C[ldc * (jj + 3) + (ii + 3)] = hsum(Cv33);
-        C[ldc * (jj + 4) + (ii + 0)] = hsum(Cv40);
-        C[ldc * (jj + 4) + (ii + 1)] = hsum(Cv41);
-        C[ldc * (jj + 4) + (ii + 2)] = hsum(Cv42);
-        C[ldc * (jj + 4) + (ii + 3)] = hsum(Cv43);
-        C[ldc * (jj + 5) + (ii + 0)] = hsum(Cv50);
-        C[ldc * (jj + 5) + (ii + 1)] = hsum(Cv51);
-        C[ldc * (jj + 5) + (ii + 2)] = hsum(Cv52);
-        C[ldc * (jj + 5) + (ii + 3)] = hsum(Cv53);
-    }
-
-    inline void gemm_bloc_4x5(int64_t ii, int64_t jj) {
-        size_t vl = vlmax<V>();
-        D Cv00 = set_zero<D>();
-        D Cv01 = set_zero<D>();
-        D Cv02 = set_zero<D>();
-        D Cv03 = set_zero<D>();
-        D Cv10 = set_zero<D>();
-        D Cv11 = set_zero<D>();
-        D Cv12 = set_zero<D>();
-        D Cv13 = set_zero<D>();
-        D Cv20 = set_zero<D>();
-        D Cv21 = set_zero<D>();
-        D Cv22 = set_zero<D>();
-        D Cv23 = set_zero<D>();
-        D Cv30 = set_zero<D>();
-        D Cv31 = set_zero<D>();
-        D Cv32 = set_zero<D>();
-        D Cv33 = set_zero<D>();
-        D Cv40 = set_zero<D>();
-        D Cv41 = set_zero<D>();
-        D Cv42 = set_zero<D>();
-        D Cv43 = set_zero<D>();
-
-        for (int64_t l = 0; l < k; l += vl) {
-            V Bv0 = load<V>(B + ldb * (jj + 0) + l);
-            V Bv1 = load<V>(B + ldb * (jj + 1) + l);
-            V Bv2 = load<V>(B + ldb * (jj + 2) + l);
-            V Bv3 = load<V>(B + ldb * (jj + 3) + l);
-            V Bv4 = load<V>(B + ldb * (jj + 4) + l);
-
-            V Av0 = load<V>(A + lda * (ii + 0) + l);
-            Cv00 = madd(Av0, Bv0, Cv00);
-            Cv10 = madd(Av0, Bv1, Cv10);
-            Cv20 = madd(Av0, Bv2, Cv20);
-            Cv30 = madd(Av0, Bv3, Cv30);
-            Cv40 = madd(Av0, Bv4, Cv40);
-
-            V Av1 = load<V>(A + lda * (ii + 1) + l);
-            Cv01 = madd(Av1, Bv0, Cv01);
-            Cv11 = madd(Av1, Bv1, Cv11);
-            Cv21 = madd(Av1, Bv2, Cv21);
-            Cv31 = madd(Av1, Bv3, Cv31);
-            Cv41 = madd(Av1, Bv4, Cv41);
-
-            V Av2 = load<V>(A + lda * (ii + 2) + l);
-            Cv02 = madd(Av2, Bv0, Cv02);
-            Cv12 = madd(Av2, Bv1, Cv12);
-            Cv22 = madd(Av2, Bv2, Cv22);
-            Cv32 = madd(Av2, Bv3, Cv32);
-            Cv42 = madd(Av2, Bv4, Cv42);
-
-            V Av3 = load<V>(A + lda * (ii + 3) + l);
-            Cv03 = madd(Av3, Bv0, Cv03);
-            Cv13 = madd(Av3, Bv1, Cv13);
-            Cv23 = madd(Av3, Bv2, Cv23);
-            Cv33 = madd(Av3, Bv3, Cv33);
-            Cv43 = madd(Av3, Bv4, Cv43);
-        }
-
-        C[ldc * (jj + 0) + (ii + 0)] = hsum(Cv00);
-        C[ldc * (jj + 0) + (ii + 1)] = hsum(Cv01);
-        C[ldc * (jj + 0) + (ii + 2)] = hsum(Cv02);
-        C[ldc * (jj + 0) + (ii + 3)] = hsum(Cv03);
-        C[ldc * (jj + 1) + (ii + 0)] = hsum(Cv10);
-        C[ldc * (jj + 1) + (ii + 1)] = hsum(Cv11);
-        C[ldc * (jj + 1) + (ii + 2)] = hsum(Cv12);
-        C[ldc * (jj + 1) + (ii + 3)] = hsum(Cv13);
-        C[ldc * (jj + 2) + (ii + 0)] = hsum(Cv20);
-        C[ldc * (jj + 2) + (ii + 1)] = hsum(Cv21);
-        C[ldc * (jj + 2) + (ii + 2)] = hsum(Cv22);
-        C[ldc * (jj + 2) + (ii + 3)] = hsum(Cv23);
-        C[ldc * (jj + 3) + (ii + 0)] = hsum(Cv30);
-        C[ldc * (jj + 3) + (ii + 1)] = hsum(Cv31);
-        C[ldc * (jj + 3) + (ii + 2)] = hsum(Cv32);
-        C[ldc * (jj + 3) + (ii + 3)] = hsum(Cv33);
-        C[ldc * (jj + 4) + (ii + 0)] = hsum(Cv40);
-        C[ldc * (jj + 4) + (ii + 1)] = hsum(Cv41);
-        C[ldc * (jj + 4) + (ii + 2)] = hsum(Cv42);
-        C[ldc * (jj + 4) + (ii + 3)] = hsum(Cv43);
-    }
-
-    inline void gemm_bloc_4x4(int64_t ii, int64_t jj) {
-        size_t vl = vlmax<V>();
-        D Cv00 = set_zero<D>();
-        D Cv01 = set_zero<D>();
-        D Cv02 = set_zero<D>();
-        D Cv03 = set_zero<D>();
-        D Cv10 = set_zero<D>();
-        D Cv11 = set_zero<D>();
-        D Cv12 = set_zero<D>();
-        D Cv13 = set_zero<D>();
-        D Cv20 = set_zero<D>();
-        D Cv21 = set_zero<D>();
-        D Cv22 = set_zero<D>();
-        D Cv23 = set_zero<D>();
-        D Cv30 = set_zero<D>();
-        D Cv31 = set_zero<D>();
-        D Cv32 = set_zero<D>();
-        D Cv33 = set_zero<D>();
-
-        for (int64_t l = 0; l < k; l += vl) {
-            V Av0 = load<V>(A + lda * (ii + 0) + l);
-            V Av1 = load<V>(A + lda * (ii + 1) + l);
-            V Av2 = load<V>(A + lda * (ii + 2) + l);
-            V Av3 = load<V>(A + lda * (ii + 3) + l);
-
-            V Bv0 = load<V>(B + ldb * (jj + 0) + l);
-            Cv00 = madd(Av0, Bv0, Cv00);
-            Cv01 = madd(Av1, Bv0, Cv01);
-            Cv02 = madd(Av2, Bv0, Cv02);
-            Cv03 = madd(Av3, Bv0, Cv03);
-
-            V Bv1 = load<V>(B + ldb * (jj + 1) + l);
-            Cv10 = madd(Av0, Bv1, Cv10);
-            Cv11 = madd(Av1, Bv1, Cv11);
-            Cv12 = madd(Av2, Bv1, Cv12);
-            Cv13 = madd(Av3, Bv1, Cv13);
-
-            V Bv2 = load<V>(B + ldb * (jj + 2) + l);
-            Cv20 = madd(Av0, Bv2, Cv20);
-            Cv21 = madd(Av1, Bv2, Cv21);
-            Cv22 = madd(Av2, Bv2, Cv22);
-            Cv23 = madd(Av3, Bv2, Cv23);
-
-            V Bv3 = load<V>(B + ldb * (jj + 3) + l);
-            Cv30 = madd(Av0, Bv3, Cv30);
-            Cv31 = madd(Av1, Bv3, Cv31);
-            Cv32 = madd(Av2, Bv3, Cv32);
-            Cv33 = madd(Av3, Bv3, Cv33);
-        }
-
-        C[ldc * (jj + 0) + (ii + 0)] = hsum(Cv00);
-        C[ldc * (jj + 0) + (ii + 1)] = hsum(Cv01);
-        C[ldc * (jj + 0) + (ii + 2)] = hsum(Cv02);
-        C[ldc * (jj + 0) + (ii + 3)] = hsum(Cv03);
-        C[ldc * (jj + 1) + (ii + 0)] = hsum(Cv10);
-        C[ldc * (jj + 1) + (ii + 1)] = hsum(Cv11);
-        C[ldc * (jj + 1) + (ii + 2)] = hsum(Cv12);
-        C[ldc * (jj + 1) + (ii + 3)] = hsum(Cv13);
-        C[ldc * (jj + 2) + (ii + 0)] = hsum(Cv20);
-        C[ldc * (jj + 2) + (ii + 1)] = hsum(Cv21);
-        C[ldc * (jj + 2) + (ii + 2)] = hsum(Cv22);
-        C[ldc * (jj + 2) + (ii + 3)] = hsum(Cv23);
-        C[ldc * (jj + 3) + (ii + 0)] = hsum(Cv30);
-        C[ldc * (jj + 3) + (ii + 1)] = hsum(Cv31);
-        C[ldc * (jj + 3) + (ii + 2)] = hsum(Cv32);
-        C[ldc * (jj + 3) + (ii + 3)] = hsum(Cv33);
-    }
-
-    inline void gemm_bloc_4x3(int64_t ii, int64_t jj) {
-        size_t vl = vlmax<V>();
-        D Cv00 = set_zero<D>();
-        D Cv01 = set_zero<D>();
-        D Cv02 = set_zero<D>();
-        D Cv03 = set_zero<D>();
-        D Cv10 = set_zero<D>();
-        D Cv11 = set_zero<D>();
-        D Cv12 = set_zero<D>();
-        D Cv13 = set_zero<D>();
-        D Cv20 = set_zero<D>();
-        D Cv21 = set_zero<D>();
-        D Cv22 = set_zero<D>();
-        D Cv23 = set_zero<D>();
-
-        for (int64_t l = 0; l < k; l += vl) {
-            V Av0 = load<V>(A + lda * (ii + 0) + l);
-            V Av1 = load<V>(A + lda * (ii + 1) + l);
-            V Av2 = load<V>(A + lda * (ii + 2) + l);
-            V Av3 = load<V>(A + lda * (ii + 3) + l);
-
-            V Bv0 = load<V>(B + ldb * (jj + 0) + l);
-            Cv00 = madd(Av0, Bv0, Cv00);
-            Cv01 = madd(Av1, Bv0, Cv01);
-            Cv02 = madd(Av2, Bv0, Cv02);
-            Cv03 = madd(Av3, Bv0, Cv03);
-
-            V Bv1 = load<V>(B + ldb * (jj + 1) + l);
-            Cv10 = madd(Av0, Bv1, Cv10);
-            Cv11 = madd(Av1, Bv1, Cv11);
-            Cv12 = madd(Av2, Bv1, Cv12);
-            Cv13 = madd(Av3, Bv1, Cv13);
-
-            V Bv2 = load<V>(B + ldb * (jj + 2) + l);
-            Cv20 = madd(Av0, Bv2, Cv20);
-            Cv21 = madd(Av1, Bv2, Cv21);
-            Cv22 = madd(Av2, Bv2, Cv22);
-            Cv23 = madd(Av3, Bv2, Cv23);
-        }
-
-        C[ldc * (jj + 0) + (ii + 0)] = hsum(Cv00);
-        C[ldc * (jj + 0) + (ii + 1)] = hsum(Cv01);
-        C[ldc * (jj + 0) + (ii + 2)] = hsum(Cv02);
-        C[ldc * (jj + 0) + (ii + 3)] = hsum(Cv03);
-        C[ldc * (jj + 1) + (ii + 0)] = hsum(Cv10);
-        C[ldc * (jj + 1) + (ii + 1)] = hsum(Cv11);
-        C[ldc * (jj + 1) + (ii + 2)] = hsum(Cv12);
-        C[ldc * (jj + 1) + (ii + 3)] = hsum(Cv13);
-        C[ldc * (jj + 2) + (ii + 0)] = hsum(Cv20);
-        C[ldc * (jj + 2) + (ii + 1)] = hsum(Cv21);
-        C[ldc * (jj + 2) + (ii + 2)] = hsum(Cv22);
-        C[ldc * (jj + 2) + (ii + 3)] = hsum(Cv23);
-    }
-
-    inline void gemm_bloc_4x2(int64_t ii, int64_t jj) {
-        size_t vl = vlmax<V>();
-        D Cv00 = set_zero<D>();
-        D Cv01 = set_zero<D>();
-        D Cv02 = set_zero<D>();
-        D Cv03 = set_zero<D>();
-        D Cv10 = set_zero<D>();
-        D Cv11 = set_zero<D>();
-        D Cv12 = set_zero<D>();
-        D Cv13 = set_zero<D>();
-
-        for (int64_t l = 0; l < k; l += vl) {
-            V Av0 = load<V>(A + lda * (ii + 0) + l);
-            V Av1 = load<V>(A + lda * (ii + 1) + l);
-            V Av2 = load<V>(A + lda * (ii + 2) + l);
-            V Av3 = load<V>(A + lda * (ii + 3) + l);
-
-            V Bv0 = load<V>(B + ldb * (jj + 0) + l);
-            Cv00 = madd(Av0, Bv0, Cv00);
-            Cv01 = madd(Av1, Bv0, Cv01);
-            Cv02 = madd(Av2, Bv0, Cv02);
-            Cv03 = madd(Av3, Bv0, Cv03);
-
-            V Bv1 = load<V>(B + ldb * (jj + 1) + l);
-            Cv10 = madd(Av0, Bv1, Cv10);
-            Cv11 = madd(Av1, Bv1, Cv11);
-            Cv12 = madd(Av2, Bv1, Cv12);
-            Cv13 = madd(Av3, Bv1, Cv13);
-        }
-
-        C[ldc * (jj + 0) + (ii + 0)] = hsum(Cv00);
-        C[ldc * (jj + 0) + (ii + 1)] = hsum(Cv01);
-        C[ldc * (jj + 0) + (ii + 2)] = hsum(Cv02);
-        C[ldc * (jj + 0) + (ii + 3)] = hsum(Cv03);
-        C[ldc * (jj + 1) + (ii + 0)] = hsum(Cv10);
-        C[ldc * (jj + 1) + (ii + 1)] = hsum(Cv11);
-        C[ldc * (jj + 1) + (ii + 2)] = hsum(Cv12);
-        C[ldc * (jj + 1) + (ii + 3)] = hsum(Cv13);
-    }
-
-    inline void gemm_bloc_4x1(int64_t ii, int64_t jj) {
-        size_t vl = vlmax<V>();
-        D Cv00 = set_zero<D>();
-        D Cv01 = set_zero<D>();
-        D Cv02 = set_zero<D>();
-        D Cv03 = set_zero<D>();
-
-        for (int64_t l = 0; l < k; l += vl) {
-            V Av0 = load<V>(A + lda * (ii + 0) + l);
-            V Av1 = load<V>(A + lda * (ii + 1) + l);
-            V Av2 = load<V>(A + lda * (ii + 2) + l);
-            V Av3 = load<V>(A + lda * (ii + 3) + l);
-
-            V Bv0 = load<V>(B + ldb * (jj + 0) + l);
-            Cv00 = madd(Av0, Bv0, Cv00);
-            Cv01 = madd(Av1, Bv0, Cv01);
-            Cv02 = madd(Av2, Bv0, Cv02);
-            Cv03 = madd(Av3, Bv0, Cv03);
-        }
-
-        C[ldc * (jj + 0) + (ii + 0)] = hsum(Cv00);
-        C[ldc * (jj + 0) + (ii + 1)] = hsum(Cv01);
-        C[ldc * (jj + 0) + (ii + 2)] = hsum(Cv02);
-        C[ldc * (jj + 0) + (ii + 3)] = hsum(Cv03);
-    }
-
-    inline void gemm_bloc_2x2(int64_t ii, int64_t jj) {
-        size_t vl = vlmax<V>();
-        D Cv00 = set_zero<D>();
-        D Cv01 = set_zero<D>();
-        D Cv10 = set_zero<D>();
-        D Cv11 = set_zero<D>();
-
-        for (int64_t l = 0; l < k; l += vl) {
-            V Av0 = load<V>(A + lda * (ii + 0) + l);
-            V Av1 = load<V>(A + lda * (ii + 1) + l);
-
-            V Bv0 = load<V>(B + ldb * (jj + 0) + l);
-            Cv00 = madd(Av0, Bv0, Cv00);
-            Cv01 = madd(Av1, Bv0, Cv01);
-
-            V Bv1 = load<V>(B + ldb * (jj + 1) + l);
-            Cv10 = madd(Av0, Bv1, Cv10);
-            Cv11 = madd(Av1, Bv1, Cv11);
-        }
-
-        C[ldc * (jj + 0) + (ii + 0)] = hsum(Cv00);
-        C[ldc * (jj + 0) + (ii + 1)] = hsum(Cv01);
-        C[ldc * (jj + 1) + (ii + 0)] = hsum(Cv10);
-        C[ldc * (jj + 1) + (ii + 1)] = hsum(Cv11);
-    }
-
-    inline void gemm_bloc_2x1(int64_t ii, int64_t jj) {
-        size_t vl = vlmax<V>();
-        D Cv00 = set_zero<D>();
-        D Cv01 = set_zero<D>();
-
-        for (int64_t l = 0; l < k; l += vl) {
-            V Av0 = load<V>(A + lda * (ii + 0) + l);
-            V Av1 = load<V>(A + lda * (ii + 1) + l);
-
-            V Bv0 = load<V>(B + ldb * (jj + 0) + l);
-            Cv00 = madd(Av0, Bv0, Cv00);
-            Cv01 = madd(Av1, Bv0, Cv01);
-        }
-
-        C[ldc * (jj + 0) + (ii + 0)] = hsum(Cv00);
-        C[ldc * (jj + 0) + (ii + 1)] = hsum(Cv01);
-    }
-
-    template <int RM, int RN>
-    inline void gemm_bloc(int64_t ii, int64_t jj) {
-        if constexpr (RM == 4) {
-            if constexpr (RN == 6) { return gemm_bloc_4x6(ii, jj); }
-            if constexpr (RN == 5) { return gemm_bloc_4x5(ii, jj); }
-            if constexpr (RN == 4) { return gemm_bloc_4x4(ii, jj); }
-            if constexpr (RN == 3) { return gemm_bloc_4x3(ii, jj); }
-            if constexpr (RN == 2) { return gemm_bloc_4x2(ii, jj); }
-            if constexpr (RN == 1) { return gemm_bloc_4x1(ii, jj); }
-        } else if constexpr (RM == 2) {
-            if constexpr (RN == 2) { return gemm_bloc_2x2(ii, jj); }
-            if constexpr (RN == 1) { return gemm_bloc_2x1(ii, jj); }
-        }
-    }
-
-    template <int RM, int RN, int BM>
-    NOINLINE void gemm(int64_t m, int64_t n, int64_t BN) {
-        GGML_ASSERT(m % (RM * BM) == 0);
-        const int64_t ytiles = m / (RM * BM);
-        const int64_t xtiles = (n + RN -1) / RN;
-        const int64_t jj_RN = (xtiles - (xtiles * RN - n));
-
-        // "round" bloc_size to "nearest" BN
-        const int64_t NB_BN = xtiles < BN ? 1 : (xtiles + BN / 2) / BN;
-        const int64_t SIZE_BN = xtiles % NB_BN == 0 ? xtiles / NB_BN : xtiles / NB_BN + 1;
-        const int64_t jj_BN = (NB_BN - (NB_BN * SIZE_BN - xtiles));
-        const int64_t nb_job = ytiles * NB_BN;
-
-        if (params->ith == 0) {
-            GGML_ASSERT( jj_BN * SIZE_BN + (NB_BN - jj_BN) * (SIZE_BN - 1) == xtiles);
-            // Every thread starts at ith, so the first unprocessed chunk is nth.  This save a bit of coordination right at the start.
-            ggml_threadpool_chunk_set(params->threadpool, params->nth);
-        }
-
-        ggml_barrier(params->threadpool);
-
-        int64_t job = params->ith;
-        while (job < nb_job) {
-            const int64_t ii = (job % ytiles) * RM * BM;
-            const int64_t jb =  job / ytiles;
-            const int64_t jr0 = BLOC_POS(jb  , jj_BN, SIZE_BN);
-            const int64_t jrN = BLOC_POS(jb+1, jj_BN, SIZE_BN);
-
-            const int64_t jj0 = BLOC_POS(jr0, jj_RN, RN);
-            const int64_t jj2 = BLOC_POS(jrN, jj_RN, RN);
-            const int64_t jj1 = jj2 < jj_RN * RN ? jj2 : jj_RN * RN;
-
-            for (int64_t bi = 0; bi < BM * RM; bi += RM) {
-                int64_t jj = jj0;
-                for (; jj < jj1; jj += RN) {
-                    gemm_bloc<RM, RN>(ii + bi, jj);
-                }
-                if constexpr (RN > 1) {
-                    for (; jj < jj2; jj += RN - 1) {
-                        gemm_bloc<RM, RN-1>(ii + bi, jj);
-                    }
-                }
-                GGML_ASSERT(jj == jj2);
-            }
-
-            job = ggml_threadpool_chunk_add(params->threadpool, 1);
-        }
-
-        ggml_barrier(params->threadpool);
-        return;
-    }
-
-    const ggml_compute_params * params;
-    const TA *const A;
-    const TB *const B;
-    TC *const C;
-    const int64_t k;
-    const int64_t lda;
-    const int64_t ldb;
-    const int64_t ldc;
-};
-#endif
 
 //////////////////////////////////////////////////////////////////////////////////////////
 // QUANT ZERO MATRIX MULTIPLICATION
-
-#if defined(__VXE__) || defined(__VXE2__)
-template <typename TA, typename TB>
-class tinyBLAS_Q0_VXE {
-  public:
-    tinyBLAS_Q0_VXE(int64_t k,
-                    const TA * A, int64_t lda,
-                    const TB * B, int64_t ldb,
-                    float * C, int64_t ldc,
-                    int32_t ith, int32_t nth)
-        : A(A), B(B), C(C), k(k), lda(lda), ldb(ldb), ldc(ldc), ith(ith), nth(nth) {
-    }
-
-    void matmul(int64_t m, int64_t n) {
-        constexpr int32_t tile_size = 2;
-        const int64_t row_tiles = m / tile_size;
-        const int64_t tiles     = row_tiles * (n / tile_size);
-        const int64_t duty      = (tiles + nth - 1) / nth;
-        const int64_t start     = duty * ith;
-        const int64_t end       = MIN(start + duty, tiles);
-
-        for (int64_t job = start; job < end; ++job) {
-            const int64_t ii = tile_size * (job % row_tiles);
-            const int64_t jj = tile_size * (job / row_tiles);
-
-            float sum_min[tile_size][tile_size] = {};
-            float32x4_t v_sum[tile_size][tile_size] = {};
-
-            for (int64_t l = 0; l < k; ++l) {
-                int8x16_t v_xl[tile_size], v_xh[tile_size];
-                int8x16_t v_yl[tile_size], v_yh[tile_size];
-
-                float x_scale[tile_size], y_scale[tile_size];
-                float x_min[tile_size], y_sum[tile_size];
-
-                for (int32_t i = 0; i < tile_size; ++i) {
-                    const TA & x = A[lda * (ii + i) + l];
-                    const TB & y = B[ldb * (jj + i) + l];
-
-                    load(x, v_xl[i], v_xh[i]);
-                    load(y, v_yl[i], v_yh[i]);
-
-                    x_scale[i] = unhalf(x.d);
-                    y_scale[i] = unhalf(y.d);
-                    x_min[i] = min(x);
-                    y_sum[i] = sum(y);
-                }
-
-                for (int32_t j = 0; j < tile_size; ++j) {
-                    for (int32_t i = 0; i < tile_size; ++i) {
-                        const int32x4_t v_dot = dot(v_xl[i], v_xh[i], v_yl[j], v_yh[j]);
-                        const float32x4_t v_scale = vec_splats(x_scale[i] * y_scale[j]);
-                        v_sum[j][i] = vec_madd(vec_float(v_dot), v_scale, v_sum[j][i]);
-                        if (has_min) {
-                            sum_min[j][i] += x_min[i] * y_sum[j];
-                        }
-                    }
-                }
-            }
-
-            for (int32_t j = 0; j < tile_size; ++j) {
-                for (int32_t i = 0; i < tile_size; ++i) {
-                    C[ldc * (jj + j) + ii + i] = hsum(v_sum[j][i]) + sum_min[j][i];
-                }
-            }
-        }
-    }
-
-  private:
-    // Q4_1 and Q5_1 weights have a block minimum, it pairs with the Q8_1 block sum.
-    static constexpr bool has_min = std::is_same<TB, block_q8_1>::value;
-
-    static int32x4_t dot_s8_wide(int8x16_t v_x, int8x16_t v_y) {
-        // v_y is never -128, so the sum of two products fits in 16 bits
-        return vec_paddl_s16(vec_meadd(v_x, v_y, vec_mulo(v_x, v_y)));
-    }
-
-    static int32x4_t dot(int8x16_t v_xl, int8x16_t v_xh, int8x16_t v_yl, int8x16_t v_yh) {
-        // block_q8_0 path
-        if (std::is_same<TA, block_q8_0>::value) {
-            return dot_s8_wide(v_xl, v_yl) + dot_s8_wide(v_xh, v_yh);
-        }
-
-        // block_q8_1 path
-        const int16x8_t v_one = vec_splats((int16_t)1);
-        const int16x8_t v_xy = vec_meadd(v_xl, v_yl, vec_moadd(v_xl, v_yl, vec_meadd(v_xh, v_yh, vec_mulo(v_xh, v_yh))));
-        return vec_meadd(v_xy, v_one, vec_mulo(v_xy, v_one));
-    }
-
-    static void load(const block_q4_0 & x, int8x16_t & v_xl, int8x16_t & v_xh) {
-        const uint8_t * x_qs = x.qs;
-        const uint8x16_t v_x = vec_xl(0, x_qs);
-        v_xl = (int8x16_t)vec_and(v_x, vec_splats((uint8_t)0x0F)) - vec_splats((int8_t)8);
-        v_xh = (int8x16_t)vec_sr(v_x, 4) - vec_splats((int8_t)8);
-    }
-
-    static void load(const block_q4_1 & x, int8x16_t & v_xl, int8x16_t & v_xh) {
-        const uint8_t * x_qs = x.qs;
-        const uint8x16_t v_x = vec_xl(0, x_qs);
-        v_xl = (int8x16_t)vec_and(v_x, vec_splats((uint8_t)0x0F));
-        v_xh = (int8x16_t)vec_sr(v_x, 4);
-    }
-
-    static void load(const block_q5_0 & x, int8x16_t & v_xl, int8x16_t & v_xh) {
-        const uint8_t * x_qs = x.qs;
-        const uint8x16_t v_x = vec_xl(0, x_qs);
-        uint8x16_t v_qhl, v_qhh;
-        load_qh(x.qh, v_qhl, v_qhh);
-        v_xl = (int8x16_t)vec_or(vec_and(v_x, vec_splats((uint8_t)0x0F)), v_qhl) - vec_splats((int8_t)16);
-        v_xh = (int8x16_t)vec_or(vec_sr(v_x, 4), v_qhh) - vec_splats((int8_t)16);
-    }
-
-    static void load(const block_q5_1 & x, int8x16_t & v_xl, int8x16_t & v_xh) {
-        const uint8_t * x_qs = x.qs;
-        const uint8x16_t v_x = vec_xl(0, x_qs);
-        uint8x16_t v_qhl, v_qhh;
-        load_qh(x.qh, v_qhl, v_qhh);
-        v_xl = (int8x16_t)vec_or(vec_and(v_x, vec_splats((uint8_t)0x0F)), v_qhl);
-        v_xh = (int8x16_t)vec_or(vec_sr(v_x, 4), v_qhh);
-    }
-
-    static void load(const block_q8_0 & x, int8x16_t & v_xl, int8x16_t & v_xh) {
-        const int8_t * x_qs = x.qs;
-        v_xl = vec_xl(0, x_qs);
-        v_xh = vec_xl(0, x_qs + QK8_0 / 2);
-    }
-
-    static void load(const block_q8_1 & x, int8x16_t & v_xl, int8x16_t & v_xh) {
-        const int8_t * x_qs = x.qs;
-        v_xl = vec_xl(0, x_qs);
-        v_xh = vec_xl(0, x_qs + QK8_1 / 2);
-    }
-
-    // expand the 32 high bits to one byte each, with value 0 or 16
-    static void load_qh(const uint8_t * qh, uint8x16_t & v_qhl, uint8x16_t & v_qhh) {
-        // qh is a native 32-bit value, on big-endian its lowest bits are in byte 3
-        const uint8x16_t v_bytel = { 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2 };
-        const uint8x16_t v_byteh = { 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
-        const uint8x16_t v_bit   = { 1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128 };
-
-        uint32_t tmp;
-        memcpy(&tmp, qh, sizeof(tmp));
-        const uint8x16_t v_qh = (uint8x16_t)vec_splats(tmp);
-
-        v_qhl = (uint8x16_t)vec_cmpeq(vec_and(vec_perm(v_qh, v_qh, v_bytel), v_bit), v_bit) & vec_splats((uint8_t)16);
-        v_qhh = (uint8x16_t)vec_cmpeq(vec_and(vec_perm(v_qh, v_qh, v_byteh), v_bit), v_bit) & vec_splats((uint8_t)16);
-    }
-
-    static float min(const block_q4_1 & x) { return unhalf(x.m); }
-    static float min(const block_q5_1 & x) { return unhalf(x.m); }
-    template <typename T> static float min(const T &) { return 0.0f; }
-
-    static float sum(const block_q8_0 &  ) { return 0.0f;        }
-    static float sum(const block_q8_1 & y) { return unhalf(y.s); }
-
-    const TA * const A;
-    const TB * const B;
-    float * const C;
-    const int64_t k;
-    const int64_t lda;
-    const int64_t ldb;
-    const int64_t ldc;
-    const int32_t ith;
-    const int32_t nth;
-};
-
-template <typename TA>
-class tinyBLAS_QK_VXE {
-  public:
-    tinyBLAS_QK_VXE(int64_t k,
-                    const TA * A, int64_t lda,
-                    const block_q8_K * B, int64_t ldb,
-                    float * C, int64_t ldc,
-                    int32_t ith, int32_t nth)
-        : A(A), B(B), C(C), k(k), lda(lda), ldb(ldb), ldc(ldc), ith(ith), nth(nth) {
-    }
-
-    void matmul(int64_t m, int64_t n) {
-        const int64_t n4 = n / 4 * 4;
-        const int64_t n2 = n / 2 * 2;
-        gemm<4>(m, 0, n4);
-        gemm<2>(m, n4, n2);
-        gemm<1>(m, n2, n);
-    }
-
-  private:
-    // one block of A is loaded once and used for RN columns of B
-    template <int32_t RN>
-    void gemm(int64_t m, int64_t n0, int64_t n) {
-        const int64_t tiles = m * ((n - n0) / RN);
-        const int64_t duty  = (tiles + nth - 1) / nth;
-        const int64_t start = duty * ith;
-        const int64_t end   = MIN(start + duty, tiles);
-
-        for (int64_t job = start; job < end; ++job) {
-            const int64_t ii = job % m;
-            const int64_t jj = n0 + RN * (job / m);
-            float32x4_t v_sum[RN] = {};
-
-            for (int64_t l = 0; l < k; ++l) {
-                const TA & x = A[lda * ii + l];
-
-                int8x16_t v_x[n_group];
-                load(x, v_x);
-
-                // scale and minimum of the 16 groups, 8 groups per vector
-                int16x8_t v_scalel, v_scaleh;
-                int16x8_t v_minl, v_minh;
-                load_scale(x, v_scalel, v_scaleh, v_minl, v_minh);
-
-                int16x8_t v_scale[n_group];
-                for (int32_t g = 0; g < n_group; ++g) {
-                    v_scale[g] = vec_splats((g < n_group / 2 ? v_scalel : v_scaleh)[g % (n_group / 2)]);
-                }
-
-                const int8_t * y_qs[RN];
-                for (int32_t j = 0; j < RN; ++j) {
-                    y_qs[j] = B[ldb * (jj + j) + l].qs;
-                }
-
-                // the columns are in the inner loop, so that their sums do not wait for each other
-                int32x4_t v_dot[RN] = {};
-                for (int32_t g = 0; g < n_group; g += group_step) {
-                    for (int32_t j = 0; j < RN; ++j) {
-                        const int8x16_t v_y = vec_xl(0, y_qs[j] + 16 * g);
-                        int16x8_t v_xy = vec_meadd(v_x[g], v_y, vec_mulo(v_x[g], v_y));
-                        if (group_step == 2) {
-                            v_xy = ggml_vec_dot_s16(v_xy, v_x[g + 1], vec_xl(0, y_qs[j] + 16 * (g + 1)));
-                        }
-                        v_dot[j] = vec_meadd(v_xy, v_scale[g], vec_moadd(v_xy, v_scale[g], v_dot[j]));
-                    }
-                }
-
-                const float x_d = unhalf(x.d);
-                for (int32_t j = 0; j < RN; ++j) {
-                    const block_q8_K & y = B[ldb * (jj + j) + l];
-                    v_sum[j] = vec_madd(vec_float(v_dot[j]), vec_splats(x_d * y.d), v_sum[j]);
-                }
-
-                if (has_min) {
-                    const float x_dmin = dmin(x);
-
-                    for (int32_t j = 0; j < RN; ++j) {
-                        const block_q8_K & y = B[ldb * (jj + j) + l];
-
-                        const int16_t * y_bsums = y.bsums;
-                        const int16x8_t v_bsumsl = vec_xl(0, y_bsums);
-                        const int16x8_t v_bsumsh = vec_xl(0, y_bsums + n_group / 2);
-
-                        const int32x4_t v_minsl = vec_meadd(v_bsumsl, v_minl, vec_mulo(v_bsumsl, v_minl));
-                        const int32x4_t v_minsh = vec_meadd(v_bsumsh, v_minh, vec_mulo(v_bsumsh, v_minh));
-                        v_sum[j] = vec_madd(vec_float(v_minsl + v_minsh), vec_splats(-x_dmin * y.d), v_sum[j]);
-                    }
-                }
-            }
-
-            for (int32_t j = 0; j < RN; ++j) {
-                C[ldc * (jj + j) + ii] = hsum(v_sum[j]);
-            }
-        }
-    }
-
-    // a block has 16 groups of 16 weights, Q4_K and Q5_K share one scale and minimum per 2 groups
-    static constexpr int32_t n_group = QK_K / 16;
-
-    // Q3_K and Q6_K have no minimum, their weights are loaded as signed values.
-    static constexpr bool has_min = !std::is_same<TA, block_q3_K>::value && !std::is_same<TA, block_q6_K>::value;
-
-    // Q4_K and Q5_K sum 2 groups with the same scale in 16 bits, 4 products of at most 31 * 127 fit
-    static constexpr int32_t group_step = std::is_same<TA, block_q4_K>::value || std::is_same<TA, block_q5_K>::value ? 2 : 1;
-
-    static float dmin(const block_q2_K & x) { return unhalf(x.dmin); }
-    static float dmin(const block_q4_K & x) { return unhalf(x.dmin); }
-    static float dmin(const block_q5_K & x) { return unhalf(x.dmin); }
-    template <typename T> static float dmin(const T &) { return 0.0f; }
-
-    static void load(const block_q2_K & x, int8x16_t * v_x) {
-        const uint8x16_t v_mask = vec_splats((uint8_t)0x03);
-        const uint8_t * x_qs = x.qs;
-
-        for (int32_t g = 0; g < n_group; ++g) {
-            const int32_t qs_offset = 16 * (2 * (g / 8) + g % 2);
-            const int32_t qs_shift  = 2 * (g % 8 / 2);
-
-            const uint8x16_t v_qs = vec_xl(0, x_qs + qs_offset);
-            v_x[g] = (int8x16_t)vec_and(vec_sr(v_qs, qs_shift), v_mask);
-        }
-    }
-
-    static void load(const block_q3_K & x, int8x16_t * v_x) {
-        const uint8x16_t v_mask = vec_splats((uint8_t)0x03);
-        const uint8x16_t v_one = vec_splats((uint8_t)0x01);
-
-        const uint8_t * x_qs = x.qs;
-        const uint8_t * x_hmask = x.hmask;
-
-        for (int32_t g = 0; g < n_group; ++g) {
-            const int32_t qs_offset    = 16 * (2 * (g / 8) + g % 2);
-            const int32_t qs_shift     = 2 * (g % 8 / 2);
-            const int32_t hmask_offset = 16 * (g % 2);
-            const int32_t hmask_shift  = g / 2;
-
-            const uint8x16_t v_qs = vec_xl(0, x_qs + qs_offset);
-            const uint8x16_t v_hmask = vec_xl(0, x_hmask + hmask_offset);
-            const uint8x16_t v_lo = vec_and(vec_sr(v_qs, qs_shift), v_mask);
-            const uint8x16_t v_hi = vec_sl(vec_and(vec_sr(v_hmask, hmask_shift), v_one), 2);
-            v_x[g] = (int8x16_t)vec_or(v_lo, v_hi) - vec_splats((int8_t)4);
-        }
-    }
-
-    static void load(const block_q4_K & x, int8x16_t * v_x) {
-        const uint8x16_t v_mask = vec_splats((uint8_t)0x0F);
-        const uint8_t * x_qs = x.qs;
-
-        for (int32_t g = 0; g < n_group; ++g) {
-            const int32_t qs_offset = 16 * (2 * (g / 4) + g % 2);
-            const bool    qs_low    = g % 4 < 2;
-
-            const uint8x16_t v_qs = vec_xl(0, x_qs + qs_offset);
-            v_x[g] = (int8x16_t)(qs_low ? vec_and(v_qs, v_mask) : vec_sr(v_qs, 4));
-        }
-    }
-
-    static void load(const block_q5_K & x, int8x16_t * v_x) {
-        const uint8x16_t v_mask = vec_splats((uint8_t)0x0F);
-        const uint8x16_t v_one = vec_splats((uint8_t)0x01);
-        const uint8_t * x_qs = x.qs;
-        const uint8_t * x_qh = x.qh;
-
-        for (int32_t g = 0; g < n_group; ++g) {
-            const int32_t qs_offset = 16 * (2 * (g / 4) + g % 2);
-            const bool    qs_low    = g % 4 < 2;
-            const int32_t qh_offset = 16 * (g % 2);
-            const int32_t qh_shift  = g / 2;
-
-            const uint8x16_t v_qs = vec_xl(0, x_qs + qs_offset);
-            const uint8x16_t v_qh = vec_xl(0, x_qh + qh_offset);
-            const uint8x16_t v_lo = qs_low ? vec_and(v_qs, v_mask) : vec_sr(v_qs, 4);
-            const uint8x16_t v_hi = vec_sl(vec_and(vec_sr(v_qh, qh_shift), v_one), 4);
-            v_x[g] = (int8x16_t)vec_or(v_lo, v_hi);
-        }
-    }
-
-    static void load(const block_q6_K & x, int8x16_t * v_x) {
-        const uint8x16_t v_mask4 = vec_splats((uint8_t)0x0F);
-        const uint8x16_t v_mask2 = vec_splats((uint8_t)0x03);
-        const uint8_t * x_ql = x.ql;
-        const uint8_t * x_qh = x.qh;
-
-        for (int32_t g = 0; g < n_group; ++g) {
-            const int32_t ql_offset = 16 * (4 * (g / 8) + 2 * (g % 4 / 2) + g % 2);
-            const bool    ql_low    = g % 8 < 4;
-            const int32_t qh_offset = 16 * (2 * (g / 8) + g % 2);
-            const int32_t qh_shift  = 2 * (g % 8 / 2);
-
-            const uint8x16_t v_ql = vec_xl(0, x_ql + ql_offset);
-            const uint8x16_t v_qh = vec_xl(0, x_qh + qh_offset);
-            const uint8x16_t v_lo = ql_low ? vec_and(v_ql, v_mask4) : vec_sr(v_ql, 4);
-            const uint8x16_t v_hi = vec_sl(vec_and(vec_sr(v_qh, qh_shift), v_mask2), 4);
-            v_x[g] = (int8x16_t)vec_or(v_lo, v_hi) - vec_splats((int8_t)32);
-        }
-    }
-
-    static void load_scale(const block_q2_K & x, int16x8_t & v_scalel, int16x8_t & v_scaleh, int16x8_t & v_minl, int16x8_t & v_minh) {
-        const uint8_t * x_scales = x.scales;
-        const uint8x16_t v_s = vec_xl(0, x_scales);
-        const uint8x16_t v_scale = vec_and(v_s, vec_splats((uint8_t)0x0F));
-        const uint8x16_t v_min = vec_sr(v_s, 4);
-
-        v_scalel = (int16x8_t)vec_unpackh(v_scale);
-        v_scaleh = (int16x8_t)vec_unpackl(v_scale);
-        v_minl = (int16x8_t)vec_unpackh(v_min);
-        v_minh = (int16x8_t)vec_unpackl(v_min);
-    }
-
-    static void load_scale(const block_q3_K & x, int16x8_t & v_scalel, int16x8_t & v_scaleh, int16x8_t & v_minl, int16x8_t & v_minh) {
-        // 6-bit scales: low 4 bits in scales[0..7], high 2 bits in scales[8..11]
-        const uint8x16_t v_lo_byte  = { 4, 5, 6, 7, 8, 9, 10, 11, 4, 5, 6, 7, 8, 9, 10, 11 };
-        const uint8x16_t v_lo_shift = { 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4 };
-        const uint8x16_t v_hi_byte  = { 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15 };
-        const uint8x16_t v_hi_shift = { 0, 0, 0, 0, 2, 2, 2, 2, 4, 4, 4, 4, 6, 6, 6, 6 };
-
-        // the load starts 4 bytes before scales, so that it stays inside the block
-        const uint8_t * x_qs = x.qs;
-        const uint8x16_t v_s = vec_xl(0, x_qs + sizeof(x.qs) - 4);
-        const uint8x16_t v_lo = vec_and(vec_sr(vec_perm(v_s, v_s, v_lo_byte), v_lo_shift), vec_splats((uint8_t)0x0F));
-        const uint8x16_t v_hi = vec_sl(vec_and(vec_sr(vec_perm(v_s, v_s, v_hi_byte), v_hi_shift), vec_splats((uint8_t)0x03)), 4);
-        const int8x16_t v_scale = (int8x16_t)vec_or(v_lo, v_hi) - vec_splats((int8_t)32);
-
-        v_scalel = vec_unpackh(v_scale);
-        v_scaleh = vec_unpackl(v_scale);
-        v_minl = vec_splats((int16_t)0);
-        v_minh = vec_splats((int16_t)0);
-    }
-
-    static void load_scale(const block_q4_K & x, int16x8_t & v_scalel, int16x8_t & v_scaleh, int16x8_t & v_minl, int16x8_t & v_minh) {
-        load_scale_min_k4(x.scales, v_scalel, v_scaleh, v_minl, v_minh);
-    }
-
-    static void load_scale(const block_q5_K & x, int16x8_t & v_scalel, int16x8_t & v_scaleh, int16x8_t & v_minl, int16x8_t & v_minh) {
-        load_scale_min_k4(x.scales, v_scalel, v_scaleh, v_minl, v_minh);
-    }
-
-    static void load_scale(const block_q6_K & x, int16x8_t & v_scalel, int16x8_t & v_scaleh, int16x8_t & v_minl, int16x8_t & v_minh) {
-        const int8_t * x_scales = x.scales;
-        const int8x16_t v_scale = vec_xl(0, x_scales);
-
-        v_scalel = vec_unpackh(v_scale);
-        v_scaleh = vec_unpackl(v_scale);
-        v_minl = vec_splats((int16_t)0);
-        v_minh = vec_splats((int16_t)0);
-    }
-
-    // 8 scales and 8 minimums of 6 bits, same packing as get_scale_min_k4 in ggml-quants.c
-    static void load_scale_min_k4(const uint8_t * q, int16x8_t & v_scalel, int16x8_t & v_scaleh, int16x8_t & v_minl, int16x8_t & v_minh) {
-        // bytes 0..3 and 4..7 have the high 2 bits of scale 4..7 and minimum 4..7, move them to bytes 8..11
-        const uint8x16_t v_hi_scale = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 0, 0 };
-        const uint8x16_t v_hi_min   = { 0, 0, 0, 0, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0, 0 };
-        // each scale and minimum is for 2 groups
-        const uint8x16_t v_group_scale = { 0, 0, 1, 1, 2, 2, 3, 3, 24, 24, 25, 25, 26, 26, 27, 27 };
-        const uint8x16_t v_group_min   = { 4, 4, 5, 5, 6, 6, 7, 7, 24, 24, 25, 25, 26, 26, 27, 27 };
-
-        // the 4 bytes after the 12 scale bytes are in the same block
-        const uint8x16_t v_s = vec_xl(0, q);
-        const uint8x16_t v_lo = vec_and(v_s, vec_splats((uint8_t)0x3F));
-        const uint8x16_t v_hi = vec_sl(vec_sr(v_s, 6), 4);
-        const uint8x16_t v_scale_47 = vec_or(vec_and(v_s, vec_splats((uint8_t)0x0F)), vec_perm(v_hi, v_hi, v_hi_scale));
-        const uint8x16_t v_min_47   = vec_or(vec_sr(v_s, 4), vec_perm(v_hi, v_hi, v_hi_min));
-        const uint8x16_t v_scale = vec_perm(v_lo, v_scale_47, v_group_scale);
-        const uint8x16_t v_min   = vec_perm(v_lo, v_min_47, v_group_min);
-
-        v_scalel = (int16x8_t)vec_unpackh(v_scale);
-        v_scaleh = (int16x8_t)vec_unpackl(v_scale);
-        v_minl = (int16x8_t)vec_unpackh(v_min);
-        v_minh = (int16x8_t)vec_unpackl(v_min);
-    }
-
-    const TA * const A;
-    const block_q8_K * const B;
-    float * const C;
-    const int64_t k;
-    const int64_t lda;
-    const int64_t ldb;
-    const int64_t ldc;
-    const int32_t ith;
-    const int32_t nth;
-};
-#endif
-
-#if defined(__ARM_FEATURE_DOTPROD)
-template <typename TA>
-class tinyBLAS_Q0_ARM {
-  public:
-    tinyBLAS_Q0_ARM(int64_t k,
-                    const TA *A, int64_t lda,
-                    const block_q8_0 *B, int64_t ldb,
-                    float *C, int64_t ldc,
-                    int ith, int nth)
-        : A(A), B(B), C(C), k(k), lda(lda), ldb(ldb), ldc(ldc), ith(ith), nth(nth) {
-    }
-
-    void matmul(int64_t m, int64_t n) {
-        mnpack(0, m, 0, n);
-    }
-
-  private:
-    NOINLINE void mnpack(int64_t m0, int64_t m, int64_t n0, int64_t n) {
-        int64_t mc, nc, mp, np;
-        switch ((MIN(m - m0, 3) << 4) | MIN(n - n0, 3ll)) {
-        case 0x33:
-            mc = 3;
-            nc = 3;
-            gemm<3, 3>(m0, m, n0, n);
-            break;
-        case 0x32:
-            mc = 3;
-            nc = 2;
-            gemm<3, 2>(m0, m, n0, n);
-            break;
-        case 0x23:
-            mc = 2;
-            nc = 3;
-            gemm<2, 3>(m0, m, n0, n);
-            break;
-        case 0x22:
-            mc = 2;
-            nc = 2;
-            gemm<2, 2>(m0, m, n0, n);
-            break;
-        case 0x31:
-            mc = 3;
-            nc = 1;
-            gemm<3, 1>(m0, m, n0, n);
-            break;
-        case 0x13:
-            mc = 1;
-            nc = 3;
-            gemm<1, 3>(m0, m, n0, n);
-            break;
-        case 0x21:
-            mc = 2;
-            nc = 1;
-            gemm<2, 1>(m0, m, n0, n);
-            break;
-        case 0x12:
-            mc = 1;
-            nc = 2;
-            gemm<1, 2>(m0, m, n0, n);
-            break;
-        case 0x11:
-            mc = 1;
-            nc = 1;
-            gemm<1, 1>(m0, m, n0, n);
-            break;
-        default:
-            return;
-        }
-        mp = m0 + (m - m0) / mc * mc;
-        np = n0 + (n - n0) / nc * nc;
-        mnpack(mp, m, n0, np);
-        mnpack(m0, m, np, n);
-    }
-
-    template <int RM, int RN>
-    NOINLINE void gemm(int64_t m0, int64_t m, int64_t n0, int64_t n) {
-        int64_t ytiles = (m - m0) / RM;
-        int64_t xtiles = (n - n0) / RN;
-        int64_t tiles = xtiles * ytiles;
-        int64_t duty = (tiles + nth - 1) / nth;
-        int64_t start = duty * ith;
-        int64_t end = start + duty;
-        if (end > tiles)
-            end = tiles;
-        for (int64_t job = start; job < end; ++job) {
-            int64_t ii = m0 + job / xtiles * RM;
-            int64_t jj = n0 + job % xtiles * RN;
-            float32x4_t Cv[RN][RM] = {};
-            for (int64_t l = 0; l < k; ++l)
-                for (int64_t j = 0; j < RN; ++j)
-                    for (int64_t i = 0; i < RM; ++i)
-                        Cv[j][i] = vmlaq_n_f32(Cv[j][i],
-                                               vcvtq_f32_s32(vdotq_s32(
-                                                   vdotq_s32(vdupq_n_s32(0),
-                                                             load_lo(A + lda * (ii + i) + l),
-                                                             load_lo(B + ldb * (jj + j) + l)),
-                                                   load_hi(A + lda * (ii + i) + l),
-                                                   load_hi(B + ldb * (jj + j) + l))),
-                                               unhalf(A[lda * (ii + i) + l].d) *
-                                               unhalf(B[ldb * (jj + j) + l].d));
-            for (int64_t j = 0; j < RN; ++j)
-                for (int64_t i = 0; i < RM; ++i)
-                    C[ldc * (jj + j) + (ii + i)] = hsum(Cv[j][i]);
-        }
-    }
-
-    inline int8x16_t load_lo(const block_q8_0 *b) {
-        return vld1q_s8(b->qs);
-    }
-
-    inline int8x16_t load_hi(const block_q8_0 *b) {
-        return vld1q_s8(b->qs + 16);
-    }
-
-    inline int8x16_t load_lo(const block_q4_0 *b) {
-        return vsubq_s8(vreinterpretq_s8_u8(vandq_u8(vld1q_u8(b->qs),
-                                                     vdupq_n_u8(0x0f))),
-                        vdupq_n_s8(0x8));
-    }
-
-    inline int8x16_t load_hi(const block_q4_0 *b) {
-        return vsubq_s8(vreinterpretq_s8_u8(vshrq_n_u8(vld1q_u8(b->qs), 4)),
-                        vdupq_n_s8(0x8));
-    }
-
-    const TA *const A;
-    const block_q8_0 *const B;
-    float *const C;
-    const int64_t k;
-    const int64_t lda;
-    const int64_t ldb;
-    const int64_t ldc;
-    const int ith;
-    const int nth;
-};
-#endif // __ARM_FEATURE_DOTPROD
 
 #if defined(__AVX2__) || defined(__AVX512F__) || defined(__AVX__)
 template <typename TA, typename TB, typename TC>
@@ -2374,7 +979,7 @@ class tinyBLAS_HP16_PPC {
         int64_t mc = 256;
         int64_t nc = 256;
         int64_t kc = 256;
-    #if defined(_AIX) || defined(__BIG_ENDIAN__)
+    #ifdef __BIG_ENDIAN__
         mc = 128;
         nc = 128;
         kc = 128;
@@ -2976,7 +1581,7 @@ class tinyBLAS_Q0_PPC {
         int64_t nc = 64;
         int64_t kc = 64;
         int64_t n_chunk = 64;
-    #if defined(_AIX) || defined(__BIG_ENDIAN__)
+    #ifdef __BIG_ENDIAN__
         mc = 32;
         nc = 32;
         kc = 32;
@@ -3850,7 +2455,7 @@ class tinyBLAS_PPC {
         int64_t mc = 256;
         int64_t nc = 256;
         int64_t kc = 256;
-    #if defined(_AIX) || defined(__BIG_ENDIAN__)
+    #ifdef __BIG_ENDIAN__
         mc = 128;
         nc = 128;
         kc = 128;
@@ -4384,22 +2989,6 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
             (const float *)B, ldb,
             (float *)C, ldc};
         return tb.matmul(m, n);
-#elif defined(__ARM_NEON)
-        if (n < 4)
-            return false;
-        tinyBLAS<4, float32x4_t, float32x4_t, float, float, float> tb{ params,
-            k, (const float *)A, lda,
-            (const float *)B, ldb,
-            (float *)C, ldc};
-        return tb.matmul(m, n);
-#elif defined(__VXE__) || defined(__VXE2__)
-        if (n < 4)
-            return false;
-        tinyBLAS<4, float32x4_t, float32x4_t, float, float, float> tb{ params,
-            k, (const float *)A, lda,
-            (const float *)B, ldb,
-            (float *)C, ldc};
-        return tb.matmul(m, n);
 #elif defined(__MMA__)
         if (k % 8)
             return false;
@@ -4410,24 +2999,6 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
             params->ith, params->nth};
         tb.matmul(m, n);
         return true;
-#elif defined(__riscv_v)
-    #if LMUL == 1
-        tinyBLAS_RVV<vfloat32m1_t, vfloat32m1_t, float, float, float> tb{ params,
-            k, (const float *)A, lda,
-            (const float *)B, ldb,
-            (float *)C, ldc};
-    #elif LMUL == 2
-        tinyBLAS_RVV<vfloat32m2_t, vfloat32m2_t, float, float, float> tb{ params,
-            k, (const float *)A, lda,
-            (const float *)B, ldb,
-            (float *)C, ldc};
-    #else // LMUL = 4
-        tinyBLAS_RVV<vfloat32m4_t, vfloat32m4_t, float, float, float> tb{ params,
-            k, (const float *)A, lda,
-            (const float *)B, ldb,
-            (float *)C, ldc};
-    #endif
-        return tb.matmul(m, n);
 #else
         return false;
 #endif
@@ -4458,14 +3029,6 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
                 (float *)C, ldc};
             return tb.matmul(m, n);
         }
-#elif defined(__VXE__) || defined(__VXE2__)
-        if (Btype == GGML_TYPE_BF16) {
-            tinyBLAS<4, float32x4_t, float32x4_t, ggml_bf16_t, ggml_bf16_t, float> tb{ params, k,
-                (const ggml_bf16_t *)A, lda,
-                (const ggml_bf16_t *)B, ldb,
-                (float *)C, ldc};
-            return tb.matmul(m, n);
-        }
 #elif defined(__MMA__)
         if (k % 8) {
             return false;
@@ -4480,26 +3043,6 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
 
             tb.matmul(m, n);
             return true;
-        }
-#elif defined(__riscv_zvfbfwma)
-        if (Btype == GGML_TYPE_BF16) {
-            #if LMUL == 1
-                tinyBLAS_RVV<vfloat32m1_t, vbfloat16mf2_t, ggml_bf16_t, ggml_bf16_t, float> tb{ params,
-                    k, (const ggml_bf16_t *)A, lda,
-                    (const ggml_bf16_t *)B, ldb,
-                    (float *)C, ldc};
-            #elif LMUL == 2
-                tinyBLAS_RVV<vfloat32m2_t, vbfloat16m1_t, ggml_bf16_t, ggml_bf16_t, float> tb{ params,
-                    k, (const ggml_bf16_t *)A, lda,
-                    (const ggml_bf16_t *)B, ldb,
-                    (float *)C, ldc};
-            #else // LMUL = 4
-                tinyBLAS_RVV<vfloat32m4_t, vbfloat16m2_t, ggml_bf16_t, ggml_bf16_t, float> tb{ params,
-                    k, (const ggml_bf16_t *)A, lda,
-                    (const ggml_bf16_t *)B, ldb,
-                    (float *)C, ldc};
-            #endif
-                return tb.matmul(m, n);
         }
 #endif
         return false;
@@ -4536,54 +3079,6 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
                 (float *)C, ldc};
             return tb.matmul(m, n);
         }
-#elif defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && !defined(_MSC_VER)
-        if (n < 8)
-            return false;
-        if (Btype == GGML_TYPE_F16) {
-            tinyBLAS<8, float16x8_t, float16x8_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
-                k, (const ggml_fp16_t *)A, lda,
-                (const ggml_fp16_t *)B, ldb,
-                (float *)C, ldc};
-            return tb.matmul(m, n);
-        }
-#elif defined(__ARM_NEON) && !defined(_MSC_VER)
-        if (Btype == GGML_TYPE_F32) {
-            tinyBLAS<4, float32x4_t, float32x4_t, ggml_fp16_t, float, float> tb{ params,
-                k, (const ggml_fp16_t *)A, lda,
-                (const float *)B, ldb,
-                (float *)C, ldc};
-            return tb.matmul(m, n);
-        }
-#elif defined(__VXE__) || defined(__VXE2__)
-        if (n < 4)
-            return false;
-        if (Btype == GGML_TYPE_F16) {
-            tinyBLAS<4, float32x4_t, float32x4_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
-                k, (const ggml_fp16_t *)A, lda,
-                (const ggml_fp16_t *)B, ldb,
-                (float *)C, ldc};
-            return tb.matmul(m, n);
-        }
-#elif defined(__riscv_zvfh)
-        if (Btype == GGML_TYPE_F16) {
-        #if LMUL == 1
-            tinyBLAS_RVV<vfloat32m1_t, vfloat16mf2_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
-                k, (const ggml_fp16_t *)A, lda,
-                (const ggml_fp16_t *)B, ldb,
-                (float *)C, ldc};
-        #elif LMUL == 2
-            tinyBLAS_RVV<vfloat32m2_t, vfloat16m1_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
-                k, (const ggml_fp16_t *)A, lda,
-                (const ggml_fp16_t *)B, ldb,
-                (float *)C, ldc};
-        #else // LMUL = 4
-            tinyBLAS_RVV<vfloat32m4_t, vfloat16m2_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
-                k, (const ggml_fp16_t *)A, lda,
-                (const ggml_fp16_t *)B, ldb,
-                (float *)C, ldc};
-        #endif
-            return tb.matmul(m, n);
-        }
 #elif defined(__MMA__)
         if (k % 8) {
             return false;
@@ -4608,25 +3103,6 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
            return false;
 #if defined(__AVX2__) || defined(__AVX512F__) || defined(__AVX__)
         tinyBLAS_Q0_AVX<block_q8_0, block_q8_0, float> tb{
-            k, (const block_q8_0 *)A, lda,
-            (const block_q8_0 *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#elif defined(__ARM_FEATURE_DOTPROD)
-        tinyBLAS_Q0_ARM<block_q8_0> tb{
-            k, (const block_q8_0 *)A, lda,
-            (const block_q8_0 *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#elif defined(__VXE__) || defined(__VXE2__)
-        if (m % 2 || n % 2) {
-            return false;
-        }
-        tinyBLAS_Q0_VXE<block_q8_0, block_q8_0> tb{
             k, (const block_q8_0 *)A, lda,
             (const block_q8_0 *)B, ldb,
             (float *)C, ldc,
@@ -4662,25 +3138,6 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
             params->ith, params->nth};
         tb.matmul(m, n);
         return true;
-#elif defined(__ARM_FEATURE_DOTPROD)
-        tinyBLAS_Q0_ARM<block_q4_0> tb{
-            k, (const block_q4_0 *)A, lda,
-            (const block_q8_0 *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#elif defined(__VXE__) || defined(__VXE2__)
-        if (m % 2 || n % 2) {
-            return false;
-        }
-        tinyBLAS_Q0_VXE<block_q4_0, block_q8_0> tb{
-            k, (const block_q4_0 *)A, lda,
-            (const block_q8_0 *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
 #elif defined(__MMA__)
     //TO-DO: Remove this condition once gemv forwarding is enabled.
         if (n < 8 && n != 4)
@@ -4710,17 +3167,6 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
             params->ith, params->nth};
         tb.matmul(m, n);
         return true;
-#elif defined(__VXE__) || defined(__VXE2__)
-        if (m % 2 || n % 2) {
-            return false;
-        }
-        tinyBLAS_Q0_VXE<block_q5_0, block_q8_0> tb{
-            k, (const block_q5_0 *)A, lda,
-            (const block_q8_0 *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
 #else
         return false;
 #endif
@@ -4730,125 +3176,49 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
         if (Btype != GGML_TYPE_Q8_1) {
             return false;
         }
-#if defined(__VXE__) || defined(__VXE2__)
-        if (m % 2 || n % 2) {
-            return false;
-        }
-        tinyBLAS_Q0_VXE<block_q4_1, block_q8_1> tb{
-            k, (const block_q4_1 *)A, lda,
-            (const block_q8_1 *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#else
         return false;
-#endif
     }
 
     case GGML_TYPE_Q5_1: {
         if (Btype != GGML_TYPE_Q8_1) {
             return false;
         }
-#if defined(__VXE__) || defined(__VXE2__)
-        if (m % 2 || n % 2) {
-            return false;
-        }
-        tinyBLAS_Q0_VXE<block_q5_1, block_q8_1> tb{
-            k, (const block_q5_1 *)A, lda,
-            (const block_q8_1 *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#else
         return false;
-#endif
     }
 
     case GGML_TYPE_Q2_K: {
         if (Btype != GGML_TYPE_Q8_K) {
             return false;
         }
-#if defined(__VXE__) || defined(__VXE2__)
-        tinyBLAS_QK_VXE<block_q2_K> tb{
-            k, (const block_q2_K *)A, lda,
-            (const block_q8_K *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#else
         return false;
-#endif
     }
 
     case GGML_TYPE_Q3_K: {
         if (Btype != GGML_TYPE_Q8_K) {
             return false;
         }
-#if defined(__VXE__) || defined(__VXE2__)
-        tinyBLAS_QK_VXE<block_q3_K> tb{
-            k, (const block_q3_K *)A, lda,
-            (const block_q8_K *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#else
         return false;
-#endif
     }
 
     case GGML_TYPE_Q4_K: {
         if (Btype != GGML_TYPE_Q8_K) {
             return false;
         }
-#if defined(__VXE__) || defined(__VXE2__)
-        tinyBLAS_QK_VXE<block_q4_K> tb{
-            k, (const block_q4_K *)A, lda,
-            (const block_q8_K *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#else
         return false;
-#endif
     }
 
     case GGML_TYPE_Q5_K: {
         if (Btype != GGML_TYPE_Q8_K) {
             return false;
         }
-#if defined(__VXE__) || defined(__VXE2__)
-        tinyBLAS_QK_VXE<block_q5_K> tb{
-            k, (const block_q5_K *)A, lda,
-            (const block_q8_K *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#else
         return false;
-#endif
     }
 
     case GGML_TYPE_Q6_K: {
         if (Btype != GGML_TYPE_Q8_K) {
             return false;
         }
-#if defined(__VXE__) || defined(__VXE2__)
-        tinyBLAS_QK_VXE<block_q6_K> tb{
-            k, (const block_q6_K *)A, lda,
-            (const block_q8_K *)B, ldb,
-            (float *)C, ldc,
-            params->ith, params->nth};
-        tb.matmul(m, n);
-        return true;
-#else
         return false;
-#endif
     }
 
     case GGML_TYPE_IQ4_NL: {

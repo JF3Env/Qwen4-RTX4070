@@ -53,33 +53,20 @@ static __device__ __forceinline__ void gdn_mma_store_state_tiles(
 }
 
 template <int R, int C> struct matrix {
-#ifdef GGML_USE_HIP
-    static constexpr int alloc = C + 4;
-#else
     static constexpr int alloc = C;
-#endif // GGML_USE_HIP
     bf16 hi[R * alloc], lo[R * alloc];
 
     static __device__ __forceinline__ int index(int r, int c) {
-#ifdef GGML_USE_HIP
-        return r * alloc + c;
-#else
         return 2 * ggml_cuda_mma::swizzle<C / 2, nv_bfloat162>(r * (C / 2) + c / 2, r) + c % 2;
-#endif // GGML_USE_HIP
     }
 
     __device__ __forceinline__ void store2(int r, int c, float2 x) {
-#ifdef GGML_USE_MUSA
-        store(r, c, x.x);
-        store(r, c + 1, x.y);
-#else
         const int    i                            = index(r, c);
         const auto   h                            = __float22bfloat162_rn(x);
         const float2 rounded                      = __bfloat1622float2(h);
         *reinterpret_cast<nv_bfloat162 *>(hi + i) = h;
         *reinterpret_cast<nv_bfloat162 *>(lo + i) =
             __float22bfloat162_rn(make_float2(x.x - rounded.x, x.y - rounded.y));
-#endif // GGML_USE_MUSA
     }
 
     __device__ __forceinline__ void store(int r, int c, float x) {
@@ -130,54 +117,20 @@ static_assert(sizeof(shared_c16<32>) == 33024, "V=32 must fit 3 blocks in 100 KB
 
 #if defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 using namespace ggml_cuda_mma;
-#ifdef GGML_USE_HIP
-using acc    = tile<16, 16, float, DATA_LAYOUT_J_MAJOR>;
-using a_tile = tile<16, 8, nv_bfloat162, get_input_data_layout()>;
-using b_tile = a_tile;
-#else
 using acc    = tile<16, 8, float>;
 using a_tile = tile<16, 8, nv_bfloat162>;
 using b_tile = tile<8, 8, nv_bfloat162>;
-#endif // GGML_USE_HIP
 
 template <class tile_t, bool TRANS, int R, int C>
 __device__ __forceinline__ tile_t load(const matrix<R, C> & m, int row, int col, bool low) {
     tile_t       t;
     const bf16 * data = low ? m.lo : m.hi;
-#ifdef GGML_USE_HIP
-#ifdef AMD_MFMA_AVAILABLE
-    if constexpr (!TRANS) {
-#pragma unroll
-        for (int i = 0; i < tile_t::ne; ++i) {
-            const int r = row + tile_t::get_i(i), c = col + 2 * tile_t::get_j(i);
-            t.x[i] = *reinterpret_cast<const nv_bfloat162 *>(data + m.index(r, c));
-        }
-    } else {
-#pragma unroll
-        for (int i = 0; i < tile_t::ne; ++i) {
-            const int  r = row + tile_t::get_i(i), c = col + 2 * tile_t::get_j(i);
-            const bf16 x = data[m.index(c, r)];
-            const bf16 y = data[m.index(c + 1, r)];
-            t.x[i]       = __float22bfloat162_rn(make_float2(__bfloat162float(x), __bfloat162float(y)));
-        }
-    }
-#else
-#pragma unroll
-    for (int i = 0; i < tile_t::ne; ++i) {
-        const int  r = row + tile_t::get_i(i), c = col + 2 * tile_t::get_j(i);
-        const bf16 x = data[TRANS ? m.index(c, r) : m.index(r, c)];
-        const bf16 y = data[TRANS ? m.index(c + 1, r) : m.index(r, c + 1)];
-        t.x[i]       = __float22bfloat162_rn(make_float2(__bfloat162float(x), __bfloat162float(y)));
-    }
-#endif // AMD_MFMA_AVAILABLE
-#else
     const auto * packed = reinterpret_cast<const nv_bfloat162 *>(data);
     if constexpr (TRANS) {
         load_ldmatrix_trans_swizzled<C / 2>(t, packed, col * (C / 2) + row / 2);
     } else {
         load_ldmatrix_swizzled<C / 2>(t, packed, row * (C / 2) + col / 2);
     }
-#endif // GGML_USE_HIP
     return t;
 }
 
@@ -203,15 +156,9 @@ __device__ __forceinline__ void product(acc & c, const matrix<AR, AC> & a, const
 
 template <int R, int C> __device__ __forceinline__ void store(matrix<R, C> & m, const acc & x, int r, int c) {
 #pragma unroll
-#ifdef GGML_USE_HIP
-    for (int i = 0; i < acc::ne; ++i) {
-        m.store(r + acc::get_i(i), c + acc::get_j(i), x.x[i]);
-    }
-#else
     for (int i = 0; i < acc::ne; i += 2) {
         m.store2(r + acc::get_i(i), c + acc::get_j(i), make_float2(x.x[i], x.x[i + 1]));
     }
-#endif // GGML_USE_HIP
 }
 #endif // defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 
@@ -225,11 +172,7 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
     static_assert(256 % warp_size == 0, "block must span a whole number of waves");
     constexpr int warps = 256 / warp_size;
     constexpr int input_rows = warp_size / 32;  // input rows a wave stages per step
-#ifdef GGML_USE_HIP
-    constexpr int N = 16;
-#else
     constexpr int N = 8;
-#endif // GGML_USE_HIP
     static_assert(C >= 16 && (C & (C - 1)) == 0 && V % N == 0 && D % V == 0, "invalid GDN tile");
     extern __shared__ __align__(128) unsigned char bytes[];
     auto & s    = *reinterpret_cast<shared<C, V> *>(bytes);
@@ -544,7 +487,6 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
 #endif // defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 }
 
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 // Stage the chunk of tokens t0..t0+15 in shared memory: q*scale and k, and the gate prefix sums, beta and decays.
 // qoff: offset of q and k for this lane, goff: offset of g and beta.
 template <int V>
@@ -990,7 +932,6 @@ static bool init_c16(int device, const void * kernel) {
     });
     return available[device];
 }
-#endif
 
 template <typename T, int C, int V, int BLOCKS = 1>
 static bool init(int device) {
@@ -1029,30 +970,6 @@ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> 
         return gdn_path::ar;
     }
     const auto & info = ggml_cuda_info().devices[device];
-#ifdef GGML_USE_HIP
-    if (GGML_CUDA_CC_IS_RDNA3_5(info.cc)) {
-        if (a.n_tokens < 2048) {
-            return gdn_path::ar;
-        }
-        return init<T, 16, 64>(device) ? gdn_path::slice64 : gdn_path::ar;
-    }
-    if (GGML_CUDA_CC_IS_CDNA(info.cc)) {
-        if (!amd_mfma_available(info.cc)) {
-            return gdn_path::ar;
-        }
-        const int64_t blocks            = a.H * a.n_seqs * 2;
-        const int64_t blocks_nwaves     = (blocks + info.nsm - 1) / info.nsm;
-        const int64_t blocks_efficiency = 100 * blocks / (info.nsm * blocks_nwaves);
-        if (blocks_nwaves > 1 && blocks_efficiency < 60) {
-            return gdn_path::ar;
-        }
-        return init<T, 16, 64>(device) ? gdn_path::slice64 : gdn_path::ar;
-    }
-    return gdn_path::ar;
-#elif defined(GGML_USE_MUSA)
-    GGML_UNUSED_VARS(info);
-    return gdn_path::ar;
-#else
     // Enable only architectures benchmarked for this schedule. MMA support alone does not imply a speedup.
     if (!ampere_mma_available(info.cc) ||
         (info.cc != GGML_CUDA_CC_AMPERE_GA10X && info.cc != GGML_CUDA_CC_ADA_LOVELACE &&
@@ -1076,7 +993,6 @@ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> 
         return gdn_path::slice64_two_blocks;
     }
     return init<T, 16, 128>(device) ? gdn_path::whole_head : gdn_path::ar;
-#endif // GGML_USE_HIP
 }
 }  // namespace
 using namespace ggml_cuda_gated_delta_net_mma;
@@ -1095,15 +1011,10 @@ bool ggml_cuda_gdn_mma_launch(int device, const ggml_cuda_gdn_mma_args<T> & a, c
     if (path == gdn_path::ar) {
         return false;
     }
-#ifdef GGML_USE_HIP
-    const int warp_size = ggml_cuda_info().devices[device].warp_size;
-    gdn_single<T, 16, 64><<<a.H * a.n_seqs * 2, dim3(warp_size, 256 / warp_size), sizeof(shared<16, 64>), stream>>>(a);
-#else
     if (path == gdn_path::slice32_two_blocks) {
         gdn_single<T, 16, 32, 2><<<a.H * a.n_seqs * 4, dim3(32, 8), sizeof(shared<16, 32>), stream>>>(a);
     } else if (path == gdn_path::slice32_one_block) {
         gdn_single<T, 16, 32, 1><<<a.H * a.n_seqs * 4, dim3(32, 8), sizeof(shared<16, 32>), stream>>>(a);
-#if !defined(GGML_USE_MUSA)
     } else if (path == gdn_path::slice32_three_blocks) {
         if constexpr (std::is_same_v<T, float>) {
             gdn_single_c16_v32_b3<<<a.H * a.n_seqs * 4, dim3(32, 8), sizeof(shared_c16<32>), stream>>>(a);
@@ -1112,11 +1023,9 @@ bool ggml_cuda_gdn_mma_launch(int device, const ggml_cuda_gdn_mma_args<T> & a, c
         if constexpr (std::is_same_v<T, float>) {
             gdn_single_c16_v64_b2<<<a.H * a.n_seqs * 2, dim3(32, 8), sizeof(shared_c16<64>), stream>>>(a);
         }
-#endif
     } else {
         gdn_single<T, 16, 128><<<a.H * a.n_seqs, dim3(32, 8), sizeof(shared<16, 128>), stream>>>(a);
     }
-#endif // GGML_USE_HIP
     CUDA_CHECK(cudaGetLastError());
     return true;
 }

@@ -32,29 +32,6 @@ static __device__ __forceinline__ int get_int_b4(const void * x, const int & i32
 // This function selects those bytes from table that are at those indices and returns them as int2.
 // The first int contains the bytes with even indices in q4, the second int contains the bytes with odd indices in q4.
 static __device__ __forceinline__ int2 get_int_from_table_16(const int & q4, const int8_t * table) {
-#if defined(GGML_USE_HIP)
-    // Load the 16-byte table into four 32-bit unsigned integers.
-    const uint32_t *values = (const uint32_t *)table;
-
-    const uint32_t q_even = q4;
-    const uint32_t q_odd  = (q4 >> 4);
-
-    // Perform lookups in the lower half of the table (indices 0-7).
-    uint32_t v_even_low = ggml_hip_perm(values[1], values[0], q_even & 0x07070707);
-    uint32_t v_odd_low  = ggml_hip_perm(values[1], values[0], q_odd & 0x07070707);
-
-    // Perform lookups in the upper half of the table (indices 8-15).
-    uint32_t v_even_high = ggml_hip_perm(values[3], values[2], q_even & 0x07070707);
-    uint32_t v_odd_high  = ggml_hip_perm(values[3], values[2], q_odd & 0x07070707);
-
-    // Select between the low and high results based on the MSB of each index nibble.
-    uint32_t mask_even = 0x03020100 | ((q_even & 0x08080808) >> 1);
-    uint32_t res_x     = ggml_hip_perm(v_even_high, v_even_low, mask_even);
-    uint32_t mask_odd = 0x03020100 | ((q_odd & 0x08080808) >> 1);
-    uint32_t res_y     = ggml_hip_perm(v_odd_high, v_odd_low, mask_odd);
-
-    return make_int2(res_x, res_y);
-#elif !defined(GGML_USE_MUSA)
     // CUDA does not have an instruction for selecting bytes with 4 bit indices.
     // However, __byte_perm is an instruction that selects bytes with 3 bit indices that can be used instead.
     const uint32_t * table32 = (const uint32_t *) table;
@@ -78,20 +55,6 @@ static __device__ __forceinline__ int2 get_int_from_table_16(const int & q4, con
     // However, for the result we need ints with all even/odd 4 bit indices in q4.
     // Therefore, 2 more calls to __byte_perm to put the bytes in the correct order.
     return make_int2(__byte_perm(tmp[0], tmp[1], 0x6420), __byte_perm(tmp[0], tmp[1], 0x7531));
-#else
-    // Generic implementation.
-    const int      q0_32  = (q4 >> 0) & 0x0F0F0F0F;
-    const int8_t * q0_8   = (const int8_t *) &q0_32;
-    const char4    val0_8 = make_char4(
-        table[q0_8[0]], table[q0_8[1]], table[q0_8[2]], table[q0_8[3]]);
-
-    const int      q1_32  = (q4 >> 4) & 0x0F0F0F0F;
-    const int8_t * q1_8   = (const int8_t *) &q1_32;
-    const char4    val1_8 = make_char4(
-        table[q1_8[0]], table[q1_8[1]], table[q1_8[2]], table[q1_8[3]]);
-
-    return make_int2(*((const int *) &val0_8), *((const int *) &val1_8));
-#endif
 }
 
 static __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
@@ -104,13 +67,7 @@ static __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
 }
 
 static __device__ __forceinline__ int ggml_cuda_tq1_0_pack_digits4(const int dlo, const int dhi) {
-#if defined(GGML_USE_HIP)
-    return ggml_hip_perm(dhi, dlo, 0x07030501);
-#elif defined(GGML_USE_MUSA)
-    return (((uint32_t) dlo >> 8) & 0x00FF00FF) | ((uint32_t) dhi & 0xFF00FF00);
-#else
     return __byte_perm(dlo, dhi, 0x7351);
-#endif // defined(GGML_USE_HIP)
 }
 
 // Extract four TQ1_0 base-3 digits (0..2) as packed bytes.
@@ -126,11 +83,7 @@ static __device__ __forceinline__ int ggml_cuda_tq1_0_digits4(const int b4, cons
 
 static __device__ __forceinline__ int ggml_cuda_tq_funnelshift_r(
     const uint32_t lo, const uint32_t hi, const int odd) {
-#if defined(GGML_USE_MUSA)
-    return odd ? (int) ((lo >> 16) | (hi << 16)) : (int) lo;
-#else
     return (int) __funnelshift_r(lo, hi, 16 * odd);
-#endif // defined(GGML_USE_MUSA)
 }
 
 // Load 4 bytes from a 2-byte-aligned TQ block via 4-byte-aligned reads.
@@ -143,11 +96,7 @@ static __device__ __forceinline__ int ggml_cuda_tq_load_u32(
 
 static __device__ __forceinline__ int ggml_cuda_tq2_0_unpack4(const uint32_t q, const int shift) {
     const uint32_t indices = (q >> shift) & 0x03030303;
-#ifdef GGML_USE_HIP
-    return ggml_hip_perm(0x020100FF, 0x020100FF, indices);
-#else
     return __vsub4(indices, 0x01010101);
-#endif // GGML_USE_HIP
 }
 
 // The 6-bit scales 4*ksc .. 4*ksc + 3 of a q3_K block, minus 32, as int8.
@@ -175,7 +124,7 @@ static __device__ __forceinline__ uint32_t iq_unpack_ksigns_byte(const uint32_t 
 }
 
 static __device__ __forceinline__ uint32_t iq_expand_signs4(const uint32_t nib4) {
-#if defined(__CUDA_ARCH__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#ifdef __CUDA_ARCH__
     uint32_t out;
     const uint32_t t = nib4 * 0x10204080u;
     asm("prmt.b32 %0, %1, 0, 0xBA98;" : "=r"(out) : "r"(t));
@@ -186,7 +135,7 @@ static __device__ __forceinline__ uint32_t iq_expand_signs4(const uint32_t nib4)
 }
 
 static __device__ __forceinline__ int iq_apply_signs4(const uint32_t grid, const uint32_t mask) {
-#if defined(__CUDA_ARCH__) && !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#ifdef __CUDA_ARCH__
     return (int) ((grid ^ mask) + (mask & 0x01010101u));
 #else
     return __vsub4((int) grid ^ (int) mask, (int) mask);

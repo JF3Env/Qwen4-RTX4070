@@ -31,10 +31,6 @@
 
 #if defined(__linux__)
 #include <unistd.h>
-#elif defined(__APPLE__)
-#include <fcntl.h>
-#include <mach/mach.h>
-#include <unistd.h>
 #elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -507,18 +503,6 @@ static size_t llama_moe_cache_mem_available() {
         cg = pos == std::string::npos || pos == 0 ? "" : cg.substr(0, pos);
     }
     return avail;
-#elif defined(__APPLE__)
-    // free pages, plus the file pages and purgeable pages that can be reclaimed
-    vm_statistics64_data_t vm;
-    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t) &vm, &count) != KERN_SUCCESS) {
-        return 0;
-    }
-    // on XNU, both vm.free_count and vm.external_page_count include vm.speculative_count;
-    // subtract it from vm.free_count so speculative pages are only counted once
-    const size_t free_pages = vm.free_count > vm.speculative_count ? (size_t) (vm.free_count - vm.speculative_count) : 0;
-    const size_t pages = free_pages + vm.external_page_count + vm.purgeable_count;
-    return pages*(size_t) sysconf(_SC_PAGESIZE);
 #elif defined(_WIN32)
     MEMORYSTATUSEX st;
     st.dwLength = sizeof(st);
@@ -600,19 +584,12 @@ struct moe_cache_reader {
     bool   stop    = false;
 
     moe_cache_reader(const llama_model & model, const std::vector<ggml_backend_t> & backends) {
-#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
+#if defined(__linux__) || defined(_WIN32)
         size_t align_max = 1;
         for (const auto & m : model.get_mappings()) {
-#if defined(__APPLE__)
-            // no O_DIRECT: F_NOCACHE skips the page cache, the reads stay page aligned
-            auto f = std::make_unique<llama_file>(m.path.c_str(), "rb", false);
-            const size_t align  = (size_t) sysconf(_SC_PAGESIZE);
-            const bool   direct = fcntl(f->file_id(), F_NOCACHE, 1) != -1;
-#else
             auto f = std::make_unique<llama_file>(m.path.c_str(), "rb", true);
             const size_t align  = f->read_alignment();
             const bool   direct = f->has_direct_io();
-#endif
             if (!direct || f->size() != m.size || align == 0 || (align & (align - 1)) != 0 || align > slot_size) {
                 LLAMA_LOG_WARN("%s: no direct I/O for %s, its experts are read through mmap\n", __func__, m.path.c_str());
                 continue;
@@ -637,13 +614,6 @@ struct moe_cache_reader {
             ggml_backend_dev_t dev = ggml_backend_get_device(backend);
             ggml_backend_buffer_type_t buft = ggml_backend_dev_host_buffer_type(dev);
             size_t pad = 0;
-#if defined(__APPLE__)
-            // unified memory: no pinned host buffer type, the device reads a CPU buffer directly
-            if (buft == nullptr) {
-                buft = ggml_backend_dev_buffer_type(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU));
-                pad  = align_max;
-            }
-#endif
             ggml_backend_buffer_ptr buf(buft ? ggml_backend_buft_alloc_buffer(buft, n_slots*slot_size + pad) : nullptr);
             uint8_t * base = buf ? (uint8_t *) ggml_backend_buffer_get_base(buf.get()) : nullptr;
             if (base != nullptr && pad > 0) {
@@ -709,7 +679,7 @@ struct moe_cache_reader {
 
     // a short read continues at an aligned offset
     static bool read_piece(const piece & p) {
-#if defined(__linux__) || defined(_WIN32) || defined(__APPLE__)
+#if defined(__linux__) || defined(_WIN32)
         size_t done = 0;
         while (done < p.n_need) {
 #ifdef _WIN32

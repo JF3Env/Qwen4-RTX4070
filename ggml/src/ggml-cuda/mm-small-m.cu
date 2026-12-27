@@ -5,7 +5,6 @@
 #include "common-launch.cuh"
 
 // NVIDIA only (32-lane warps, BF16 intrinsics): mm.cu calls these only for NVIDIA devices
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
 static constexpr int mm_small_m_rows = 4; // warps per block, one weight row per warp
 
@@ -362,22 +361,3 @@ void ggml_cuda_mul_mat_gemv16(ggml_backend_cuda_context & ctx, const ggml_tensor
     }
 }
 
-#else
-
-bool ggml_cuda_should_use_mm_small_m(const ggml_tensor *, const ggml_tensor *, const ggml_tensor *, int) {
-    return false;
-}
-
-void ggml_cuda_mul_mat_small_m(ggml_backend_cuda_context &, const ggml_tensor *, const ggml_tensor *, ggml_tensor *) {
-    GGML_ABORT("not supported");
-}
-
-bool ggml_cuda_should_use_gemv16(const ggml_tensor *, const ggml_tensor *, const ggml_tensor *) {
-    return false;
-}
-
-void ggml_cuda_mul_mat_gemv16(ggml_backend_cuda_context &, const ggml_tensor *, const ggml_tensor *, ggml_tensor *) {
-    GGML_ABORT("not supported");
-}
-
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)

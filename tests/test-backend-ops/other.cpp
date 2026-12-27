@@ -7,8 +7,6 @@
 #include <random>
 #include <utility>
 
-
-
 // GGML_OP_UNARY
 struct test_unary : public test_case {
     const ggml_unary_op op;
@@ -5215,14 +5213,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_opt_step_adamw(GGML_TYPE_F32, {10, 5, 4, 3}));
     test_cases.emplace_back(new test_opt_step_sgd(GGML_TYPE_F32, {10, 5, 4, 3}));
 
-#if 0
-    // these tests are disabled to save execution time, sbut they can be handy for debugging
-    test_cases.emplace_back(new test_llama(2, true));
-    test_cases.emplace_back(new test_llama(1));
-    test_cases.emplace_back(new test_llama(2));
-    test_cases.emplace_back(new test_falcon(1));
-    test_cases.emplace_back(new test_falcon(2));
-#endif
 }
 #ifdef _MSC_VER
 #pragma optimize("", on)

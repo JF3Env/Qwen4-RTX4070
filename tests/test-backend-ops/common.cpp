@@ -57,9 +57,6 @@ const std::array<ggml_type, 12> base_types = {
     GGML_TYPE_IQ2_XXS
 };
 
-#ifdef __EMSCRIPTEN__
-#   define N_THREADS 1
-#else
 unsigned test_hardware_concurrency() {
     const char * env = std::getenv("TEST_ARG_HARDWARE_CONCURRENCY");
     if (env != nullptr) {
@@ -71,7 +68,6 @@ unsigned test_hardware_concurrency() {
 
     return std::thread::hardware_concurrency();
 }
-#endif
 
 int test_parallel_workers(int default_workers) {
     const char * env = std::getenv("TEST_ARG_PARALLEL_WORKERS");

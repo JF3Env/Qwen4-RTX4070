@@ -203,12 +203,10 @@ static bool ggml_cuda_op_fwht_impl(ggml_backend_cuda_context & ctx, const ggml_t
             case 4096:
                 ggml_cuda_kernel_launch(fwht_cuda_block<4096, nt, T>, launch_params_w, src_d, dst_d, rows, scale);
                 return true;
-#if !defined(GGML_USE_MUSA)
             // 32 KB of shared memory, above the MUSA limit; falls back there
             case 8192:
                 ggml_cuda_kernel_launch(fwht_cuda_block<8192, nt, T>, launch_params_w, src_d, dst_d, rows, scale);
                 return true;
-#endif // !defined(GGML_USE_MUSA)
             default:
                 return false;
         }
@@ -244,7 +242,6 @@ bool ggml_cuda_op_fwht(ggml_backend_cuda_context & ctx, const ggml_tensor * src,
     }
 }
 
-#if !defined(GGML_USE_HIP)
 // one warp per row: FWHT, then quantize to Q8_0 and store in the cache row idxs[token]
 // reg[i] over the 32 lanes of the warp is one block_q8_0
 template <int N>
@@ -311,17 +308,12 @@ static __global__ void fwht_cuda_set_rows_q8_0(
     }
 }
 
-#endif
 
 bool ggml_cuda_op_fwht_set_rows_q8_0_supported(
         const ggml_tensor * fwht,
         const ggml_tensor * resh,
         const ggml_tensor * view,
         const ggml_tensor * set_rows) {
-#if defined(GGML_USE_HIP)
-    GGML_UNUSED_VARS(fwht, resh, view, set_rows);
-    return false;
-#else
     if (fwht == nullptr || resh == nullptr || view == nullptr || set_rows == nullptr) {
         return false;
     }
@@ -357,7 +349,6 @@ bool ggml_cuda_op_fwht_set_rows_q8_0_supported(
         return false;
     }
     return ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size == QK8_0;
-#endif
 }
 
 void ggml_cuda_op_fwht_set_rows_q8_0(
@@ -365,10 +356,6 @@ void ggml_cuda_op_fwht_set_rows_q8_0(
         const ggml_tensor * fwht,
         const ggml_tensor * view,
         ggml_tensor * set_rows) {
-#if defined(GGML_USE_HIP)
-    GGML_UNUSED_VARS(ctx, fwht, view, set_rows);
-    GGML_ABORT("fwht_set_rows_q8_0 not supported on HIP");
-#else
     const float   * src_d    = (const float *) fwht->src[1]->data;
     const int64_t * idxs_d   = (const int64_t *) set_rows->src[1]->data;
     block_q8_0    * dst_d    = (block_q8_0 *) set_rows->data;
@@ -393,5 +380,4 @@ void ggml_cuda_op_fwht_set_rows_q8_0(
         case 512: launch(std::integral_constant<int, 512>{}); break;
         default: GGML_ABORT("unsupported FWHT Q8_0 width %d", n);
     }
-#endif
 }

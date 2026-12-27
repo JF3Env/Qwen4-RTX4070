@@ -11,8 +11,6 @@
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
-#elif defined(_M_ARM64)
-#include <intrin.h>
 #endif
 
 #define CUDA_SAXPY_BLOCK_SIZE 256
@@ -63,7 +61,6 @@ static void ggml_cuda_internal_saxpy(ggml_backend_cuda_context & ctx, ggml_tenso
 //   carry    I32 [n_layer]: fraction of a miss that each layer carries to its next assign with a share, in 1/65536
 // the kernels read host memory at its host address and use warps of 32 lanes
 // tests/test-moe-cache-ops.cpp has a reference of the ops on the host
-#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 #define GGML_CUDA_INTERNAL_CACHE_OPS
 
 #define CUDA_CACHE_BLOCK_SIZE 256
@@ -897,10 +894,6 @@ static bool host_call_serve(ggml_cuda_internal_async & as) {
 static inline void host_call_relax() {
 #if defined(__x86_64__) || defined(_M_X64)
     _mm_pause();
-#elif defined(__aarch64__) && (defined(__clang__) || defined(__GNUC__))
-    __asm__ __volatile__("yield" ::: "memory");
-#elif defined(_M_ARM64)
-    __yield();
 #endif
 }
 
@@ -1110,7 +1103,6 @@ static bool host_reads_call(const ggml_cuda_internal_async & as, const ggml_tens
     }
     return false;
 }
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
 ggml_cuda_internal_async::~ggml_cuda_internal_async() {
     if (poller.joinable()) {
