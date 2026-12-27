@@ -54,9 +54,6 @@ llama_model * llama_model_create(llm_arch arch, const llama_model_params & param
 
     if (model != nullptr) {
         model->arch = arch;
-        if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR && !llm_arch_supports_sm_tensor(arch)) {
-            throw std::runtime_error(std::string("LLAMA_SPLIT_MODE_TENSOR not implemented for architecture '") + llm_arch_name(arch) + "'");
-        }
     }
 
     return model;
@@ -69,528 +66,6 @@ llama_model * llama_model_create(llama_model_loader & ml, const llama_model_para
     }
 
     return llama_model_create(arch, params);
-}
-
-struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const struct ggml_tensor * tensor, void * userdata) {
-    const llama_meta_device_get_split_state_userdata * ud = (const llama_meta_device_get_split_state_userdata *) userdata;
-    const llama_hparams & hparams = ud->model->hparams;
-    const std::string tensor_name = tensor->name;
-
-    // a per-output-channel scale indexes the weight's ne[1], so it splits on ne[0] to match
-    if (tensor_name.size() >= 6 && tensor_name.compare(tensor_name.size() - 6, 6, ".scale") == 0) {
-        const std::string weight_name = tensor_name.substr(0, tensor_name.size() - 6) + ".weight";
-        const ggml_tensor * w = ud->model->get_tensor(weight_name.c_str());
-        if (w != nullptr) {
-            ggml_backend_meta_split_state ws = llama_meta_device_get_split_state(w, userdata);
-            if (ws.axis == GGML_BACKEND_SPLIT_AXIS_1 && tensor->ne[0] == w->ne[1]) {
-                ws.axis = GGML_BACKEND_SPLIT_AXIS_0;
-                return ws;
-            }
-        }
-        return {GGML_BACKEND_SPLIT_AXIS_MIRRORED, {0}, {1}, 1};
-    }
-
-    static const std::regex pattern_q_weight        ("blk\\.\\d*\\.attn_q.weight");
-    static const std::regex pattern_kv_weight       ("blk\\.\\d*\\.attn_(k|v).weight");
-    static const std::regex pattern_v_exps_weight   ("blk\\.\\d*\\.attn_v_exps.weight"); // K2 Horizon MoVA
-    static const std::regex pattern_qkv_weight      ("blk\\.\\d*\\.attn_qkv.weight");
-    static const std::regex pattern_qkv_gate_weight ("blk\\.\\d*\\.attn_qkv_gate.weight");
-    static const std::regex pattern_q_bias          ("blk\\.\\d*\\.attn_q\\.bias");
-    static const std::regex pattern_kv_bias         ("blk\\.\\d*\\.attn_(k|v)\\.bias");
-    static const std::regex pattern_qkv_bias        ("blk\\.\\d*\\.attn_qkv.bias");
-    static const std::regex pattern_qk_norm         ("blk\\.\\d*\\.attn_(q|k)_norm\\.weight");
-    static const std::regex pattern_kv_cache        ("cache_(k|v)_l\\d*");
-    static const std::regex pattern_idx_cache       ("cache_idx_(k|v|pool)_l\\d*");
-    static const std::regex pattern_dsv4_state      ("dsv4_(csa|hca|lid)_state_(kv|score)_l\\d*");
-    static const std::regex pattern_attn_sinks      ("blk\\.\\d*\\.attn_sinks.weight");
-    static const std::regex pattern_attn_gate_bias  ("blk\\.\\d*\\.attn_gate\\.bias");
-    static const std::regex pattern_attn_out_weight ("blk\\.\\d*\\.attn_output.weight");
-    static const std::regex pattern_attn_out_bias   ("blk\\.\\d*\\.attn_output.bias");
-    static const std::regex pattern_attn_out_a_weight("blk\\.\\d*\\.attn_output_a\\.weight");
-    static const std::regex pattern_attn_out_b_weight("blk\\.\\d*\\.attn_output_b\\.weight");
-    static const std::regex pattern_attn_q_b_weight ("blk\\.\\d*\\.attn_q_b\\.weight");
-    static const std::regex pattern_attn_kv_b_weight("blk\\.\\d*\\.attn_(k|v)_b\\.weight");
-    static const std::regex pattern_attn_gate_weight("blk\\.\\d*\\.attn_gate.weight");
-
-    static const std::regex pattern_ssm_dt          ("blk\\.\\d*\\.ssm_dt.bias");
-    static const std::regex pattern_ssm_a           ("blk\\.\\d*\\.ssm_a");
-    static const std::regex pattern_ssm_alpha       ("blk\\.\\d*\\.ssm_alpha.weight");
-    static const std::regex pattern_ssm_beta        ("blk\\.\\d*\\.ssm_beta.weight");
-    static const std::regex pattern_ssm_beta_alpha  ("blk\\.\\d*\\.ssm_ba.weight");
-    static const std::regex pattern_ssm_beta_alpha_cat("blk\\.\\d*\\.ssm_beta_alpha.weight");
-    static const std::regex pattern_r_cache         ("cache_r_l\\d*");
-    static const std::regex pattern_ple_r_cache     ("cache_ple_r_l\\d*");
-    static const std::regex pattern_s_cache         ("cache_s_l\\d*");
-    static const std::regex pattern_spk_cache       ("cache_spk_l\\d*");
-    static const std::regex pattern_spv_cache       ("cache_spv_l\\d*");
-    static const std::regex pattern_spgb_cache      ("cache_spgb_l\\d*");
-    static const std::regex pattern_ssm_conv1d      ("blk\\.\\d*\\.ssm_conv1d.weight");
-    static const std::regex pattern_ssm_out_weight  ("blk\\.\\d*\\.ssm_out.weight");
-    static const std::regex pattern_kda_conv1d      ("blk\\.\\d*\\.ssm_conv1d_(q|k|v)\\.weight");
-    static const std::regex pattern_kda_gate_b      ("blk\\.\\d*\\.ssm_(f|g)_b\\.weight");
-
-    static const std::regex pattern_ffn_up_weight     ("blk\\.\\d*\\.ffn_up(_exps)?.weight");
-    static const std::regex pattern_ffn_up_bias       ("blk\\.\\d*\\.ffn_up(_exps)?.bias");
-    static const std::regex pattern_ffn_gate_weight   ("blk\\.\\d*\\.ffn_gate(_exps)?.weight");
-    static const std::regex pattern_ffn_gate_bias     ("blk\\.\\d*\\.ffn_gate(_exps)?.bias");
-    static const std::regex pattern_ffn_gate_up_weight("blk\\.\\d*\\.ffn_gate_up(_exps)?.weight");
-    static const std::regex pattern_ffn_down_weight   ("blk\\.\\d*\\.ffn_down(_exps)?.weight");
-    static const std::regex pattern_ffn_down_bias         ("blk\\.\\d*\\.ffn_down.bias");
-    static const std::regex pattern_ffn_down_exps_bias    ("blk\\.\\d*\\.ffn_down_exps.bias");
-    static const std::regex pattern_ffn_up_shexp_weight   ("blk\\.\\d*\\.ffn_up_shexp.weight");
-    static const std::regex pattern_ffn_gate_shexp_weight ("blk\\.\\d*\\.ffn_gate_shexp.weight");
-    static const std::regex pattern_ffn_down_shexp_weight ("blk\\.\\d*\\.ffn_down_shexp.weight");
-
-    static const std::regex pattern_output_weight("output\\.weight");
-    static const std::regex pattern_output_bias  ("output\\.bias");
-
-    struct tensor_config {
-        ggml_backend_meta_split_axis axis;
-
-        const ggml_tensor * tensor_axis_0;
-
-        uint32_t il;
-        size_t   rotation; // when assigning tensor slices, rotate how the rounding is done for more even allocation
-    };
-
-    auto get_tensor_config_impl = [&](
-                const ggml_backend_meta_split_axis axis, const std::string & suffix = "", const std::string & suffix_fallback = "") -> tensor_config {
-        // the layers in a tensor can be inhomogeneous, if the pattern is cleanly divided by the number of GPUs there can be aliasing effects,
-        //     count only the same type of previous layers to avoid this
-        auto get_il_eff = [&](const size_t il){
-            size_t ret = 0;
-            const bool il_is_recr = hparams.is_recr(il);
-            const bool il_is_swa  = hparams.is_swa(il);
-            for (size_t il_prev = 0; il_prev < il; il_prev++) {
-                ret += hparams.is_recr(il_prev) == il_is_recr && hparams.is_swa(il_prev) == il_is_swa;
-            }
-            return ret;
-        };
-
-        // a Gemma 4 assistant (MTP) model shares the KV cache of the last target layer with own KV of each SWA type,
-        //     but it cannot see the target's layer layout when its weights are split,
-        //     so count the layers with own KV from the end for the target: the shared layers then always get rotation 0
-        auto get_il_eff_kv = [&](const size_t il){
-            return get_il_eff(il);
-            size_t ret = 0;
-            const bool il_is_swa = hparams.is_swa(il);
-            for (size_t il_next = il + 1; il_next < hparams.n_layer(); il_next++) {
-                ret += hparams.has_kv(il_next) && hparams.is_swa(il_next) == il_is_swa;
-            }
-            return ret;
-        };
-
-        uint32_t il;
-        std::string prefix;
-        size_t rotation;
-        if (tensor_name.substr(0, 4) == "blk.") {
-            const size_t length_prefix = tensor_name.find('.', 4);
-            GGML_ASSERT(length_prefix != std::string::npos);
-            prefix = tensor_name.substr(0, length_prefix + 1);
-            il = std::stoull(tensor_name.substr(4, length_prefix));
-            const bool is_attn = tensor_name.compare(prefix.size(), 5, "attn_") == 0;
-            // attention heads must be on the same device as the KV of the source layer
-            rotation = (is_attn ? get_il_eff_kv(hparams.kv_source(il)) : get_il_eff(il)) % ud->n_devices;
-        } else if (tensor_name.substr(0, 6) == "cache_") {
-            const size_t layer_index_start = tensor_name.find("_l", 6);
-            GGML_ASSERT(layer_index_start != std::string::npos);
-            il = std::stoull(tensor_name.substr(layer_index_start + 2));
-            prefix = "blk." + std::to_string(il) + ".";
-            rotation = get_il_eff_kv(il) % ud->n_devices;
-        } else {
-            il = 0;
-            rotation = hparams.n_layer() % ud->n_devices;
-        }
-        const ggml_tensor * tensor_axis_0 = suffix.empty() ? tensor : ud->model->get_tensor((prefix + suffix).c_str());
-        if (tensor_axis_0 == nullptr) {
-            GGML_ASSERT(!suffix_fallback.empty());
-            tensor_axis_0 = ud->model->get_tensor((prefix + suffix_fallback).c_str());
-        }
-        GGML_ASSERT(tensor_axis_0 != nullptr);
-        return {axis, tensor_axis_0, il, rotation};
-    };
-
-    auto get_tensor_config = [&]() -> tensor_config {
-
-        // the qsa indexer has one key head and its projections are mirrored, so its cache cannot be split
-        if (std::regex_match(tensor_name, pattern_idx_cache)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
-        }
-
-        // the PLE table is model-level and its conv is mirrored, so every device runs the whole conv and needs the whole history
-        if (std::regex_match(tensor_name, pattern_ple_r_cache)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
-        }
-
-        // standard attention
-        if (std::regex_match(tensor_name, pattern_q_weight) || std::regex_match(tensor_name, pattern_kv_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "attn_output.weight", "ssm_out.weight");
-        }
-        // routed value experts {n_embd, n_embd_v_gqa, n_expert} produce V, so they split like attn_v
-        if (std::regex_match(tensor_name, pattern_v_exps_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "attn_output.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_q_bias) || std::regex_match(tensor_name, pattern_kv_bias)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "attn_output.weight", "ssm_out.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_qkv_weight) || std::regex_match(tensor_name, pattern_qkv_gate_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "attn_output.weight", "ssm_out.weight");
-        }
-        if ( std::regex_match(tensor_name, pattern_qkv_bias)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "attn_output.weight", "ssm_out.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_qk_norm)) {
-            return get_tensor_config_impl(tensor->ne[1] == 1 ? GGML_BACKEND_SPLIT_AXIS_MIRRORED : GGML_BACKEND_SPLIT_AXIS_1, "attn_output.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_kv_cache) || std::regex_match(tensor_name, pattern_attn_sinks) ||
-                std::regex_match(tensor_name, pattern_attn_gate_bias)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "attn_output.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_attn_out_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0);
-        }
-        if (std::regex_match(tensor_name, pattern_attn_out_bias)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
-        }
-
-        if (std::regex_match(tensor_name, pattern_attn_gate_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "attn_output.weight", "ssm_out.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_ssm_dt) || std::regex_match(tensor_name, pattern_ssm_a)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "ssm_out.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_ssm_alpha) || std::regex_match(tensor_name, pattern_ssm_beta) ||
-                std::regex_match(tensor_name, pattern_ssm_beta_alpha) || std::regex_match(tensor_name, pattern_ssm_beta_alpha_cat)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "ssm_out.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_r_cache) || std::regex_match(tensor_name, pattern_s_cache) ||
-                std::regex_match(tensor_name, pattern_spk_cache) || std::regex_match(tensor_name, pattern_spv_cache) ||
-                std::regex_match(tensor_name, pattern_spgb_cache)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "ssm_out.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_ssm_conv1d)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "ssm_out.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_ssm_out_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0);
-        }
-
-        // FFN
-        if (std::regex_match(tensor_name, pattern_ffn_up_weight) || std::regex_match(tensor_name, pattern_ffn_gate_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "ffn_down.weight", "ffn_down_exps.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_ffn_up_bias) || std::regex_match(tensor_name, pattern_ffn_gate_bias)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "ffn_down.weight", "ffn_down_exps.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_ffn_gate_up_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1, "ffn_down.weight", "ffn_down_exps.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_ffn_down_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0, "ffn_down.weight", "ffn_down_exps.weight");
-        }
-        if (std::regex_match(tensor_name, pattern_ffn_down_bias)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
-        }
-        if (std::regex_match(tensor_name, pattern_ffn_down_exps_bias)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_PARTIAL, "ffn_down_exps.weight");
-        }
-
-        // output
-        if (std::regex_match(tensor_name, pattern_output_weight)) {
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_1);
-        }
-        if (std::regex_match(tensor_name, pattern_output_bias)) {
-            const ggml_tensor * output_weight = ud->model->get_tensor("output.weight");
-            GGML_ASSERT(output_weight != nullptr);
-            return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_0);
-        }
-
-        // everything else
-        return get_tensor_config_impl(GGML_BACKEND_SPLIT_AXIS_MIRRORED);
-    };
-
-    // if a model has fused tensors they need to be separated into "segments", see the comments on ggml_backend_meta_split_state struct
-    auto get_split_segments = [&](int axis, uint32_t il) -> std::vector<std::pair<int64_t, uint32_t>> {
-        // TODO: deduplicate condition [TAG_SPLIT_QGATE_QWEN]
-        // zonos3 has the qwen35 GDN layout, its attention layers have no fused qkv
-        if (ud->model->arch == LLM_ARCH_QWEN4EXP) {
-
-            // fused full attention layers with Q gate tensors that need n_embd doubled:
-            if (!hparams.is_recr(il) && (std::regex_match(tensor_name, pattern_qkv_weight) || std::regex_match(tensor_name, pattern_qkv_bias))) {
-                const int64_t n_embd      = hparams.n_head(il) * hparams.n_embd_head_k(il) * 2;
-                const int64_t n_embd_gqa  = hparams.n_embd_v_gqa(il);
-                GGML_ASSERT(hparams.n_embd_k_gqa(il) == n_embd_gqa);
-                GGML_ASSERT(tensor->ne[axis] == n_embd + 2*n_embd_gqa);
-                return {{n_embd, 1}, {n_embd_gqa, 2}};
-            }
-
-            const int64_t head_k_dim = hparams.ssm_d_state;
-            const int64_t head_v_dim = hparams.ssm_d_state;
-            const int64_t n_k_heads  = hparams.ssm_n_group;
-            const int64_t n_v_heads  = hparams.ssm_dt_rank;
-            const int64_t key_dim    = head_k_dim * n_k_heads;
-            const int64_t value_dim  = head_v_dim * n_v_heads;
-
-            // both Qwen 3 Next and Qwen 3.5 support n_v_heads > n_k_heads but the broadcasting pattern is different:
-            //   - Qwen 3 Next: [k0_v0, k0_v1, k1_v2, k1_v3] (this is the default split pattern)
-            //   - Qwen 3.5:    [k0_v0, k1_v1, k0_v2, k1_v3] (needs segmenting of V on the scale of K to get the correct pattern)
-            const int64_t head_ratio = n_v_heads / n_k_heads;
-            if (std::regex_match(tensor_name, pattern_qkv_gate_weight)) {
-                GGML_ASSERT(tensor->ne[axis] == 2*key_dim + 2*value_dim);
-                return {{key_dim, 2 + 2*head_ratio}};
-            }
-            if (std::regex_match(tensor_name, pattern_ssm_beta_alpha_cat)) {
-                GGML_ASSERT(tensor->ne[axis] == 2*n_v_heads);
-                return {{n_k_heads, 2*head_ratio}};
-            }
-            if (std::regex_match(tensor_name, pattern_qkv_weight) || std::regex_match(tensor_name, pattern_ssm_conv1d)) {
-                GGML_ASSERT(tensor->ne[axis] == 2*key_dim + value_dim);
-                return {{key_dim, 2 + head_ratio}};
-            }
-            if ((hparams.is_recr(il) && std::regex_match(tensor_name, pattern_attn_gate_weight)) || std::regex_match(tensor_name, pattern_ssm_out_weight)) {
-                return {{key_dim, head_ratio}};
-            }
-            if (std::regex_match(tensor_name, pattern_ssm_dt) || std::regex_match(tensor_name, pattern_ssm_a) ||
-                    std::regex_match(tensor_name, pattern_ssm_alpha) || std::regex_match(tensor_name, pattern_ssm_beta)) {
-                return {{n_k_heads, head_ratio}};
-            }
-            if (std::regex_match(tensor_name, pattern_r_cache)) {
-                const int64_t n_conv_ch = 2*key_dim + value_dim;
-                if (tensor->ne[axis] != n_conv_ch * (hparams.ssm_d_conv - 1)) {
-                    // replay: [channels, window + pending] per cell, every column is a q, k, v block
-                    GGML_ASSERT(tensor->ne[axis] % n_conv_ch == 0);
-                    return {{key_dim, uint32_t((2 + head_ratio) * (tensor->ne[axis] / n_conv_ch))}};
-                }
-                return {{key_dim * (hparams.ssm_d_conv - 1), 2 + head_ratio}};
-            }
-            if (std::regex_match(tensor_name, pattern_s_cache)) {
-                return {{n_k_heads * head_v_dim * head_v_dim, head_ratio}};
-            }
-            // replay pending inputs, per token: k [S_k, H_k], v [S_v, H_v], then the gates and betas [H_v]
-            if (std::regex_match(tensor_name, pattern_spk_cache) || std::regex_match(tensor_name, pattern_spv_cache)) {
-                GGML_ASSERT(tensor->ne[axis] % key_dim == 0);
-                return {{key_dim, uint32_t(tensor->ne[axis] / key_dim)}};
-            }
-            if (std::regex_match(tensor_name, pattern_spgb_cache)) {
-                GGML_ASSERT(tensor->ne[axis] % n_k_heads == 0);
-                return {{n_k_heads, uint32_t(tensor->ne[axis] / n_k_heads)}};
-            }
-
-            // the FFN is the same for Qwen 3 Next and Qwen 3.5:
-            if (std::regex_match(tensor_name, pattern_ffn_gate_up_weight)) {
-                const int64_t n_ff_exp = hparams.n_ff_exp(il);
-                GGML_ASSERT(tensor->ne[axis] == 2*n_ff_exp);
-                return {{n_ff_exp, 2}};
-            }
-            return {{tensor->ne[axis], 1}};
-        }
-
-        if (std::regex_match(tensor_name, pattern_qkv_weight) || std::regex_match(tensor_name, pattern_qkv_bias)) {
-            const int64_t n_embd_q = hparams.n_head(il) * hparams.n_embd_head_k(il);
-            const int64_t n_embd_k = hparams.n_embd_k_gqa(il);
-            const int64_t n_embd_v = hparams.n_embd_v_gqa(il);
-            GGML_ASSERT(tensor->ne[axis] == n_embd_q + n_embd_k + n_embd_v);
-            if (n_embd_k == n_embd_v) {
-                return {{n_embd_q, 1}, {n_embd_k, 2}};
-            }
-            // uneven K/V head sizes (e.g. MiMo d_k=192 d_v=128): split K and V as separate
-            // segments so each device gets whole heads of both
-            return {{n_embd_q, 1}, {n_embd_k, 1}, {n_embd_v, 1}};
-        }
-        if (std::regex_match(tensor_name, pattern_ffn_up_weight) || std::regex_match(tensor_name, pattern_ffn_up_bias)) {
-            const int64_t n_ff = hparams.n_ff(il);
-            // some models such as Phi 3 have fused up + gate tensors named "up" tensors, which need to be segmented
-            if (tensor->ne[axis] == 2*n_ff) {
-                return {{n_ff, 2}};
-            }
-            return {{tensor->ne[axis], 1}};
-        }
-        if (std::regex_match(tensor_name, pattern_ffn_gate_up_weight)) {
-            const int64_t n_ff_exp = hparams.n_ff_exp(il);
-            GGML_ASSERT(tensor->ne[axis] == 2*n_ff_exp);
-            return {{n_ff_exp, 2}};
-        }
-        return {{tensor->ne[axis], 1}};
-    };
-
-    auto get_split_granularity = [&](int64_t blck_size, uint32_t il, const std::vector<std::pair<int64_t, uint32_t>> & segments) -> std::vector<int64_t> {
-        // for better performance it may make sense to round up blck_size to a higher power of 2 so that more efficient kernels can be used
-        if (hparams.is_recr(il)) {
-            // linear attention
-            const int64_t head_dim        = hparams.ssm_d_state;
-            const int64_t blck_size_perf  = std::lcm(blck_size, 128);
-            const int64_t granularity_qkv = std::lcm(blck_size_perf, head_dim);
-            if (std::regex_match(tensor_name, pattern_qkv_weight) || std::regex_match(tensor_name, pattern_attn_gate_weight) ||
-                    std::regex_match(tensor_name, pattern_ssm_conv1d) || std::regex_match(tensor_name, pattern_ssm_out_weight) ||
-                    std::regex_match(tensor_name, pattern_qkv_gate_weight)) {
-                return std::vector<int64_t>(segments.size(), granularity_qkv);
-            }
-            if (std::regex_match(tensor_name, pattern_ssm_dt) || std::regex_match(tensor_name, pattern_ssm_a) ||
-                    std::regex_match(tensor_name, pattern_ssm_alpha) || std::regex_match(tensor_name, pattern_ssm_beta) ||
-                    std::regex_match(tensor_name, pattern_ssm_beta_alpha_cat)) {
-                return std::vector<int64_t>(segments.size(), granularity_qkv / head_dim);
-            }
-            if (std::regex_match(tensor_name, pattern_ssm_beta_alpha)) {
-                return std::vector<int64_t>(segments.size(), 2 * (granularity_qkv / head_dim));
-            }
-            if (std::regex_match(tensor_name, pattern_r_cache)) {
-                // replay: [channels, window + pending], each segment is a single conv column
-                const int64_t n_conv_ch = 2*hparams.ssm_n_group*hparams.ssm_d_state + hparams.ssm_d_inner;
-                const bool    replay    = tensor->ne[0] != n_conv_ch * (hparams.ssm_d_conv - 1);
-                return std::vector<int64_t>(segments.size(), granularity_qkv * (replay ? 1 : hparams.ssm_d_conv - 1));
-            }
-            if (std::regex_match(tensor_name, pattern_s_cache)) {
-                return std::vector<int64_t>(segments.size(), granularity_qkv * head_dim);
-            }
-            if (std::regex_match(tensor_name, pattern_spk_cache) || std::regex_match(tensor_name, pattern_spv_cache)) {
-                return std::vector<int64_t>(segments.size(), granularity_qkv);
-            }
-            if (std::regex_match(tensor_name, pattern_spgb_cache)) {
-                return std::vector<int64_t>(segments.size(), granularity_qkv / head_dim);
-            }
-        } else {
-            // regular attention
-            const uint32_t n_gqa    = hparams.n_gqa(il);
-            const uint32_t n_embd_q = n_gqa * hparams.n_embd_head_k(il);
-
-            // to handle head sizes like 80, only increase granularity while it doesn't cause underutilization
-            int64_t blck_size_perf = blck_size;
-            while (blck_size_perf < 128 && blck_size_perf*ud->n_devices < n_embd_q) {
-                blck_size_perf *= 2;
-            }
-
-            const int64_t granularity_q    = std::lcm(n_embd_q, blck_size_perf);
-            const int64_t granularity_head = granularity_q / hparams.n_embd_head_k(il); // for tensors with one value per head
-            if (std::regex_match(tensor_name, pattern_attn_gate_bias)) {
-                GGML_ASSERT(segments.size() == 1);
-                return {granularity_head};
-            }
-            if (std::regex_match(tensor_name, pattern_attn_sinks)) {
-                GGML_ASSERT(segments.size() == 1);
-                return {granularity_head};
-            }
-
-            if (std::regex_match(tensor_name, pattern_q_weight) || std::regex_match(tensor_name, pattern_q_bias)) {
-                GGML_ASSERT(segments.size() == 1);
-                // some models have Q gate tensors, for those cases the granularity needs to be doubled:
-                // TODO: deduplicate condition [TAG_SPLIT_QGATE_QWEN]
-                if (ud->model->arch == LLM_ARCH_QWEN4EXP) {
-                    return {std::lcm(2*n_embd_q, blck_size_perf)};
-                }
-                return {granularity_q};
-            }
-            if (std::regex_match(tensor_name, pattern_attn_out_weight)) {
-                GGML_ASSERT(segments.size() == 1);
-                return {granularity_head * hparams.n_embd_head_v(il)};
-            }
-            if (std::regex_match(tensor_name, pattern_attn_gate_weight)) {
-                GGML_ASSERT(segments.size() == 1);
-                if (tensor->ne[1] == hparams.n_head(il)) {
-                    return {granularity_head};
-                }
-                return {granularity_q};
-            }
-
-            const int64_t granularity_kv = granularity_q / n_gqa;
-            // the V head size can differ from the K head size (e.g. MiMo d_k=192 d_v=128):
-            // align V tensors to whole V heads at the same head-index scale as Q and K so all
-            // three stay in lockstep per device
-            const int64_t granularity_v  = (granularity_kv / hparams.n_embd_head_k(il)) * hparams.n_embd_head_v(il);
-            if (std::regex_match(tensor_name, pattern_kv_weight) ||
-                std::regex_match(tensor_name, pattern_v_exps_weight) ||
-                std::regex_match(tensor_name, pattern_kv_bias) ||
-                std::regex_match(tensor_name, pattern_kv_cache)) {
-                GGML_ASSERT(segments.size() == 1);
-                const bool is_v = tensor_name.find("attn_v") != std::string::npos || tensor_name.find("cache_v") != std::string::npos;
-                return {is_v ? granularity_v : granularity_kv};
-            }
-            if (std::regex_match(tensor_name, pattern_qkv_weight) || std::regex_match(tensor_name, pattern_qkv_bias)) {
-                // fused full attention layers need Q gate tensors handled like above:
-                // TODO: deduplicate condition [TAG_SPLIT_QGATE_QWEN]
-                if (ud->model->arch == LLM_ARCH_QWEN4EXP) {
-                    return {std::lcm(2*n_embd_q, blck_size_perf), granularity_kv};
-                }
-                if (segments.size() == 3) {
-                    // uneven K/V head sizes: per-segment granularity, V aligned to whole V heads
-                    return {granularity_q, granularity_kv, granularity_v};
-                }
-                GGML_ASSERT(segments.size() == 2);
-                return {granularity_q, granularity_kv};
-            }
-        }
-
-        // FFN
-        if (std::regex_match(tensor_name, pattern_ffn_up_weight) || std::regex_match(tensor_name, pattern_ffn_up_bias) ||
-                std::regex_match(tensor_name, pattern_ffn_gate_weight) || std::regex_match(tensor_name, pattern_ffn_gate_bias) ||
-                std::regex_match(tensor_name, pattern_ffn_gate_up_weight) ||
-                std::regex_match(tensor_name, pattern_ffn_down_weight) ||
-                std::regex_match(tensor_name, pattern_ffn_up_shexp_weight) ||
-                std::regex_match(tensor_name, pattern_ffn_gate_shexp_weight) ||
-                std::regex_match(tensor_name, pattern_ffn_down_shexp_weight)) {
-            const int64_t blck_size_perf = std::lcm(blck_size, 128);
-            GGML_ASSERT(segments.size() == 1);
-            return {blck_size_perf};
-        }
-
-
-        // everything else
-        GGML_ASSERT(segments.size() == 1);
-        return {1};
-    };
-
-    ggml_backend_meta_split_state split_state;
-    memset(&split_state, 0, sizeof(split_state));
-    tensor_config tc = get_tensor_config();
-    split_state.axis = tc.axis;
-    if (split_state.axis >= 0 && split_state.axis < GGML_MAX_DIMS) {
-        const int64_t blck_size = ggml_blck_size(tc.tensor_axis_0->type);
-        const float * tensor_split = ud->model->tensor_split();
-        std::vector<float> tensor_split_scan;
-        tensor_split_scan.reserve(ud->n_devices);
-        for (size_t j = 0; j < ud->n_devices; j++) {
-            tensor_split_scan.push_back(tensor_split == nullptr ? 0.0f : tensor_split[(j + tc.rotation) % ud->n_devices]);
-            if (j > 0) {
-                tensor_split_scan[j] += tensor_split_scan[j - 1];
-            }
-        }
-        const std::vector<std::pair<int64_t, uint32_t>> segments = get_split_segments(split_state.axis, tc.il);
-        const std::vector<int64_t> granularity = get_split_granularity(blck_size, tc.il, segments);
-        for (size_t is = 0; is < segments.size(); is++) {
-            const int64_t  ne_s = segments[is].first;
-            const uint32_t nr_s = segments[is].second;
-            const int64_t  g_s  = granularity[is];
-            int64_t low = 0;
-            size_t j = 0;
-            for (; j < ud->n_devices - 1; j++) {
-                int64_t high = tensor_split_scan.back() == 0.0f ?
-                    ne_s * (j+1)/ud->n_devices : ne_s * tensor_split_scan[j]/tensor_split_scan.back();
-                if (high % g_s != 0) {
-                    high -= high % g_s;
-                }
-                split_state.ne[is*ud->n_devices + (j + tc.rotation) % ud->n_devices] = high - low;
-                low = high;
-            }
-            split_state.ne[is*ud->n_devices + (j + tc.rotation) % ud->n_devices] = ne_s - low;
-            split_state.nr[is] = nr_s;
-        }
-        split_state.n_segments = segments.size();
-    } else {
-        memset(split_state.ne, 0, sizeof(split_state.ne));
-        split_state.nr[0] = 1;
-        split_state.n_segments = 1;
-        if (split_state.axis == GGML_BACKEND_SPLIT_AXIS_PARTIAL) {
-            GGML_ASSERT(tc.tensor_axis_0 != tensor);
-            const ggml_backend_meta_split_state source_split_state = llama_meta_device_get_split_state(tc.tensor_axis_0, userdata);
-            GGML_ASSERT(source_split_state.axis >= 0 && source_split_state.axis < GGML_MAX_DIMS);
-            for (size_t j = 0; j < ud->n_devices; j++) {
-                for (size_t is = 0; is < source_split_state.n_segments; is++) {
-                    split_state.ne[j] += source_split_state.ne[is*ud->n_devices + j] * source_split_state.nr[is];
-                }
-            }
-        }
-    }
-    return split_state;
-    GGML_UNUSED(userdata);
 }
 
 const char * llm_type_name(llm_type type) {
@@ -883,33 +358,8 @@ static buft_list_t make_cpu_buft_list(const std::vector<llama_device> & devices,
     return buft_list;
 }
 
-// GPU: split if LLAMA_SPLIT_MODE_ROW -> GPU
-static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev, llama_split_mode split_mode, const float * tensor_split) {
+static buft_list_t make_gpu_buft_list(ggml_backend_dev_t dev) {
     buft_list_t buft_list;
-
-    // add the device split buffer type if requested and available
-    if (split_mode == LLAMA_SPLIT_MODE_ROW) {
-        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
-        auto ggml_backend_split_buffer_type_fn = (ggml_backend_split_buffer_type_t)
-            ggml_backend_reg_get_proc_address(reg, "ggml_backend_split_buffer_type");
-        if (ggml_backend_split_buffer_type_fn) {
-            size_t dev_index = [&]() {
-                auto * reg = ggml_backend_dev_backend_reg(dev);
-                for (size_t i = 0; i < ggml_backend_reg_dev_count(reg); ++i) {
-                    if (ggml_backend_reg_dev_get(reg, i) == dev) {
-                        return i;
-                    }
-                }
-                throw std::runtime_error(format("device %s not found in its backend reg", ggml_backend_dev_name(dev)));
-            }();
-            auto * buft = ggml_backend_split_buffer_type_fn(dev_index, tensor_split);
-            if (buft != nullptr) {
-                buft_list.emplace_back(dev, buft);
-            }
-        } else {
-            throw std::runtime_error(format("device %s does not support split buffers", ggml_backend_dev_name(dev)));
-        }
-    }
 
     // add the device default buffer type
     buft_list.emplace_back(dev, ggml_backend_dev_buffer_type(dev));
@@ -1119,8 +569,6 @@ void llama_model_base::load_hparams(llama_model_loader & ml) {
     ml.get_key(LLM_KV_EXPERT_GROUP_COUNT,      hparams.n_expert_groups, false);
     ml.get_key(LLM_KV_EXPERT_GROUP_USED_COUNT, hparams.n_group_used,    false);
 
-
-
     // models may route a different number of experts per layer, so validate the maximum
     uint32_t n_expert_used_max = hparams.n_expert_used_max();
 
@@ -1313,7 +761,6 @@ void llama_model_base::load_prec_policy(llama_model_loader & ml) {
 }
 
 bool llama_model_base::load_tensors(llama_model_loader & ml) {
-    const auto & split_mode   = params.split_mode;
     const bool use_mlock      = params.load_mode == LLAMA_LOAD_MODE_MLOCK || params.load_mode == LLAMA_LOAD_MODE_MMAP_MLOCK;
     const auto & tensor_split = params.tensor_split;
 
@@ -1358,7 +805,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
     // build a list of buffer types for the CPU and GPU devices
     pimpl->cpu_buft_list = make_cpu_buft_list(devices, params.use_extra_bufts, params.no_host);
     for (const auto & dev : devices) {
-        buft_list_t buft_list = make_gpu_buft_list(dev.dev, split_mode, tensor_split);
+        buft_list_t buft_list = make_gpu_buft_list(dev.dev);
         // add CPU buffer types as a fallback
         buft_list.insert(buft_list.end(), pimpl->cpu_buft_list.begin(), pimpl->cpu_buft_list.end());
         pimpl->gpu_buft_list.emplace(dev.dev, std::move(buft_list));
@@ -1785,12 +1232,6 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
     if (ml.get_key(LLM_KV_PRISM_HADAMARD_VERSION, hadamard_version, false)) {
         if (hadamard_version != 1 && hadamard_version != 2) {
             throw std::runtime_error(format("unsupported prism.hadamard.version: %u", hadamard_version));
-        }
-
-        // the rotation blocks of the inputs of ffn_down, attn_output and ssm_out would straddle the device slices,
-        // and the sign vectors and the grouped GDN head order of ssm_out have no tensor split state
-        if (split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
-            throw std::runtime_error("LLAMA_SPLIT_MODE_TENSOR is not supported for models with Hadamard-folded weights (prism.hadamard), use -sm layer");
         }
 
         if ((hadamard_version == 2) != hdmd.tied_output) {
@@ -2356,7 +1797,6 @@ void llama_model::print_info() const {
             }
         }
 
-
         LLAMA_LOG_INFO("%s: model type            = %s\n",     __func__, type_name().c_str());
         if (pimpl->n_elements >= 1e12) {
             LLAMA_LOG_INFO("%s: model params          = %.2f T\n", __func__, pimpl->n_elements*1e-12);
@@ -2370,14 +1810,6 @@ void llama_model::print_info() const {
 
         // general kv
         LLAMA_LOG_INFO("%s: general.name          = %s\n",    __func__, name.c_str());
-
-
-
-
-
-
-
-
 
     }
 
@@ -2770,7 +2202,6 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
 
     return llm->res->get_gf();
 }
-
 
 //
 // interface implementation

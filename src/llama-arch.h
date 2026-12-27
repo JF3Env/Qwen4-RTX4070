@@ -805,7 +805,6 @@ enum llm_tensor {
     LLM_TENSOR_OUTPUT_LEXICAL, // Clef: Maps to the same tensor as LLM_TENSOR_OUTPUT but uses GET_ROWS operation
 };
 
-
 enum llm_tensor_layer {
     LLM_TENSOR_LAYER_INPUT,
     LLM_TENSOR_LAYER_REPEATING,
@@ -868,7 +867,6 @@ struct LLM_TN {
     }
 };
 
-
 struct llm_tensor_info {
     llm_tensor_layer layer;
     ggml_op op;
@@ -885,7 +883,6 @@ const llm_tensor_info & llm_tensor_info_for(llm_tensor tensor);
 bool llm_arch_is_recurrent      (const llm_arch & arch);
 bool llm_arch_is_hybrid         (const llm_arch & arch);
 bool llm_arch_is_diffusion      (const llm_arch & arch);
-bool llm_arch_supports_sm_tensor(const llm_arch & arch);
 bool llm_arch_supports_rs_rollback(const llm_arch & arch);
 bool llm_arch_supports_mixed_batch(const llm_arch & arch);
 bool llm_arch_supports_act_bf16(const llm_arch & arch); // tested with BF16 activations, the other architectures use F32

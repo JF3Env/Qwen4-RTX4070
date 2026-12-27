@@ -262,7 +262,6 @@ llama_context::llama_context(
     // kept for every architecture, cparams.ctx_other only for the ones that read the parent's state
     ctx_parent = params.ctx_other;
 
-
     if (model.arch == LLM_ARCH_DFLASH) {
         if (model.tok_embd == nullptr || model.output == nullptr) {
             if (params.ctx_other == nullptr) {
@@ -344,7 +343,6 @@ llama_context::llama_context(
     cparams.flash_attn = params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
     cparams.auto_fa    = params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO;
 
-
     cparams.fused_dsv4_hc_pre  = true;
     cparams.fused_dsv4_hc_comb = true;
     cparams.fused_dsv4_hc_post = true;
@@ -405,7 +403,6 @@ llama_context::llama_context(
     // resolved for each reserve, see resolve_act_type()
     cparams.act_type_req = params.type_act;
     cparams.act_type     = GGML_TYPE_F32;
-
 
     cparams.moe_cache_size      = params.moe_cache_size;
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
@@ -839,7 +836,6 @@ bool llama_context::resolve_fused_ops(const llama_memory_context_i * mctx, uint3
         cparams.auto_fcdw = false;
     }
 
-
     if (cparams.auto_fdc) {
         resolve(llm_fused_op_dflash2_conv_probe, cparams.fused_dflash2_conv);
         cparams.auto_fdc = false;
@@ -872,8 +868,6 @@ void llama_context::resolve_act_type(const llama_memory_context_i * mctx, uint32
     } else if (cparams.cb_eval) {
         // eval callbacks (imatrix, cvector-generator) read the activations as F32
         reason = "eval callbacks are not supported";
-    } else if (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
-        reason = "the tensor split mode is not supported";
     } else if (!cparams.offload_kqv) {
         reason = "the KV cache must be offloaded";
     } else if (cparams.moe_cache_size > 0) {
@@ -1133,13 +1127,6 @@ llama_context * llama_context::sched_shared_parent() const {
     }
 
     if (!sched_shareable() || !parent->sched_shareable()) {
-        return nullptr;
-    }
-
-    // the meta backend (split mode tensor) keeps the per-device tensors of a graph in the compute buffer and recycles them
-    // when it builds another graph, so every allocation in a shared buffer would force both contexts to rebuild their graphs
-    if (model.split_mode() == LLAMA_SPLIT_MODE_TENSOR || parent->get_model().split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
-        LLAMA_LOG_INFO("%s: split mode tensor, not sharing the parent compute buffers\n", __func__);
         return nullptr;
     }
 
@@ -1924,7 +1911,6 @@ size_t llama_context::get_sampled_probs_count(int32_t idx) {
     }
 }
 
-
 void llama_context::attach_threadpool(
            ggml_threadpool_t threadpool,
            ggml_threadpool_t threadpool_batch) {
@@ -2116,10 +2102,8 @@ bool llama_context::supports_embd_row() const {
     }
 
     // backends also includes the devices added only for ctx_other, e.g. the target's GPU when the draft is on another GPU.
-    // On a simple device the rows are gathered there and only they are copied.
-    // A meta (tensor split) buffer would be copied whole before GET_ROWS, the host copies are faster then.
     ggml_backend_dev_t src_dev = ggml_backend_buft_get_device(buft);
-    if (src_dev == nullptr || ggml_backend_dev_type(src_dev) == GGML_BACKEND_DEVICE_TYPE_META) {
+    if (src_dev == nullptr) {
         return false;
     }
     for (const auto & backend : backends) {
@@ -2354,19 +2338,6 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
     }
 
     LLAMA_LOG_DEBUG("%s: seq_id = %d, sampler = %p\n", __func__, (int) seq_id, (void *) sampler);
-
-    if (sampler && model.split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
-        static bool warned = false;
-        if (!warned) {
-            LLAMA_LOG_WARN("%s: backend sampling not supported with SPLIT_MODE_TENSOR; using CPU\n", __func__);
-            warned = true;
-        }
-        if (sampling.samplers.count(seq_id) > 0) {
-            sched_need_reserve = true;
-        }
-        sampling.samplers.erase(seq_id);
-        return false;
-    }
 
     const bool can_offload =
         sampler &&
@@ -2814,7 +2785,6 @@ int llama_context::encode(const llama_batch_ext & batch_inp) {
         GGML_ASSERT(n_outputs*n_embd <= (int64_t) embd_nextn.size);
         ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn.data, 0, n_outputs*n_embd*sizeof(float));
     }
-
 
     return 0;
 }
@@ -3438,7 +3408,6 @@ uint32_t llama_context::output_reserve(int32_t n_outputs) {
     bool has_logits     = !cparams.embeddings || graph_has_logits;
     bool has_embd       = cparams.embeddings;
     bool has_embd_nextn = cparams.embeddings_nextn;
-
 
     size_t backend_float_count = 0;
     size_t backend_token_count = 0;
@@ -5392,21 +5361,6 @@ llama_context * llama_init_from_model(
     if (params.n_ctx == 0 && model->hparams.n_ctx_train == 0) {
         LLAMA_LOG_ERROR("%s: n_ctx and model->hparams.n_ctx_train cannot both be zero\n", __func__);
         return nullptr;
-    }
-
-
-    if (model->split_mode() == LLAMA_SPLIT_MODE_TENSOR) {
-        if (params.flash_attn_type == LLAMA_FLASH_ATTN_TYPE_AUTO) {
-            LLAMA_LOG_INFO("%s: enabling flash_attn since it is required for SPLIT_MODE_TENSOR\n", __func__);
-            params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-        }
-        if (params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_ENABLED) {
-            LLAMA_LOG_ERROR("%s: SPLIT_MODE_TENSOR requires flash_attn to be enabled\n", __func__);
-            return nullptr;
-        }
-        if (model->get_split_state_ud.n_devices == 1) {
-            LLAMA_LOG_WARN("%s: SPLIT_MODE_TENSOR being used for a single device is not recommended\n", __func__);
-        }
     }
 
     if (model->hparams.is_mla() && params.type_k != params.type_v) {

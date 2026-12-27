@@ -1359,13 +1359,6 @@ bool llm_arch_supports_mixed_batch(const llm_arch & arch) {
     }
 }
 
-bool llm_arch_supports_sm_tensor(const llm_arch & arch) {
-    switch (arch) {
-        default:
-            return true;
-    }
-}
-
 bool llm_arch_supports_act_bf16(const llm_arch & arch) {
     switch (arch) {
         case LLM_ARCH_QWEN4EXP:
@@ -1403,10 +1396,6 @@ llm_arch llama_arch_from_string(const std::string & name) {
 
 std::string llama_arch_kv_name(llm_arch arch, llm_kv key) {
     return LLM_KV(arch)(key);
-}
-
-bool llama_arch_supports_sm_tensor(llm_arch arch) {
-    return llm_arch_supports_sm_tensor(arch);
 }
 
 bool llama_arch_supports_mixed_batch(llm_arch arch) {

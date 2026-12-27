@@ -1310,7 +1310,6 @@ void llama_batch_free(struct llama_batch batch) {
     if (batch.logits)   free(batch.logits);
 }
 
-
 // llama_batch_ext
 
 size_t llama_batch_ext_select_n_embd_inp(llama_context_type ctx_type, llm_arch arch, const llama_hparams & hparams) {
@@ -1641,7 +1640,7 @@ int32_t llama_batch_ext_add_embd_tensor(llama_batch_ext * batch, llama_seq_id se
         ggml_context_ptr ctx(ggml_init({ ggml_tensor_overhead(), nullptr, true }));
         ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, src->ne[0], batch->n_tokens_max);
         auto * dev = batch->embd_dev;
-        auto * buft = dev && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_META
+        auto * buft = dev
                 ? ggml_backend_dev_buffer_type(dev) : ggml_backend_cpu_buffer_type();
         batch->embd_buf.reset(ggml_backend_alloc_ctx_tensors_from_buft(ctx.get(), buft));
         if (!batch->embd_buf) {

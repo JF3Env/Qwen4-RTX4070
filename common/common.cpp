@@ -1138,11 +1138,6 @@ void common_moe_cache_fit(common_params & params) {
     // once: a second load with the same params (e.g. the server after a sleep) keeps what was picked
     params.moe_cache_fit = false;
 
-    if (params.split_mode == LLAMA_SPLIT_MODE_TENSOR) {
-        LOG_WRN("%s: the MoE cache does not support tensor parallelism, nothing is changed\n", __func__);
-        return;
-    }
-
     constexpr int64_t MiB = 1024*1024;
     const ggml_log_level log_level = params.verbosity >= LOG_LEVEL_DEBUG ? GGML_LOG_LEVEL_DEBUG : GGML_LOG_LEVEL_ERROR;
     const std::vector<std::string> paths = params.model.get_paths();

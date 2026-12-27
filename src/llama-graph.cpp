@@ -1785,7 +1785,6 @@ ggml_tensor * llm_graph_context::build_norm(
     return cur;
 }
 
-
 llm_graph_qkv llm_graph_context::build_qkv(
         const llama_layer & layer,
               ggml_tensor * cur,
@@ -1913,7 +1912,6 @@ llm_graph_qkv llm_graph_context::build_qkv(
 
     return { Qcur, Kcur, Vcur };
 }
-
 
 static ggml_tensor * build_relu_clamp(ggml_context * ctx, ggml_tensor * x, float limit) {
     if (limit > 0) {
@@ -2223,8 +2221,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         cb(selection_probs, "ffn_moe_probs_biased", il);
     }
 
-
-
     // select top n_group_used expert groups
     // https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/e815299b0bcbac849fa540c768ef21845365c9eb/modeling_deepseek.py#L440-L457
     if (hparams.n_expert_groups > 1 && n_tokens > 0) {
@@ -2262,7 +2258,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
     ggml_tensor * weights = ggml_get_rows(ctx0, probs, selected_experts); // [1, n_expert_used, n_tokens]
     cb(weights, "ffn_moe_weights", il);
-
 
     if (gating_op == LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX_WEIGHT) {
         weights = ggml_reshape_2d(ctx0, weights, n_expert_used, n_tokens);
@@ -2320,7 +2315,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, up_exps_b || gate_exps_b || gate_up_exps_b }, selected_experts);
 
     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
-
 
     // the experts selected by mm_ids, up to the down projection, from the MoE cache if cached
     // ids are the selected experts, for the biases and scales
@@ -2565,7 +2559,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
         const auto dev = model.dev_layer(0);
         for (int i = 0; i < ggml_backend_sched_get_n_backends(sched); ++i) {
             auto * backend = ggml_backend_sched_get_backend(sched, i);
-            if (ggml_backend_get_device(backend) == dev && backend != backend_cpu && ggml_backend_dev_type(dev) != GGML_BACKEND_DEVICE_TYPE_META) {
+            if (ggml_backend_get_device(backend) == dev && backend != backend_cpu) {
                 backend_embd = backend;
                 break;
             }
@@ -3162,7 +3156,6 @@ ggml_tensor * llm_graph_context::build_attn_mha(
         cb(kq, "kq", il);
 
         ggml_prec_set_acc(kq, GGML_PREC_BF16);
-
 
         if (hparams.attn_soft_cap) {
             kq = ggml_scale(ctx0, kq, 1.0f / hparams.f_attn_logit_softcapping);
@@ -4332,7 +4325,6 @@ void llm_graph_context::build_dense_out(
     }
     ggml_build_forward_expand(gf, cur);
 }
-
 
 void llm_graph_context::build_pooling(
         ggml_tensor * cls,

@@ -700,17 +700,8 @@ struct llama_layer {
 };
 
 struct llama_device {
-    bool is_meta;
-
     ggml_backend_dev_t dev;
 };
-
-struct llama_meta_device_get_split_state_userdata {
-    size_t                     n_devices;
-    const struct llama_model * model;
-};
-
-struct ggml_backend_meta_split_state llama_meta_device_get_split_state(const struct ggml_tensor * tensor, void * userdata);
 
 struct llama_prec_policy {
     // the key is the weight tensor `res->src[0]`, stores the recommended accumulation type of the op
@@ -1029,9 +1020,6 @@ struct llama_model {
 
     // which tensors can be prefetched - driven by TENSOR_READ_LAZY
     std::unordered_set<const ggml_tensor *> can_prefetch;
-
-    // statically allocated context for assigning
-    struct llama_meta_device_get_split_state_userdata get_split_state_ud;
 
     int64_t t_load_us  = 0;
     int64_t t_start_us = 0;
