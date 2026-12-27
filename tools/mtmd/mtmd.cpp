@@ -991,21 +991,6 @@ struct mtmd_context {
         if (models.gen_a) {
             ctx_gen_a = std::make_unique<mtmd_subcontext>(*models.gen_a, *backends, sctx_params);
         }
-        if (models.gen_a && models.gen_a->proj_type == PROJECTOR_TYPE_YUE2_GEN && !no_alloc) {
-            yue2_nar.reset(mtmd_yue2_nar_load(mmproj_fname, device, models.gen_a->hparams));
-            yue2_flash_attn = ctx_params.flash_attn_type;
-        }
-        if (models.gen_a && models.gen_a->proj_type == PROJECTOR_TYPE_VOXCPM2_GEN && !no_alloc) {
-            voxcpm2_res.reset(mtmd_voxcpm2_res_load(mmproj_fname, device, models.gen_a->hparams));
-            voxcpm2_flash_attn = ctx_params.flash_attn_type;
-        }
-        if (models.gen_a && models.gen_a->proj_type == PROJECTOR_TYPE_TINY_VOCA && !no_alloc) {
-            using g = mtmd_graph_tiny_voca;
-            const auto & hp = models.gen_a->hparams;
-            tiny_voca_prosody .reset(mtmd_tiny_voca_stack_load(mmproj_fname, device, hp, "a.gen.prosody.",  g::n_prosody_layer));
-            tiny_voca_acoustic.reset(mtmd_tiny_voca_stack_load(mmproj_fname, device, hp, "a.gen.acoustic.", g::n_acoustic_layer));
-            tiny_voca_flash_attn = ctx_params.flash_attn_type;
-        }
         for (size_t i = 0; i < backends->ptrs.size(); ++i) {
             const size_t size = ggml_backend_sched_get_buffer_size(backends->sched.get(), backends->ptrs[i]);
             if (size > 1) {
@@ -1076,73 +1061,6 @@ struct mtmd_context {
         projector_type proj = ctx_v->model.proj_type;
 
         switch (proj) {
-            case PROJECTOR_TYPE_MLP:
-            case PROJECTOR_TYPE_MLP_NORM:
-            case PROJECTOR_TYPE_LDP:
-            case PROJECTOR_TYPE_LDPV2:
-            case PROJECTOR_TYPE_COGVLM:
-            case PROJECTOR_TYPE_JANUS_PRO:
-            case PROJECTOR_TYPE_GLM_EDGE:
-                {
-                    bool has_pinpoints = !ctx_v->model.hparams.image_res_candidates.empty();
-                    if (has_pinpoints) {
-                        image_preproc = std::make_unique<mtmd_image_preprocessor_llava_uhd>(models.v.get());
-                    } else {
-                        image_preproc = std::make_unique<mtmd_image_preprocessor_fixed_size>(models.v.get());
-                    }
-                } break;
-            case PROJECTOR_TYPE_MINICPMV:
-                {
-                    int minicpmv_version = ctx_v->model.hparams.minicpmv_version;
-                    if (minicpmv_version == 2) {
-                        // minicpmv 2.5 format:
-                        // <image> (overview) </image><slice><image> (slice) </image><image> (slice) </image>\n ... </slice>
-                        slice_tmpl        = MTMD_SLICE_TMPL_MINICPMV_2_5;
-                        tok_ov_img_start  = {lookup_token("<image>")};
-                        tok_ov_img_end    = {lookup_token("</image>")};
-                        tok_slices_start  = {lookup_token("<slice>")};
-                        tok_slices_end    = {lookup_token("</slice>")};
-                        tok_sli_img_start = tok_ov_img_start;
-                        tok_sli_img_end   = tok_ov_img_end;
-                        tok_row_end       = {lookup_token("\n")};
-                        tok_row_end_trail = false; // no trailing end-of-row token
-                        ov_img_first      = true;
-                    } else if (minicpmv_version == 3 || minicpmv_version == 4 || minicpmv_version == 5 || minicpmv_version == 6 || minicpmv_version == 100045) {
-                        // minicpmv 2.6 format:
-                        // <image> (overview) </image><slice> (slice) </slice><slice> (slice) </slice>\n ...
-                        slice_tmpl        = MTMD_SLICE_TMPL_MINICPMV_2_6;
-                        tok_ov_img_start  = {lookup_token("<image>")};
-                        tok_ov_img_end    = {lookup_token("</image>")};
-                        tok_sli_img_start = {lookup_token("<slice>")};
-                        tok_sli_img_end   = {lookup_token("</slice>")};
-                        tok_row_end       = {lookup_token("\n")};
-                        tok_row_end_trail = false; // no trailing end-of-row token
-                        ov_img_first      = true;
-
-                    } else if (minicpmv_version != 0) {
-                        throw std::runtime_error(mtmd_format("unsupported minicpmv version: %d\n", minicpmv_version));
-                    }
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_llava_uhd>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_MINICPMV4_6:
-            case PROJECTOR_TYPE_MINICPMV4_7:
-            case PROJECTOR_TYPE_MINICPM_OCR_1_0:
-                {
-                    slice_tmpl        = MTMD_SLICE_TMPL_MINICPMV_2_6;
-                    tok_ov_img_start  = {lookup_token("<image>")};
-                    tok_ov_img_end    = {lookup_token("</image>")};
-                    tok_sli_img_start = {lookup_token("<slice>")};
-                    tok_sli_img_end   = {lookup_token("</slice>")};
-                    tok_row_end       = {lookup_token("\n")};
-                    tok_row_end_trail = false; // no trailing end-of-row token
-                    ov_img_first      = true;
-                    has_prompt_img_id = true;
-                    if (ctx_v->model.proj_type == PROJECTOR_TYPE_MINICPM_OCR_1_0) {
-                        image_preproc = std::make_unique<mtmd_image_preprocessor_minicpm_ocr_1_0>(models.v.get());
-                    } else {
-                        image_preproc = std::make_unique<mtmd_image_preprocessor_minicpmv>(models.v.get());
-                    }
-                } break;
             case PROJECTOR_TYPE_QWEN3VL:
                 {
                     // <|vision_start|> ... (image embeddings) ... <|vision_end|>
@@ -1156,305 +1074,6 @@ struct mtmd_context {
                         models.v->hparams.video_max_frame_tokens = 196; // 200704 pixels
                     }
                     image_preproc = std::make_unique<mtmd_image_preprocessor_qwen3vl>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_QWEN2VL:
-            case PROJECTOR_TYPE_QWEN25VL:
-            case PROJECTOR_TYPE_LING3VL:
-            case PROJECTOR_TYPE_MIMOVL:
-            case PROJECTOR_TYPE_MAGEVL:
-                {
-                    // <|vision_start|> ... (image embeddings) ... <|vision_end|>
-                    img_beg = "<|vision_start|>";
-                    img_end = "<|vision_end|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_MINIMAX_M3:
-                {
-                    // ]<]start of image[>[ ... (image embeddings) ... ]<]end of image[>[
-                    img_beg = "]<]start of image[>[";
-                    img_end = "]<]end of image[>[";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_SENSENOVA_U1:
-                {
-                    img_beg = "<img>";
-                    img_end = "</img>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_INKLING2V:
-                {
-                    // the chat template code gives the image its own message block
-                    img_beg = "<|content_image|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_inkling2v>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_MUSE_GLIMMER:
-            case PROJECTOR_TYPE_MUSE_GLIMMER_1_5:
-                {
-                    img_beg = "<|image_start|>";
-                    img_end = "<|image_end|>";
-                    vid_beg = "<|vid_start|>";
-                    vid_end = "<|vid_end|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_muse_glimmer>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_LFM3VL:
-                {
-                    // <|vision_start|> ... (image embeddings) ... <|vision_end|>
-                    img_beg = "<|vision_start|>";
-                    img_end = "<|vision_end|>";
-                    vid_beg = img_beg;
-                    vid_end = img_end;
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_lfm3vl>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_YOUTUVL:
-                {
-                    // <|vision_start|> ... (image embeddings) ... <|vision_end|>
-                    img_beg = "<|vision_start|>";
-                    img_end = "<|vision_end|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_youtuvl>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_YASA2:
-                {
-                    img_beg = "<image>";
-                    img_end = "</image>";
-                    // Currently only supprots single-tile preprocessing: any input is downscaled
-                    // to one image_size x image_size tile (64 output tokens via 8x8 adaptive avg
-                    // pool).
-                    // However, the model itself supports llava-uhd multi-tile tiling for high-res
-                    // images. This will be implemented in a future PR (dispatch on has_pinpoints
-                    // - see LDP/COGVLM branch above) and emit image_grid_pinpoints in the conversion
-                    // script.
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_fixed_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_GEMMA3:
-            case PROJECTOR_TYPE_GEMMA3NV:
-                {
-                    // <start_of_image> ... (image embeddings) ... <end_of_image>
-                    img_beg = "<start_of_image>";
-                    img_end = "<end_of_image>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_fixed_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_IDEFICS3:
-                {
-                    // https://github.com/huggingface/transformers/blob/a42ba80fa520c784c8f11a973ca9034e5f859b79/src/transformers/models/idefics3/processing_idefics3.py#L192-L215
-                    slice_tmpl         = MTMD_SLICE_TMPL_IDEFICS3;
-                    tok_ov_img_start   = {lookup_token("\n\n"), lookup_token("<fake_token_around_image>"), lookup_token("<global-img>")};
-                    tok_ov_img_end     = {lookup_token("<fake_token_around_image>")};
-                    tok_row_end        = {lookup_token("\n")};
-                    sli_img_start_tmpl = "<fake_token_around_image><row_%d_col_%d>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_idefics3>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_PIXTRAL:
-                {
-                    // https://github.com/huggingface/transformers/blob/1cd110c6cb6a6237614130c470e9a902dbc1a4bd/docs/source/en/model_doc/pixtral.md
-                    img_end = "[IMG_END]";
-                    if (ctx_v->model.hparams.image_longest_edge > 0) {
-                        image_preproc = std::make_unique<mtmd_image_preprocessor_longest_edge>(models.v.get());
-                    } else {
-                        image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                    }
-                } break;
-            case PROJECTOR_TYPE_PHI4:
-                {
-                    // Phi-4 uses media marker insertion only. Keep image boundary text empty.
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_LLAMA4:
-                {
-                    // (more details in mtmd_context constructor)
-                    img_beg = "<|image_start|>";
-                    img_end = "<|image_end|>";
-                    LOG_WRN("%s: llama 4 vision is known to have degraded quality:\n"
-                            "    https://github.com/ggml-org/llama.cpp/pull/13282\n", __func__);
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_llava_uhd>(models.v.get());
-                    ov_img_first = false;
-                } break;
-            case PROJECTOR_TYPE_STEP3VL:
-                {
-                    // Step3 format:
-                    //   <patch_start> (patch) <patch_end> [<patch_newline>]
-                    //   ... (all patch rows)
-                    //   <im_start> (overview) <im_end>
-                    slice_tmpl        = MTMD_SLICE_TMPL_STEP3VL;
-                    tok_ov_img_start  = {lookup_token("<im_start>")};
-                    tok_ov_img_end    = {lookup_token("<im_end>")};
-                    tok_sli_img_start = {lookup_token("<patch_start>")};
-                    tok_sli_img_end   = {lookup_token("<patch_end>")};
-                    tok_row_end       = {lookup_token("<patch_newline>")};
-                    tok_row_end_trail = false;
-                    ov_img_first      = false; // patches first, overview last
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_step3vl>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_INTERNVL:
-                {
-                    // <img> ... (image embeddings) ... </img>
-                    img_beg = "<img>";
-                    img_end = "</img>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_internvl>(models.v.get());
-                    ov_img_first = false;
-                } break;
-            case PROJECTOR_TYPE_COHERE2V:
-                {
-                    // <|START_OF_IMG|> (tile embeddings) <|IMG_LINE_BREAK|> ... <|END_OF_IMG|>
-                    img_beg = "<|START_OF_IMG|>";
-                    img_end = "<|END_OF_IMG|>";
-                    tok_sli_img_end = {lookup_token("<|IMG_LINE_BREAK|>")};
-                    tok_ov_img_end  = tok_sli_img_end;
-                    ov_img_first = false;
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_cohere2v>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_KIMIVL:
-                {
-                    // <|media_start|> ... (image embeddings) ... <|media_end|>
-                    img_beg = "<|media_start|>";
-                    img_end = "<|media_end|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_KIMIK25:
-                {
-                    // GLM-5.2-V reuses the Kimi-K2.5 vision encoder and projector, but marks
-                    // images with its own tokens, so decide based on the text model vocab
-                    if (lookup_token("<|begin_of_image|>") != LLAMA_TOKEN_NULL) {
-                        // <|begin_of_image|> ... (image embeddings) ... <|end_of_image|>
-                        img_beg = "<|begin_of_image|>";
-                        img_end = "<|end_of_image|>";
-                        image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                    } else {
-                        // <|media_begin|> ... (image embeddings) ... <|media_end|>
-                        img_beg = "<|media_begin|>";
-                        img_end = "<|media_end|>";
-                        image_preproc = std::make_unique<mtmd_image_preprocessor_kimik25>(models.v.get());
-                    }
-                } break;
-            case PROJECTOR_TYPE_KIMIK31:
-                {
-                    // <|media_begin|>image WxH<|media_content|> ... (image embeddings) ... <|media_end|>
-                    img_beg = "<|media_begin|>";
-                    img_end = "<|media_end|>";
-                    has_prompt_img_size = true;
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_kimik25>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_LIGHTONOCR:
-                {
-                    // <|im_start|> ... (image embeddings) ... <|im_end|>
-                    img_beg = "<|im_start|>";
-                    img_end = "<|im_end|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_longest_edge>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_DEEPSEEK4V:
-                {
-                    // no vocab tokens are added; the start/end/newline markers are learned embeddings emitted by the encoder
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_deepseek4v>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_DEEPSEEK41V:
-                {
-                    // as deepseek4v: markers come from the encoder, the block is decoded causally
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_deepseek41v>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_DOTS_OCR:
-            case PROJECTOR_TYPE_DOTS3NOTE_V:
-                {
-                    // <|img|> ... (image embeddings) ... <|endofimg|>
-                    img_beg = "<|img|>";
-                    img_end = "<|endofimg|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_NEMOTRON_V2_VL:
-                {
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_fixed_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_NEMOTRON_OMNI:
-                {
-                    img_beg = "<img>";
-                    img_end = "</img>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_LFM2:
-                {
-                    // multi-tile:
-                    //   <|image_start|>
-                    //     <|img_row_1_col_1|> (tile) <|img_row_1_col_2|> (tile) ...
-                    //     <|img_thumbnail|> (thumbnail)
-                    //   <|image_end|>
-                    // single-tile:
-                    //   <|image_start|> (image) <|image_end|>
-                    img_beg            = "<|image_start|>";
-                    img_end            = "<|image_end|>";
-                    slice_tmpl         = MTMD_SLICE_TMPL_LFM2;
-                    sli_img_start_tmpl = "<|img_row_%d_col_%d|>";
-                    tok_ov_img_start   = {lookup_token("<|img_thumbnail|>")};
-                    ov_img_first       = false;
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_lfm2>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_D1OMNI_V:
-                {
-                    // same tiles and thumbnail as lfm2, without separator tokens
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_lfm2>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_GLM4V:
-                {
-                    // <|begin_of_image|> ... (image embeddings) ... <|end_of_image|>
-                    img_beg = "<|begin_of_image|>";
-                    img_end = "<|end_of_image|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_GLM5V:
-                {
-                    // <|begin_of_image|> ... (image embeddings) ... <|end_of_image|>
-                    img_beg = "<|begin_of_image|>";
-                    img_end = "<|end_of_image|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_glm5v>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_PADDLEOCR:
-                {
-                    // <|IMAGE_START|> ... (image embeddings) ... <|IMAGE_END|>
-                    img_beg = "<|IMAGE_START|>";
-                    img_end = "<|IMAGE_END|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_GEMMA4V:
-            case PROJECTOR_TYPE_GEMMA4UV:
-                {
-                    // <|image> ... (image embeddings) ... <image|>
-                    img_beg = "<|image>";
-                    img_end = "<image|>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_DEEPSEEKOCR:
-            case PROJECTOR_TYPE_DEEPSEEKOCR2:
-                {
-                    img_end = "\n"; // prevent empty batch on llama-server
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_deepseekocr>(models.v.get());
-                    ov_img_first = false;
-                } break;
-            case PROJECTOR_TYPE_HUNYUANVL:
-                {
-                    // note: these use fullwidth ｜ (U+FF5C) and ▁ (U+2581) to match the tokenizer vocabulary
-                    img_beg = "<｜hy_place▁holder▁no▁100｜>";
-                    img_end = "<｜hy_place▁holder▁no▁101｜>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_HY_V4_FLASH:
-                {
-                    if (text_model && pos_type != MTMD_POS_TYPE_MROPE) {
-                        throw std::runtime_error("the hy_v4_flash projector needs a text model with M-RoPE rope sections");
-                    }
-                    img_beg = "<｜hy_image▁start:opensource｜>";
-                    img_end = "<｜hy_image▁end:opensource｜>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_EXAONE4_5:
-                {
-                    // <vision> ... (image embeddings) ... </vision>
-                    img_beg = "<vision>";
-                    img_end = "</vision>";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_dyn_size>(models.v.get());
-                } break;
-            case PROJECTOR_TYPE_GRANITE4_VISION:
-                {
-                    // ... (image embeddings) \n ...
-                    img_beg = "";
-                    img_end = "\n";
-                    image_preproc = std::make_unique<mtmd_image_preprocessor_granite>(models.v.get());
                 } break;
             default:
                 throw std::runtime_error(mtmd_format("%s: unexpected vision projector type %d\n", __func__, proj));
@@ -1474,155 +1093,6 @@ struct mtmd_context {
 
         // set preprocessor
         switch (proj) {
-            case PROJECTOR_TYPE_QWEN2A:
-            case PROJECTOR_TYPE_QWEN25O:
-                {
-                    // <|audio_bos|> ... (embeddings) ... <|audio_eos|>
-                    aud_beg = "<|audio_bos|>";
-                    aud_end = "<|audio_eos|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_whisper>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_HIGGS_AUDIO:
-                {
-                    // the 4s chunks are joined in one <|audio_bos|> ... <|audio_eos|> span
-                    aud_beg = "<|audio_bos|>";
-                    aud_end = "<|audio_eos|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_higgs_audio>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_VIBEVOICE_ASR:
-                {
-                    aud_beg = "<|object_ref_start|>";
-                    aud_end = "<|object_ref_end|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_vibevoice_asr>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_MUSE_SPARK_AUDIO:
-                {
-                    aud_beg = "<|soft_audio_start|>";
-                    aud_end = "<|soft_audio_end|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_muse_spark_audio>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_QWEN3A:
-                {
-                    aud_beg = "<|audio_start|>";
-                    aud_end = "<|audio_end|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_qwen3a>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_FISH_RT_A:
-                {
-                    // see mtmd_fish_rt_encode() for the markers between the blocks
-                    aud_beg = "<|audio_start|>";
-                    aud_end = "<|audio_end|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_fish_rt>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_VOXTRAL:
-                {
-                    // [BEGIN_AUDIO] ... (embeddings) ...
-                    aud_beg = "[BEGIN_AUDIO]";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_whisper>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_MUSIC_FLAMINGO:
-                {
-                    // <sound> ... (embeddings) ...
-                    aud_beg = "<sound>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_whisper>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_VOXTRAL_RT:
-            case PROJECTOR_TYPE_MOSHI:
-                {
-                    // audio and text share positions, only usable via mtmd_audio_stream
-                } break;
-            case PROJECTOR_TYPE_ULTRAVOX:
-            case PROJECTOR_TYPE_GLMA:
-            case PROJECTOR_TYPE_MERALION:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_whisper>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_LFM2A:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_conformer>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_D1OMNI_A:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_d1omni>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_LFM3A:
-                {
-                    // LFM3-Omni wraps the audio in the image span, LFM3-Audio (no vision tower) places it bare
-                    if (ctx_v) {
-                        aud_beg = img_beg;
-                        aud_end = img_end;
-                    }
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_lfm3a>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_GRANITE_SPEECH:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_granite_speech>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_GEMMA4A:
-                {
-                    aud_beg = "<|audio>";
-                    aud_end = "<audio|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_gemma4a>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_PARAKEET:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_parakeet>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_NEMOTRON_TRANSCRIBE:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_nemotron_transcribe>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_COHERE_ASR_V2:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_cohere_asr_v2>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_GEMMA4UA:
-                {
-                    aud_beg = "<|audio>";
-                    aud_end = "<audio|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_gemma4ua>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_DOTS3NOTE_A:
-                {
-                    // <|audio_comp_start|> ... (embeddings) ... <|audio_comp_end|>
-                    aud_beg = "<|audio_comp_start|>";
-                    aud_end = "<|audio_comp_end|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_dots3note>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_MIMO_AUDIO:
-                {
-                    aud_beg = "<|mimo_audio_start|>";
-                    aud_end = "<|mimo_audio_end|>";
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_mimo_audio>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_QWEN3TTS_SPKENC:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_qwen3tts_spk>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_ZONOS3_SPKENC:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_zonos3_spk>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_POCKETTTS_SPKENC:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_pockettts>(models.a.get());
-                } break;
-            case PROJECTOR_TYPE_FISH_S2_SPKENC:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_spk_ref>(models.a.get(), mtmd_hparams::fish_s2_max_spk_seconds);
-                } break;
-            case PROJECTOR_TYPE_VOXCPM2_SPKENC:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_spk_ref>(models.a.get(), mtmd_hparams::voxcpm2_max_spk_seconds);
-                } break;
-            case PROJECTOR_TYPE_REVERB_SPKENC:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_spk_ref>(models.a.get(), mtmd_graph_reverb_spkenc::max_spk_seconds);
-                } break;
-            case PROJECTOR_TYPE_CHATTERBOX_SPKENC:
-                {
-                    audio_preproc = std::make_unique<mtmd_audio_preprocessor_chatterbox_ref>(models.a.get(), cbx_is_mtl(*models.a));
-                } break;
             default:
                 throw std::runtime_error(mtmd_format("%s: unexpected audio projector type %d\n", __func__, proj));
         }
@@ -1659,7 +1129,7 @@ struct mtmd_context {
 
     // [LFM3_OMNI] the audio of a video is its soundtrack, see MTMD_VIDEO_TEMPLATE_LFM3_OMNI
     bool video_has_soundtrack() const {
-        return proj_type_v() == PROJECTOR_TYPE_LFM3VL && proj_type_a() == PROJECTOR_TYPE_LFM3A;
+        return false;
     }
 
     int64_t n_embd_out() const {
@@ -2062,8 +1532,7 @@ struct mtmd_tokenizer {
             // MuseGlimmer wraps the whole video with <|vid_start|>...<|vid_end|> and separates groups with
             // <|vid_frame_separator|> (no <|image_start|>/<|image_end|> around individual video frame pairs).
             const bool is_video = bitmaps[0]->is_video_frame();
-            const bool is_glimmer = ctx->proj_type_v() == PROJECTOR_TYPE_MUSE_GLIMMER ||
-                                    ctx->proj_type_v() == PROJECTOR_TYPE_MUSE_GLIMMER_1_5;
+            const bool is_glimmer = false;
             const bool emit_img_markers = !(is_glimmer && is_video);
             if (emit_img_markers && !ctx->img_beg.empty()) {
                 add_text(ctx->img_beg, true); // add image begin token
@@ -2123,15 +1592,7 @@ struct mtmd_tokenizer {
             const bool has_tiling_grid = (preproc_out.grid_x > 0 && preproc_out.grid_y > 0)
                 || preproc_out.has_overview();
 
-            if (has_tiling_grid && ctx->proj_type_v() == PROJECTOR_TYPE_MINICPMV4_7) {
-                GGML_ASSERT(bitmaps.size() == 1);
-                if (ctx->has_prompt_img_id) {
-                    add_text("<image_id>" + std::to_string(n_images_added) + "</image_id>", true);
-                }
-                add_text(ctx->tok_ov_img_start);
-                // the separators after <image> are appended by the graph, see add_canvas_chunk()
-                add_canvas_chunk(std::move(preproc_out), bitmaps[0]->id);
-            } else if (has_tiling_grid) {
+            if (has_tiling_grid) {
                 // [QWEN_VIDEO] we do not support "frame merging" for llama-uhd style, so no batching for now
                 GGML_ASSERT(bitmaps.size() == 1);
 
@@ -2210,17 +1671,6 @@ struct mtmd_tokenizer {
                     return 2;
                 }
 
-                if (ctx->proj_type_v() == PROJECTOR_TYPE_DEEPSEEK4V) {
-                    // the text model perceives input in blocks of N tokens (N = COMPRESS_PAD_TO = 4, same as the CSA compress ratio)
-                    // image need to be aligned to block size, while adding IMAGE_PAD embeddings to the beginning
-                    // TODO @ngxson : maybe refactor this in the future
-                    constexpr int32_t align = 4;
-                    size_t n_past = 0;
-                    for (const auto & e : cur.entries) {
-                        n_past += mtmd_input_chunk_get_n_tokens(&e);
-                    }
-                    preproc_out.entries[0].lead_pad = align - 1 - (int32_t)(n_past % align);
-                }
 
                 size_t n_tokens = 0;
                 for (auto & e : preproc_out.entries) {
@@ -2246,19 +1696,9 @@ struct mtmd_tokenizer {
                     image_tokens->ny = 1;
                 }
                 image_tokens->pos = ctx->pos_type;
-                // U1 uses M-RoPE, but unlike Qwen its image H/W coordinates are
-                // zero-based and the whole image occupies one temporal position.
-                if (ctx->proj_type_v() == PROJECTOR_TYPE_SENSENOVA_U1) {
-                    image_tokens->pos = MTMD_POS_TYPE_SENSENOVA_U1;
-                }
                 // HunyuanVL wraps the image grid with BOI/EOI and adds one newline per row,
                 // and uses XD-RoPE (dim-3 = image index). Override the position type so that
                 // n_tokens() and mtmd_image_tokens_get_decoder_pos pick the HunyuanVL layout.
-                else if (ctx->proj_type_v() == PROJECTOR_TYPE_HUNYUANVL) {
-                    image_tokens->pos       = MTMD_POS_TYPE_HUNYUANVL;
-                    image_tokens->image_idx = n_images_added;
-                    GGML_ASSERT(n_tokens == (size_t)image_tokens->n_tokens());
-                }
 
                 mtmd_image_f32_batch batch_f32;
                 batch_f32.is_audio = false;
@@ -2318,9 +1758,7 @@ struct mtmd_tokenizer {
 
             // qwen3tts: a clip with a transcript also gives the reference codes, see mtmd_qwen3tts_ref_encode()
             mtmd_image_f32 ref_wav;
-            bool with_ref_codes = ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_QWEN3TTS_SPKENC &&
-                                  ctx->ctx_gen_a && ctx->ctx_gen_a->model.has_ref_encoder() &&
-                                  !bitmap->transcript.empty();
+            bool with_ref_codes = false;
 
             // preprocess audio
             auto source = std::make_shared<mtmd_audio_preproc_out>();
@@ -2371,38 +1809,12 @@ struct mtmd_tokenizer {
             }
 
             // one chunk for the five entries of a chatterbox clip, one token per talker conditioning row
-            if (ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_CHATTERBOX_SPKENC) {
-                GGML_ASSERT(source->entries.size() == 5);
-                // mtl: spkr, perceiver query rows, emotion; turbo: spkr, t3 speech tokens
-                const size_t n_query  = ctx->ctx_a->model.cbx_read_tensor("a.cenc.perceiver.pre_attention_query", nullptr, 0) / ctx->n_embd_out();
-                const size_t n_tokens = cbx_is_mtl(ctx->ctx_a->model) ? 2 + n_query : 1 + (size_t) source->entries[2].nx() / 4;
-
-                mtmd_image_f32_batch batch_f32;
-                batch_f32.is_audio = true;
-                batch_f32.entries  = std::move(source->entries);
-
-                mtmd_audio_tokens_ptr audio_tokens(new mtmd_audio_tokens);
-                audio_tokens->n_tokens  = (uint32_t) n_tokens;
-                audio_tokens->batch_f32 = std::move(batch_f32);
-                audio_tokens->id        = bitmap->id;
-
-                mtmd_input_chunk chunk{
-                    MTMD_INPUT_CHUNK_TYPE_AUDIO,
-                    {}, // text tokens
-                    nullptr, // image tokens
-                    std::move(audio_tokens),
-                };
-                cur.entries.emplace_back(std::move(chunk));
-            } else
             // consider each mel_spec as a separate audio chunk
             // TODO: maybe support batching, but this may come with memory cost
             for (size_t i = 0; i < source->entries.size(); i++) {
                 mtmd_image_f32 mel_f32 = source->entries[i];
 
                 size_t n_tokens = ctx->ctx_a->model.n_output_tokens(&mel_f32);
-                if (ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_FISH_RT_A) {
-                    n_tokens = mtmd_graph_fish_rt_a::n_tokens(n_tokens);
-                }
 
                 mtmd_image_f32_batch batch_f32;
                 batch_f32.is_audio = true;
@@ -2916,21 +2328,6 @@ static int32_t mtmd_encode_chunk_impl(mtmd_context * ctx, const mtmd_input_chunk
             }
             return 0;
         }
-        if (ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_CHATTERBOX_SPKENC) {
-            return cbx_ref_encode(ctx, chunk->tokens_audio.get(), out_embd);
-        }
-        if (ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_VOXCPM2_SPKENC) {
-            return voxcpm2_ref_encode(ctx, chunk->tokens_audio.get(), out_embd);
-        }
-        if (ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_FISH_S2_SPKENC || ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_REVERB_SPKENC) {
-            return mtmd_fish_s2_ref_encode(ctx, chunk->tokens_audio.get(), out_embd);
-        }
-        if (ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_QWEN3TTS_SPKENC && chunk->tokens_audio->batch_f32.entries.size() == 2) {
-            return mtmd_qwen3tts_ref_encode(ctx, chunk->tokens_audio.get(), out_embd);
-        }
-        if (ctx->ctx_a->model.proj_type == PROJECTOR_TYPE_FISH_RT_A) {
-            return mtmd_fish_rt_encode(ctx, chunk->tokens_audio.get(), out_embd);
-        }
         // the audio graph writes rows of the audio width; pad to the vision width if wider
         const size_t n_tokens = chunk->tokens_audio->n_tokens;
         const size_t n_embd_a = ctx->ctx_a->model.n_mmproj_embd();
@@ -3035,70 +2432,6 @@ mtmd_gen_audio_info mtmd_gen_audio_get_info(const mtmd_context * ctx) {
     info.model_variant = ctx->ctx_gen_a->model.hparams.gen_model_variant.c_str();
     info.n_voices      = (int32_t) ctx->ctx_gen_a->model.gen_voices.size();
     switch (ctx->ctx_gen_a->model.proj_type) {
-        case PROJECTOR_TYPE_QWEN3TTS_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_QWEN3TTS;
-            info.sample_rate = 24000;
-            break;
-        case PROJECTOR_TYPE_POCKETTTS_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_POCKETTTS;
-            info.sample_rate = 24000;
-            break;
-        case PROJECTOR_TYPE_MOSHI_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_MOSHI;
-            info.sample_rate = 24000;
-            break;
-        case PROJECTOR_TYPE_SOPRANO:
-            info.type = MTMD_GEN_AUDIO_TYPE_SOPRANO;
-            info.sample_rate = 32000;
-            break;
-        case PROJECTOR_TYPE_LFM3A_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_LFM3A;
-            info.sample_rate = 24000;
-            break;
-        case PROJECTOR_TYPE_CHATTERBOX:
-            info.type = MTMD_GEN_AUDIO_TYPE_CHATTERBOX;
-            info.sample_rate = 24000;
-            break;
-        case PROJECTOR_TYPE_DRAMA3_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_DRAMA3;
-            info.sample_rate = 44100;
-            break;
-        case PROJECTOR_TYPE_ZONOS3_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_ZONOS3;
-            info.sample_rate = 44100;
-            break;
-            info.sample_rate = 24000;
-            break;
-        case PROJECTOR_TYPE_YUE2_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_YUE2;
-            info.sample_rate = 48000;
-            info.n_channels  = mtmd_graph_yue2_gen::n_channels;
-            break;
-        case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_MINIMAX_MUSIC3;
-            info.sample_rate = 44100;
-            info.n_channels  = mtmd_graph_music3_gen::n_channels;
-            break;
-        case PROJECTOR_TYPE_FISH_S2_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_FISH_S2;
-            info.sample_rate = 44100;
-            break;
-        case PROJECTOR_TYPE_REVERB_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_REVERB;
-            info.sample_rate = 24000;
-            break;
-        case PROJECTOR_TYPE_VOXCPM2_GEN:
-            info.type = MTMD_GEN_AUDIO_TYPE_VOXCPM2;
-            info.sample_rate = 48000;
-            break;
-        case PROJECTOR_TYPE_KOKORO:
-            info.type = MTMD_GEN_AUDIO_TYPE_KOKORO;
-            info.sample_rate = 24000;
-            break;
-        case PROJECTOR_TYPE_TINY_VOCA:
-            info.type = MTMD_GEN_AUDIO_TYPE_TINY_VOCA;
-            info.sample_rate = 24000;
-            break;
         default:
             info.type = MTMD_GEN_AUDIO_TYPE_NONE;
             break;
@@ -3502,9 +2835,6 @@ int32_t mtmd_gen_audio_g2p(const mtmd_context * ctx, const char * word, char * b
         return 0;
     }
     std::string out;
-    if (ctx->ctx_gen_a->model.proj_type == PROJECTOR_TYPE_TINY_VOCA) {
-        out = mtmd_graph_tiny_voca::g2p(ctx->ctx_gen_a->model.tiny_voca, word);
-    }
     if (out.size() + 1 > buf_size) {
         return -1;
     }
@@ -3560,65 +2890,6 @@ mtmd_gen_inp mtmd_gen_inp_default(const mtmd_context * ctx) {
     }
 
     switch (ctx->ctx_gen_a->model.proj_type) {
-        case PROJECTOR_TYPE_QWEN3TTS_GEN:
-            // https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/blob/main/generation_config.json
-            inp.top_k = 50;
-            inp.top_p = 1.0f;
-            inp.temp  = 0.9f; // TODO: handle this on graph
-            break;
-        case PROJECTOR_TYPE_POCKETTTS_GEN:
-            // https://github.com/kyutai-labs/pocket-tts/blob/main/pocket_tts/default_parameters.py
-            inp.top_k = 50;
-            inp.top_p = 1.0f;
-            inp.temp  = 0.3f;
-            break;
-        case PROJECTOR_TYPE_SOPRANO:
-        case PROJECTOR_TYPE_KOKORO:
-        case PROJECTOR_TYPE_TINY_VOCA:
-            inp.type = MTMD_GEN_PROCESS_TYPE_GEN_WAV;
-            break;
-        case PROJECTOR_TYPE_MOSHI_GEN:
-            // lm_gen_config of the checkpoint (audio codes), the text token is sampled by the caller
-            inp.top_k = 250;
-            inp.top_p = 1.0f;
-            inp.temp  = 0.8f;
-            break;
-        case PROJECTOR_TYPE_VOXCPM2_GEN:
-            // UnifiedCFM.forward(): unit gaussian noise, see VoxCPM2Model._inference() for the steps and the guidance
-            inp.temp      = 1.0f;
-            inp.n_steps   = mtmd_graph_voxcpm2_gen::n_steps_default;
-            inp.cfg_scale = mtmd_graph_voxcpm2_gen::cfg_default;
-            break;
-        case PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN:
-            // top-k 50 is fixed in the graph, like the reference
-            inp.top_k = 50;
-            inp.top_p = 1.0f;
-            inp.temp  = 1.0f;
-            break;
-        case PROJECTOR_TYPE_DRAMA3_GEN:
-            // codebook heads, same as the reference (sglang-omni fishaudio_drama3)
-            inp.top_k = 30;
-            inp.top_p = 0.9f;
-            inp.temp  = 1.0f;
-            break;
-        case PROJECTOR_TYPE_ZONOS3_GEN:
-            // sampled in the helper, defaults of registries/generation.json
-            inp.top_k          = 80;
-            inp.top_p          = 0.69f;
-            inp.temp           = 0.75f;
-            inp.penalty_repeat = 2.4f;
-            inp.penalty_last_n = 96;
-            break;
-        case PROJECTOR_TYPE_LFM3A_GEN:
-            {
-                // MaskGIT sampling runs in the helper, with the settings of the checkpoint
-                const auto * hparams = &ctx->ctx_gen_a->model.hparams;
-                inp.top_k          = hparams->gen_top_k;
-                inp.top_p          = 1.0f;
-                inp.temp           = hparams->gen_temp;
-                inp.penalty_repeat = hparams->gen_penalty_repeat;
-                inp.penalty_last_n = hparams->gen_penalty_last_n;
-            } break;
         default:
             break;
     }
@@ -3674,30 +2945,6 @@ mtmd_gen_state * mtmd_gen_state_init(mtmd_context * ctx, mtmd_gen_state_params p
     st->gen_state = ctx->ctx_gen_a->gen_state_init(params.seed);
     if (!st->gen_state) {
         return nullptr;
-    }
-    if (ctx->ctx_gen_a->model.proj_type == PROJECTOR_TYPE_LFM3A_GEN) {
-        const auto * hparams = &ctx->ctx_gen_a->model.hparams;
-        st->istft = std::make_unique<mtmd_audio_streaming_istft>(hparams->audio_n_fft, hparams->audio_hop_len);
-    }
-    if (ctx->ctx_gen_a->model.proj_type == PROJECTOR_TYPE_VOXCPM2_GEN) {
-        using g = mtmd_graph_voxcpm2_gen;
-        llama_context_params cparams = llama_context_default_params();
-        cparams.n_ctx           = g::n_ctx_res;
-        cparams.n_seq_max       = 1;
-        cparams.n_threads       = ctx->n_threads;
-        cparams.n_threads_batch = ctx->n_threads;
-        cparams.embeddings      = true;
-        cparams.pooling_type    = LLAMA_POOLING_TYPE_NONE;
-        cparams.flash_attn_type = ctx->voxcpm2_flash_attn;
-        cparams.no_perf         = true;
-        if (ctx->voxcpm2_res) {
-            st->voxcpm2_res.reset(llama_init_from_model(ctx->voxcpm2_res.get(), cparams));
-        }
-        if (!st->voxcpm2_res) {
-            LOG_ERR("%s: cannot create the residual LM context\n", __func__);
-            return nullptr;
-        }
-        st->voxcpm2_cond.assign(g::n_latent * g::n_patch, 0.0f);
     }
     return st.release();
 }
@@ -4660,84 +3907,12 @@ static int32_t mtmd_gen_audio_process_impl(mtmd_context * ctx, mtmd_gen_state * 
 
     *out = {};
 
-    if (sctx->model.proj_type == PROJECTOR_TYPE_YUE2_GEN) {
-        return inp->type == MTMD_GEN_PROCESS_TYPE_GEN_CODE ? mtmd_gen_flow_yue2(ctx, state, inp, out)
-                                                           : mtmd_gen_wav_yue2(ctx, state, inp, out);
-    }
-    if (sctx->model.proj_type == PROJECTOR_TYPE_MINIMAX_MUSIC3_GEN) {
-        return inp->type == MTMD_GEN_PROCESS_TYPE_GEN_CODE ? mtmd_gen_code_music3(ctx, state, inp, out)
-                                                           : mtmd_gen_wav_music3(ctx, state, inp, out);
-    }
 
-    if (sctx->model.proj_type == PROJECTOR_TYPE_VOXCPM2_GEN) {
-        if (inp->type == MTMD_GEN_PROCESS_TYPE_GEN_CODE) {
-            return mtmd_gen_code_voxcpm2(ctx, state, inp, out);
-        }
-        const size_t n_frame = mtmd_graph_voxcpm2_gen::n_latent * mtmd_graph_voxcpm2_gen::n_patch;
-        if (!inp->feats || inp->n_feats == 0 || inp->n_feats % n_frame != 0 || inp->codes) {
-            LOG_ERR("%s: voxcpm2 gen_wav needs whole patches of latents\n", __func__);
-            return 1;
-        }
-    }
 
-    if (sctx->model.proj_type == PROJECTOR_TYPE_TINY_VOCA) {
-        return mtmd_gen_wav_tiny_voca(ctx, state, inp, out);
-    }
 
-    if (sctx->model.proj_type == PROJECTOR_TYPE_REVERB_GEN) {
-        return mtmd_gen_reverb(ctx, state, inp, out);
-    }
 
-    if (sctx->model.proj_type == PROJECTOR_TYPE_SOPRANO) {
-        return mtmd_gen_wav_soprano(ctx, state, inp, out);
-    }
 
-    if (sctx->model.proj_type == PROJECTOR_TYPE_KOKORO) {
-        if (inp->type != MTMD_GEN_PROCESS_TYPE_GEN_WAV || !inp->codes || inp->n_codes == 0 || !inp->feats || inp->n_feats == 0) {
-            LOG_ERR("%s: kokoro requires the phoneme tokens and their features\n", __func__);
-            return 1;
-        }
-        if (!std::isfinite(inp->speed) || inp->speed <= 0.0f) {
-            LOG_ERR("%s: speed must be > 0\n", __func__);
-            return 1;
-        }
-        const std::vector<int32_t> in_codes(inp->codes, inp->codes + inp->n_codes);
-        const std::vector<float>   in_feats(inp->feats, inp->feats + inp->n_feats);
 
-        // the batch entry is unused, present to satisfy the encode interface
-        mtmd_image_f32 dummy;
-        dummy.set_size({1, 1}, false, true);
-        dummy.cpy_buf(std::vector<float>(1, 0.0f));
-        mtmd_image_f32_batch batch;
-        batch.is_audio = true;
-        batch.entries.push_back(std::move(dummy));
-
-        mtmd_subctx_encode_params params;
-        params.imgs        = &batch;
-        params.n_threads   = ctx->n_threads;
-        params.gen_process = MTMD_SUBCTX_GEN_PROCESS_GEN_WAV;
-        params.codes       = &in_codes;
-        params.feats       = &in_feats;
-        params.speed       = inp->speed;
-        params.out_audio   = &state->out_audio;
-        params.gen_state   = state->gen_state;
-
-        if (!sctx->encode(&params)) {
-            LOG_ERR("%s: encode failed (gen_wav)\n", __func__);
-            return 1;
-        }
-
-        out->audio     = state->out_audio.data();
-        out->n_samples = state->out_audio.size();
-        return 0;
-    }
-
-    if (inp->type == MTMD_GEN_PROCESS_TYPE_GEN_WAV && sctx->model.proj_type == PROJECTOR_TYPE_LFM3A_GEN) {
-        return mtmd_gen_wav_lfm3a(ctx, state, inp, out);
-    }
-    if (inp->type == MTMD_GEN_PROCESS_TYPE_GEN_WAV && sctx->model.proj_type == PROJECTOR_TYPE_ZONOS3_GEN) {
-        return mtmd_gen_wav_zonos3(ctx, state, inp, out);
-    }
 
     if (inp->type == MTMD_GEN_PROCESS_TYPE_GEN_CODE) {
         const size_t n_embd = (size_t) sctx->model.n_mmproj_embd();
@@ -4794,55 +3969,6 @@ static int32_t mtmd_gen_audio_process_impl(mtmd_context * ctx, mtmd_gen_state * 
         return 0;
     }
 
-    // MTMD_GEN_PROCESS_TYPE_GEN_WAV
-    if (sctx->model.proj_type == PROJECTOR_TYPE_CHATTERBOX) {
-        if (!inp->codes || inp->n_codes == 0) {
-            LOG_ERR("%s: codes required for gen_wav\n", __func__);
-            return 1;
-        }
-        if (state->ref.tokens.empty()) {
-            LOG_ERR("%s: gen_wav needs a voice reference, see mtmd_gen_state_set_ref()\n", __func__);
-            return 1;
-        }
-        // the flow decoder runs the whole utterance in one graph, its size is bounded at warmup
-        using cbx = mtmd_graph_chatterbox;
-        if (inp->n_codes > (size_t) cbx::n_gen_tokens_max) {
-            LOG_ERR("%s: too many speech tokens (%zu, max %d)\n", __func__, inp->n_codes, cbx::n_gen_tokens_max);
-            return 1;
-        }
-        if (state->ref.tokens.size() > (size_t) cbx::n_ref_tokens_max || state->ref.feat.size() != 2 * 80 * state->ref.tokens.size()) {
-            LOG_ERR("%s: unexpected voice reference (%zu tokens, max %d, %zu mel values)\n", __func__,
-                    state->ref.tokens.size(), cbx::n_ref_tokens_max, state->ref.feat.size());
-            return 1;
-        }
-        std::vector<int32_t> in_codes(inp->codes, inp->codes + inp->n_codes);
-
-        // the batch entry is unused, present to satisfy the encode interface
-        mtmd_image_f32 dummy;
-        dummy.set_size({1, 1}, false, true);
-        dummy.cpy_buf(std::vector<float>(1, 0.0f));
-        mtmd_image_f32_batch batch;
-        batch.is_audio = true;
-        batch.entries.push_back(std::move(dummy));
-
-        mtmd_subctx_encode_params params;
-        params.imgs        = &batch;
-        params.n_threads   = ctx->n_threads;
-        params.gen_process = MTMD_SUBCTX_GEN_PROCESS_TTS;
-        params.codes       = &in_codes;
-        params.out_audio   = &state->out_audio;
-        params.ref         = &state->ref;
-        params.gen_state   = state->gen_state;
-
-        if (!sctx->encode(&params)) {
-            LOG_ERR("%s: encode failed (gen_wav)\n", __func__);
-            return 1;
-        }
-
-        out->audio     = state->out_audio.data();
-        out->n_samples = state->out_audio.size();
-        return 0;
-    }
 
     const bool has_codes = inp->codes && inp->n_codes > 0;
     const bool has_feats = inp->feats && inp->n_feats > 0;
@@ -4879,17 +4005,6 @@ static int32_t mtmd_gen_audio_process_impl(mtmd_context * ctx, mtmd_gen_state * 
     // a batch shorter than the window carries a wrong state, so the reference only fills the free part of this window
     size_t n_ref_used = 0;
     size_t n_frames   = 0;
-    if (sctx->model.proj_type == PROJECTOR_TYPE_QWEN3TTS_GEN && has_codes) {
-        const size_t n_codes = (size_t) sctx->model.gen_code_head_w->ne[2] + 1;
-        if (!state->ref.tokens.empty() && !state->ref_decoded) {
-            state->ref_decoded = true;
-            const size_t n_win = (size_t) sctx->model.hparams.wav_tfm_swa;
-            const size_t n_in  = in_codes.size() / n_codes;
-            n_ref_used = std::min(state->ref.tokens.size() / n_codes, n_win > n_in ? n_win - n_in : 0);
-            in_codes.insert(in_codes.begin(), state->ref.tokens.end() - (std::ptrdiff_t) (n_ref_used * n_codes), state->ref.tokens.end());
-        }
-        n_frames = in_codes.size() / n_codes;
-    }
 
     params.codes = has_codes ? &in_codes : nullptr;
     params.feats = has_feats ? &in_feats : nullptr;
@@ -5059,18 +4174,6 @@ bool mtmd_decode_use_non_causal(const mtmd_context * ctx, const mtmd_input_chunk
         proj_type = ctx->proj_type_a();
     }
     switch (proj_type) {
-        case PROJECTOR_TYPE_GEMMA4V:
-            {
-                // E2B (n_embd = 1536) and E4B (n_embd = 2560) always use causal
-                // note: use mmproj n_embd, because text model may not be provided (e.g. mtmd_get_memory_usage)
-                const int n_embd = ctx->ctx_v->model.n_mmproj_embd();
-                return n_embd != 1536 && n_embd != 2560;
-            }
-        case PROJECTOR_TYPE_GEMMA4UV:
-        case PROJECTOR_TYPE_GEMMA3:
-        case PROJECTOR_TYPE_SENSENOVA_U1:
-        case PROJECTOR_TYPE_DEEPSEEK4V:
-            return true;
         default:
             return false;
     }
@@ -5144,15 +4247,8 @@ mtmd_video_config mtmd_get_video_config(const mtmd_context * ctx,
                                         int32_t src_n_frames, float src_fps) {
     mtmd_video_template tmpl = MTMD_VIDEO_TEMPLATE_DEFAULT;
     switch (ctx->ctx_v ? ctx->ctx_v->model.proj_type : PROJECTOR_TYPE_UNKNOWN) {
-        case PROJECTOR_TYPE_LFM3VL:
-            tmpl = ctx->video_has_soundtrack() ? MTMD_VIDEO_TEMPLATE_LFM3_OMNI : MTMD_VIDEO_TEMPLATE_LFM3;
-            break;
         case PROJECTOR_TYPE_QWEN3VL:
             tmpl = MTMD_VIDEO_TEMPLATE_QWEN3VL;
-            break;
-        case PROJECTOR_TYPE_MUSE_GLIMMER:
-        case PROJECTOR_TYPE_MUSE_GLIMMER_1_5:
-            tmpl = MTMD_VIDEO_TEMPLATE_MUSE_GLIMMER;
             break;
         default:
             break;
@@ -6132,9 +5228,7 @@ bool mtmd_support_audio_stream(const mtmd_context * ctx) {
         return false;
     }
     const projector_type proj = ctx->ctx_a->model.proj_type;
-    return proj == PROJECTOR_TYPE_VOXTRAL_RT || proj == PROJECTOR_TYPE_LFM3A || proj == PROJECTOR_TYPE_GEMMA4A ||
-           proj == PROJECTOR_TYPE_HIGGS_AUDIO || proj == PROJECTOR_TYPE_VIBEVOICE_ASR || proj == PROJECTOR_TYPE_MOSHI ||
-           proj == PROJECTOR_TYPE_FISH_RT_A;
+    return false;
 }
 
 mtmd_audio_stream_params mtmd_audio_stream_params_default(void) {
@@ -6154,13 +5248,6 @@ mtmd_audio_stream * mtmd_audio_stream_init(mtmd_context * ctx, mtmd_audio_stream
 
     std::unique_ptr<mtmd_audio_stream> s;
     switch (ctx->ctx_a->model.proj_type) {
-        case PROJECTOR_TYPE_VOXTRAL_RT: s = std::make_unique<mtmd_audio_stream_voxtral_rt>(); break;
-        case PROJECTOR_TYPE_LFM3A:      s = std::make_unique<mtmd_audio_stream_lfm3a>();      break;
-        case PROJECTOR_TYPE_FISH_RT_A:  s = std::make_unique<mtmd_audio_stream_fish_rt>();    break;
-        case PROJECTOR_TYPE_GEMMA4A:    s = std::make_unique<mtmd_audio_stream_gemma4a>();    break;
-        case PROJECTOR_TYPE_HIGGS_AUDIO:   s = std::make_unique<mtmd_audio_stream_higgs_audio>();   break;
-        case PROJECTOR_TYPE_VIBEVOICE_ASR: s = std::make_unique<mtmd_audio_stream_vibevoice_asr>(); break;
-        case PROJECTOR_TYPE_MOSHI:         s = std::make_unique<mtmd_audio_stream_moshi>();         break;
         default:                        GGML_ABORT("unsupported projector");
     }
     s->ctx      = ctx;

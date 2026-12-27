@@ -1691,15 +1691,11 @@ struct mtmd_model {
     std::vector<qf_block> qf_proj_blocks;
 
     bool audio_has_avgpool() const {
-        return proj_type == PROJECTOR_TYPE_QWEN2A
-            || proj_type == PROJECTOR_TYPE_HIGGS_AUDIO
-            || proj_type == PROJECTOR_TYPE_MUSIC_FLAMINGO;
+        return false;
     }
 
     bool audio_has_stack_frames() const {
-        return proj_type == PROJECTOR_TYPE_ULTRAVOX
-            || proj_type == PROJECTOR_TYPE_VOXTRAL
-            || proj_type == PROJECTOR_TYPE_MERALION;
+        return false;
     }
 
     // this should be equal to the embedding dimension of the text model
