@@ -5,7 +5,6 @@
 #include "mmid.cuh"
 #include "quantize-types.cuh"
 
-#define MMQ_DP4A_MAX_BATCH_SIZE 64 // Max. batch size to use for dp4a MMQ kernels when FP16 tensor cores are available.
 #define MMQ_ITER_K             256
 #define MMQ_ITER_K_FP4         512
 #define MMQ_NWARPS               8
@@ -92,55 +91,43 @@ struct ggml_cuda_mmq_config {
 
 #undef CASE
 
-static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_type type, int J, bool fallback, ggml_prec /*prec_src1*/) {
+static constexpr __host__ __device__ ggml_cuda_mmq_config ggml_cuda_mmq_get_config(ggml_type type, int J, bool fallback) {
     return ggml_cuda_mmq_get_config_ampere(type, J, fallback);
 }
 
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_type(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).type;
+static constexpr __device__ int ggml_cuda_mmq_get_nthreads(ggml_type type, int J, bool fallback) {
+    return ggml_cuda_mmq_get_config(type, J, fallback).nthreads;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_nthreads(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).nthreads;
+static constexpr __device__ int ggml_cuda_mmq_get_occupancy(ggml_type type, int J, bool fallback) {
+    return ggml_cuda_mmq_get_config(type, J, fallback).occupancy;
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_occupancy(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).occupancy;
+static constexpr __host__ __device__ int ggml_cuda_mmq_get_I(ggml_type type, int J, bool fallback) {
+    return ggml_cuda_mmq_get_config(type, J, fallback).I;
 }
 
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_I(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).I;
+static constexpr __host__ __device__ ggml_cuda_mmq_sram_layout ggml_cuda_mmq_get_sram_layout(ggml_type type, int J, bool fallback) {
+    return ggml_cuda_mmq_get_config(type, J, fallback).sram_layout;
 }
 
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_J(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).J;
+static constexpr __host__ __device__ int ggml_cuda_mmq_get_K_vram(ggml_type type, int J, bool fallback) {
+    return ggml_cuda_mmq_get_config(type, J, fallback).K_vram;
 }
 
-static constexpr __host__ __device__ ggml_cuda_mmq_sram_layout ggml_cuda_mmq_get_sram_layout(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).sram_layout;
-}
-
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_K_vram(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).K_vram;
-}
-
-static constexpr __host__ __device__ bool ggml_cuda_mmq_get_stream_k(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).stream_k;
-}
-
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_fallback(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).fallback;
+static constexpr __host__ __device__ bool ggml_cuda_mmq_get_stream_k(ggml_type type, int J, bool fallback) {
+    return ggml_cuda_mmq_get_config(type, J, fallback).stream_k;
 }
 
 // ---------------------------------------------------------------------------------------------
 
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    const ggml_cuda_mmq_sram_layout sram_layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback, prec_src1);
+static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type type, int J, bool fallback) {
+    const ggml_cuda_mmq_sram_layout sram_layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback);
     return ggml_cuda_mmq_calc_sram_stride(sram_layout);
 }
 
-static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, int J, bool fallback, ggml_prec prec_src1) {
-    return ggml_cuda_mmq_get_config(type, J, fallback, prec_src1).rows_per_warp();
+static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, int J, bool fallback) {
+    return ggml_cuda_mmq_get_config(type, J, fallback).rows_per_warp();
 }
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_iq_lut_words(const ggml_type type, const int J) {
@@ -173,7 +160,7 @@ struct ggml_cuda_mmq_q_out {
 
 struct mmq_args {
     const char * x; ggml_type type_x; const int * y; const int32_t * ids_dst;
-    const ggml_cuda_mm_id_tile_spec * tile_spec; void * dst; ggml_type type_dst; const float * y_scale;
+    const ggml_cuda_mm_id_tile_spec * tile_spec; void * dst; ggml_type type_dst;
     int64_t ncols_x; int64_t nrows_x; int64_t ncols_dst; int64_t stride_row_x; int64_t ncols_y; int64_t nrows_dst;
     int64_t nchannels_x; int64_t nchannels_y; int64_t stride_channel_x; int64_t stride_channel_y; int64_t stride_channel_dst;
     int64_t nsamples_x; int64_t nsamples_y; int64_t stride_sample_x; int64_t stride_sample_y; int64_t stride_sample_dst;
@@ -191,15 +178,11 @@ static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config) {
     return nbs_ids + nbs_x + nbs_y + nbs_lut;
 }
 
-template <ggml_type type, ggml_prec prec_src1>
+template <ggml_type type>
 void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream);
 
 #define DECL_MMQ_CASE(type)                                                        \
-    template void mul_mat_q_case<type, GGML_PREC_Q8>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
-
-// FP4 variant: uses native FP4 MMA instead of keeping src1 at Q8_1.
-#define DECL_MMQ_CASE_W4A4(type)                                                   \
-    template void mul_mat_q_case<type, GGML_PREC_Q4>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
+    template void mul_mat_q_case<type>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
 
 extern DECL_MMQ_CASE(GGML_TYPE_Q1_0);
 extern DECL_MMQ_CASE(GGML_TYPE_Q2_0);
@@ -229,5 +212,3 @@ extern DECL_MMQ_CASE(GGML_TYPE_IQ4_XS);
 // -----------------------------------------
 extern DECL_MMQ_CASE(GGML_TYPE_MXFP4);
 extern DECL_MMQ_CASE(GGML_TYPE_NVFP4);
-extern DECL_MMQ_CASE_W4A4(GGML_TYPE_MXFP4);
-extern DECL_MMQ_CASE_W4A4(GGML_TYPE_NVFP4);

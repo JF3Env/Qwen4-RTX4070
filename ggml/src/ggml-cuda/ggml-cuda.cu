@@ -88,27 +88,17 @@ void ggml_cuda_error(const char * stmt, const char * func, const char * file, in
     GGML_ABORT(GGML_CUDA_NAME " error");
 }
 
-// map a (possibly virtual) device id to the physical CUDA device that backs it
-static int ggml_cuda_get_physical_device(int device) {
-    const ggml_cuda_device_info & info = ggml_cuda_info();
-    GGML_ASSERT(device >= 0 && device < info.device_count);
-    return info.devices[device].physical_device;
-}
-
 // this is faster on Windows
 // probably because the Windows CUDA libraries forget to make this check before invoking the drivers
 void ggml_cuda_set_device(int device) {
-    // translate the (possibly virtual) device id to the physical CUDA device that backs it
-    const int physical_device = ggml_cuda_get_physical_device(device);
-
     int current_device;
     CUDA_CHECK(cudaGetDevice(&current_device));
 
-    if (physical_device == current_device) {
+    if (device == current_device) {
         return;
     }
 
-    CUDA_CHECK(cudaSetDevice(physical_device));
+    CUDA_CHECK(cudaSetDevice(device));
 }
 
 int ggml_cuda_get_device() {
@@ -175,11 +165,6 @@ static bool ggml_cuda_fusion_disabled() {
     return disabled;
 }
 
-static bool ggml_cuda_p2p_enabled() {
-    static const bool enabled = ggml_cuda_env_set("GGML_CUDA_P2P");
-    return enabled;
-}
-
 bool ggml_cuda_pool_debug_enabled() {
     static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_POOL_DEBUG");
     return enabled;
@@ -204,55 +189,23 @@ static cudaError_t ggml_cuda_device_malloc(void ** ptr, size_t size, int device)
 static ggml_cuda_device_info ggml_cuda_init() {
     ggml_cuda_device_info info = {};
 
-    cudaError_t err = cudaGetDeviceCount(&info.physical_device_count);
+    cudaError_t err = cudaGetDeviceCount(&info.device_count);
     if (err != cudaSuccess) {
         GGML_LOG_ERROR("%s: failed to initialize " GGML_CUDA_NAME ": %s\n", __func__, cudaGetErrorString(err));
         return info;
     }
 
-    GGML_ASSERT(info.physical_device_count <= GGML_CUDA_MAX_DEVICES);
-
-    // by default expose exactly the physical devices; GGML_CUDA_DEVICES can request a different
-    // number of (virtual) devices to emulate multi-GPU systems on a machine with fewer GPUs
-    info.device_count = info.physical_device_count;
-
-    const char * devices_env = getenv("GGML_CUDA_DEVICES");
-    if (devices_env != nullptr && info.physical_device_count > 0) {
-        const int requested = atoi(devices_env);
-        if (requested > 0) {
-            info.device_count = requested;
-        } else {
-            GGML_LOG_WARN("%s: ignoring invalid GGML_CUDA_DEVICES=\"%s\"\n", __func__, devices_env);
-        }
-    }
-
-    if (info.device_count > GGML_CUDA_MAX_DEVICES) {
-        GGML_LOG_WARN("%s: requested %d devices, clamping to GGML_CUDA_MAX_DEVICES=%d\n",
-                      __func__, info.device_count, GGML_CUDA_MAX_DEVICES);
-        info.device_count = GGML_CUDA_MAX_DEVICES;
-    }
-
-    // map each (virtual) device to a backing physical device (round-robin), assign each its index
-    // among the (virtual) devices sharing that physical GPU, and store the per-physical share count
-    int physical_share_count[GGML_CUDA_MAX_DEVICES] = {};
-    GGML_ASSERT(info.device_count == 0 || info.physical_device_count > 0);
-    for (int id = 0; id < info.device_count; ++id) {
-        info.devices[id].physical_device = id % info.physical_device_count;
-        info.devices[id].virtual_index  = physical_share_count[info.devices[id].physical_device]++;
-    }
+    // only one GPU is used, CUDA_VISIBLE_DEVICES selects it
+    info.device_count = std::min(info.device_count, GGML_CUDA_MAX_DEVICES);
 
     int64_t total_vram = 0;
-    for (int id = 0; id < info.physical_device_count; ++id) {
+    for (int id = 0; id < info.device_count; ++id) {
         cudaDeviceProp prop;
         CUDA_CHECK(cudaGetDeviceProperties(&prop, id));
         total_vram += prop.totalGlobalMem;
     }
     GGML_LOG_INFO("%s: found %d " GGML_CUDA_NAME " devices (Total VRAM: %zu MiB):\n",
-                  __func__, info.physical_device_count, (size_t)(total_vram / (1024 * 1024)));
-    if (info.device_count != info.physical_device_count) {
-        GGML_LOG_INFO("%s: emulating %d virtual device(s) on %d physical device(s) (GGML_CUDA_DEVICES)\n",
-                      __func__, info.device_count, info.physical_device_count);
-    }
+                  __func__, info.device_count, (size_t)(total_vram / (1024 * 1024)));
     CUDA_CHECK(cudaDriverGetVersion(&info.driver_version));
     CUDA_CHECK(cudaRuntimeGetVersion(&info.runtime_version));
     GGML_LOG_INFO("%s: driver %d.%d, runtime %d.%d\n", __func__,
@@ -314,33 +267,28 @@ static ggml_cuda_device_info ggml_cuda_init() {
     };
 
     for (int id = 0; id < info.device_count; ++id) {
-        const int physical_id = info.devices[id].physical_device;
 
         int device_vmm = 0;
 
 #if defined(GGML_USE_VMM)
         CUdevice device;
-        CU_CHECK(cuDeviceGet(&device, physical_id));
+        CU_CHECK(cuDeviceGet(&device, id));
         CU_CHECK(cuDeviceGetAttribute(&device_vmm, CU_DEVICE_ATTRIBUTE_VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED, device));
 
         if (device_vmm) {
             CUmemAllocationProp alloc_prop = {};
             alloc_prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
             alloc_prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-            alloc_prop.location.id = physical_id;
+            alloc_prop.location.id = id;
             CU_CHECK(cuMemGetAllocationGranularity(&info.devices[id].vmm_granularity, &alloc_prop, CU_MEM_ALLOC_GRANULARITY_RECOMMENDED));
         }
 #endif // defined(GGML_USE_VMM)
         info.devices[id].vmm = !!device_vmm;
 
         cudaDeviceProp prop;
-        CUDA_CHECK(cudaGetDeviceProperties(&prop, physical_id));
+        CUDA_CHECK(cudaGetDeviceProperties(&prop, id));
 
-        // a virtual device owns only a share of its physical GPU's memory; report that share so the
-        // logged per-device VRAM sums to the physical total above.
-        GGML_ASSERT(physical_share_count[physical_id] > 0);
-        info.devices[id].physical_share_count = physical_share_count[physical_id];
-        const size_t device_vram = prop.totalGlobalMem / info.devices[id].physical_share_count;
+        const size_t device_vram = prop.totalGlobalMem;
         const size_t device_vram_mib = device_vram / (1024 * 1024);
 
         info.default_tensor_split[id] = total_vram;
@@ -352,16 +300,12 @@ static ggml_cuda_device_info ggml_cuda_init() {
         info.devices[id].warp_size  = prop.warpSize;
 
         int supports_coop_launch = 0;
-        CUDA_CHECK(cudaDeviceGetAttribute(&supports_coop_launch, cudaDevAttrCooperativeLaunch, physical_id));
+        CUDA_CHECK(cudaDeviceGetAttribute(&supports_coop_launch, cudaDevAttrCooperativeLaunch, id));
         info.devices[id].supports_cooperative_launch = !!supports_coop_launch;
 
         info.devices[id].smpbo = prop.sharedMemPerBlockOptin;
         info.devices[id].cc = 100*prop.major + 10*prop.minor;
-        if (info.devices[id].virtual_index == 0) {
-            info.devices[id].prefer_fp32_acc = should_use_fp32_acc(prop);
-        } else {
-            info.devices[id].prefer_fp32_acc = info.devices[physical_id].prefer_fp32_acc;
-        }
+        info.devices[id].prefer_fp32_acc = should_use_fp32_acc(prop);
         GGML_LOG_INFO("  Device %d: %s, compute capability %d.%d, VMM: %s, VRAM: %zu MiB\n",
                       id, prop.name, prop.major, prop.minor, device_vmm ? "yes" : "no",
                       device_vram_mib);
@@ -381,22 +325,6 @@ static ggml_cuda_device_info ggml_cuda_init() {
 
     // configure logging to stdout
     // CUBLAS_CHECK(cublasLoggerConfigure(1, 1, 0, nullptr));
-
-    if (ggml_cuda_p2p_enabled()) {
-        for (int id = 0; id < info.physical_device_count; ++id) {
-            CUDA_CHECK(cudaSetDevice(id));
-            for (int id_other = 0; id_other < info.physical_device_count; ++id_other) {
-                if (id == id_other) {
-                    continue;
-                }
-                int can_access_peer;
-                CUDA_CHECK(cudaDeviceCanAccessPeer(&can_access_peer, id, id_other));
-                if (can_access_peer) {
-                    CUDA_CHECK(cudaDeviceEnablePeerAccess(id_other, 0));
-                }
-            }
-        }
-    }
 
     return info;
 }
@@ -447,7 +375,6 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
 
     // captured CUDA graphs can still use freed buffers, so they must be captured again
     void invalidate_cuda_graphs() {
-#ifdef USE_CUDA_GRAPH
         int n_captured = 0;
         for (const auto & [key, graph] : ctx.cuda_graphs) {
             n_captured += graph->instances.size();
@@ -456,7 +383,6 @@ struct ggml_cuda_pool_leg : public ggml_cuda_pool {
             GGML_LOG_DEBUG(GGML_CUDA_NAME " pool[%d]: memory freed, %d captured CUDA graphs must be captured again\n", device, n_captured);
         }
         ctx.cuda_graphs.clear();
-#endif // USE_CUDA_GRAPH
     }
 
     void * alloc(size_t size, size_t * actual_size) override {
@@ -548,7 +474,6 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
     static const size_t CUDA_POOL_VMM_MAX_SIZE = 1ull << 35; // 32 GB
 
     int device;
-    int physical_device;
     CUdeviceptr pool_addr = 0;
     size_t pool_used = 0;
     size_t pool_size = 0;
@@ -557,7 +482,6 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
 
     explicit ggml_cuda_pool_vmm(int device) :
         device(device),
-        physical_device(ggml_cuda_get_physical_device(device)),
         granularity(ggml_cuda_info().devices[device].vmm_granularity) {
     }
 
@@ -600,7 +524,7 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
             CUmemAllocationProp prop = {};
             prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
             prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-            prop.location.id = physical_device;
+            prop.location.id = device;
             CUmemGenericAllocationHandle handle;
             CU_CHECK(cuMemCreate(&handle, reserve_size, &prop, 0));
 
@@ -611,47 +535,11 @@ struct ggml_cuda_pool_vmm : public ggml_cuda_pool {
             // the memory allocation handle is no longer needed after mapping
             CU_CHECK(cuMemRelease(handle));
 
-            // VMM Bug fix for P2P access if GGML_CUDA_P2P is set, or if NCCL build
-            bool use_peer_access = ggml_cuda_p2p_enabled();
-
-            if (use_peer_access) {
-                // NCCL implicitly enables peer access (cudaDeviceEnablePeerAccess), and
-                // GGML_CUDA_P2P enables it explicitly. Unlike cudaMalloc buffers, VMM
-                // allocations do not become peer-accessible from that alone, so access
-                // must be granted explicitly here. With virtual devices, grant access
-                // on the backing *physical* devices (deduplicated, since several
-                // virtual devices can map to the same physical GPU).
-                std::vector<CUmemAccessDesc> access_descs;
-                bool physical_seen[GGML_CUDA_MAX_DEVICES] = {};
-                const int device_count = ggml_cuda_info().device_count;
-                for (int id = 0; id < device_count; ++id) {
-                    const int id_physical = ggml_cuda_get_physical_device(id);
-                    if (id_physical != physical_device) {
-                        int can_access_peer = 0;
-                        CUDA_CHECK(cudaDeviceCanAccessPeer(&can_access_peer, id_physical, physical_device));
-                        if (!can_access_peer) {
-                            continue;
-                        }
-                    }
-                    if (physical_seen[id_physical]) {
-                        continue;
-                    }
-                    physical_seen[id_physical] = true;
-                    CUmemAccessDesc access = {};
-                    access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-                    access.location.id = id_physical;
-                    access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-                    access_descs.push_back(access);
-                }
-                CU_CHECK(cuMemSetAccess(start_ptr, reserve_size, access_descs.data(), access_descs.size()));
-            } else {
-                // set access for non P2P
-                CUmemAccessDesc access = {};
-                access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
-                access.location.id = physical_device;
-                access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
-                CU_CHECK(cuMemSetAccess(start_ptr, reserve_size, &access, 1));
-            }
+            CUmemAccessDesc access = {};
+            access.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+            access.location.id = device;
+            access.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+            CU_CHECK(cuMemSetAccess(start_ptr, reserve_size, &access, 1));
 
             // add to the pool
             pool_size += reserve_size;
@@ -739,7 +627,6 @@ ggml_backend_cuda_context::ggml_backend_cuda_context(int device) :
     internal_async(std::make_unique<ggml_cuda_internal_async>()) {
 }
 
-#ifdef USE_CUDA_GRAPH
 ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_ptr, int64_t time_now) {
     // Give all cached graphs 10s to be reused after an idle period, without updating each graph.
     if (!cuda_graphs.empty() && time_now - last_graph_use_time >= 10'000'000) {
@@ -794,7 +681,6 @@ bool ggml_backend_cuda_context::any_cuda_graph_has_instance() const {
     }
     return false;
 }
-#endif // USE_CUDA_GRAPH
 
 // destroying a cuBLAS handle while a graph is being captured in a different thread can result in a CUDA error
 // this lock is used to ensure that no cuBLAS handle is destroyed while a graph is being captured
@@ -823,11 +709,9 @@ ggml_backend_cuda_context::~ggml_backend_cuda_context() {
                 CUDA_CHECK(cudaFree(cublas_workspaces[i][j]));
             }
         }
-#if CUDART_VERSION >= 11080
         if (cublaslt_handles[i] != nullptr) {
             CUBLAS_CHECK(cublasLtDestroy(cublaslt_handles[i]));
         }
-#endif
     }
 }
 
@@ -980,21 +864,7 @@ static void ggml_backend_cuda_buffer_get_tensor_n(ggml_backend_buffer_t buffer, 
 
 static bool ggml_backend_cuda_buffer_cpy_tensor(ggml_backend_buffer_t buffer, const ggml_tensor * src, ggml_tensor * dst) {
     if (ggml_backend_buffer_is_cuda(src->buffer)) {
-        ggml_backend_cuda_buffer_context * src_ctx = (ggml_backend_cuda_buffer_context *)src->buffer->context;
-        ggml_backend_cuda_buffer_context * dst_ctx = (ggml_backend_cuda_buffer_context *)dst->buffer->context;
-        // compare the backing physical devices: distinct virtual devices may share one physical GPU,
-        // in which case a same-device copy (not a peer copy) is required
-        const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
-        const int dst_physical = ggml_cuda_get_physical_device(dst_ctx->device);
-        if (src_physical == dst_physical) {
-            CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(src), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
-        } else {
-#ifdef GGML_CUDA_NO_PEER_COPY
-            return false;
-#else
-            CUDA_CHECK(cudaMemcpyPeerAsync(dst->data, dst_physical, src->data, src_physical, ggml_nbytes(src), cudaStreamPerThread));
-#endif
-        }
+        CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(src), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
         CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
         return true;
     }
@@ -1013,38 +883,10 @@ static bool ggml_backend_cuda_buffer_cpy_tensor_n(ggml_backend_buffer_t buffer, 
         }
     }
 
-#ifdef GGML_CUDA_NO_PEER_COPY
-    for (size_t i = 0; i < n_tensors; i++) {
-        ggml_backend_buffer_t src_buf = srcs[i]->view_src ? srcs[i]->view_src->buffer : srcs[i]->buffer;
-        ggml_backend_buffer_t dst_buf = dsts[i]->view_src ? dsts[i]->view_src->buffer : dsts[i]->buffer;
-        ggml_backend_cuda_buffer_context * src_ctx = (ggml_backend_cuda_buffer_context *)src_buf->context;
-        ggml_backend_cuda_buffer_context * dst_ctx_i = (ggml_backend_cuda_buffer_context *)dst_buf->context;
-        const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
-        const int dst_physical = ggml_cuda_get_physical_device(dst_ctx_i->device);
-        if (src_physical != dst_physical) {
-            return false;
-        }
-    }
-#endif
-
     ggml_cuda_set_device(dst_ctx->device);
 
     for (size_t i = 0; i < n_tensors; i++) {
-        ggml_backend_buffer_t src_buf = srcs[i]->view_src ? srcs[i]->view_src->buffer : srcs[i]->buffer;
-        ggml_backend_buffer_t dst_buf = dsts[i]->view_src ? dsts[i]->view_src->buffer : dsts[i]->buffer;
-        ggml_backend_cuda_buffer_context * src_ctx = (ggml_backend_cuda_buffer_context *)src_buf->context;
-        ggml_backend_cuda_buffer_context * dst_ctx_i = (ggml_backend_cuda_buffer_context *)dst_buf->context;
-        const int src_physical = ggml_cuda_get_physical_device(src_ctx->device);
-        const int dst_physical = ggml_cuda_get_physical_device(dst_ctx_i->device);
-        if (src_physical == dst_physical) {
-            CUDA_CHECK(cudaMemcpyAsync(dsts[i]->data, srcs[i]->data, ggml_nbytes(srcs[i]), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
-        } else {
-#ifdef GGML_CUDA_NO_PEER_COPY
-            GGML_ABORT("peer copy not supported");
-#else
-            CUDA_CHECK(cudaMemcpyPeerAsync(dsts[i]->data, dst_physical, srcs[i]->data, src_physical, ggml_nbytes(srcs[i]), cudaStreamPerThread));
-#endif
-        }
+        CUDA_CHECK(cudaMemcpyAsync(dsts[i]->data, srcs[i]->data, ggml_nbytes(srcs[i]), cudaMemcpyDeviceToDevice, cudaStreamPerThread));
     }
 
     CUDA_CHECK(cudaStreamSynchronize(cudaStreamPerThread));
@@ -1121,7 +963,7 @@ static size_t ggml_backend_cuda_buffer_type_get_alloc_size(ggml_backend_buffer_t
     ggml_backend_cuda_buffer_type_context * buft_ctx = (ggml_backend_cuda_buffer_type_context *) buft->context;
 
     size_t size = tensor->op == GGML_OP_FLASH_ATTN_EXT
-        ? ggml_cuda_flash_attn_ext_get_alloc_size(buft_ctx->device, tensor)
+        ? ggml_cuda_flash_attn_ext_get_alloc_size(tensor)
         : ggml_nbytes(tensor);
     int64_t ne0 = tensor->ne[0];
 
@@ -1587,19 +1429,7 @@ static bool ggml_backend_cuda_cpy_tensor_async(ggml_backend_t backend_src, ggml_
         CUDA_CHECK(cudaStreamWaitEvent(cuda_ctx_src->stream(), cuda_ctx_dst->copy_event, 0));
 
         // copy on src stream
-        // compare the backing physical devices: distinct virtual devices may share one physical GPU,
-        // in which case a same-device copy (not a peer copy) is required
-        const int src_physical = ggml_cuda_get_physical_device(cuda_ctx_src->device);
-        const int dst_physical = ggml_cuda_get_physical_device(cuda_ctx_dst->device);
-        if (src_physical == dst_physical) {
-            CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(dst), cudaMemcpyDeviceToDevice, cuda_ctx_src->stream()));
-        } else {
-#ifdef GGML_CUDA_NO_PEER_COPY
-            return false;
-#else
-            CUDA_CHECK(cudaMemcpyPeerAsync(dst->data, dst_physical, src->data, src_physical, ggml_nbytes(dst), cuda_ctx_src->stream()));
-#endif // GGML_CUDA_NO_PEER_COPY
-        }
+        CUDA_CHECK(cudaMemcpyAsync(dst->data, src->data, ggml_nbytes(dst), cudaMemcpyDeviceToDevice, cuda_ctx_src->stream()));
 
         // record event on src stream after the copy
         if (!cuda_ctx_src->copy_event) {
@@ -1628,7 +1458,6 @@ static void ggml_backend_cuda_synchronize(ggml_backend_t backend) {
     GGML_UNUSED(backend);
 }
 
-#ifdef USE_CUDA_GRAPH
 static bool ggml_cuda_graph_debug_enabled() {
     static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_GRAPH_DEBUG");
     return enabled;
@@ -1796,7 +1625,6 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
     // the next chunk is instantiated after the host calls of this one: the runtime does not instantiate a graph while a host function waits
     ggml_cuda_internal_async_serve(*cuda_ctx);
 }
-#endif // USE_CUDA_GRAPH
 
 static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgraph, const bool use_cuda_graph, const bool cuda_graph_update_required, const void * graph_key) {
     bool graph_evaluated_or_captured = false;
@@ -1809,13 +1637,11 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
     ggml_cuda_concurrent_event * concurrent_event           = nullptr;
     bool                         should_launch_concurrent_events = false;
 
-#ifdef USE_CUDA_GRAPH
     ggml_cuda_graph * graph       = use_cuda_graph ? cuda_ctx->cuda_graph(graph_key) : nullptr;
     const int         chunk_size  = ggml_cuda_graph_chunk_size();
     const int         first_chunk = ggml_cuda_graph_first_chunk_size(chunk_size);
     int               chunk_end   = first_chunk;
     size_t            n_chunks    = 0;
-#endif // USE_CUDA_GRAPH
 
     const auto try_launch_concurrent_event = [&](const ggml_tensor * node) {
         if (stream_ctx.concurrent_events.find(node) != stream_ctx.concurrent_events.end()) {
@@ -1920,7 +1746,6 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
 
             for (int i = 0; i < cgraph->n_nodes; i++) {
                 ggml_tensor * node = cgraph->nodes[i];
-#ifdef USE_CUDA_GRAPH
                 // fused nodes are skipped together, so a cut never splits a fusion
                 // a concurrent region must join before its capture can end
                 // side ops stay open across a whole graph in some cases: some nodes later, the cut joins them
@@ -1933,7 +1758,6 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                     // the second chunk grows to 4x the first, to at least 256 nodes
                     chunk_end = i + (n_chunks == 1 ? std::min(chunk_size, std::max(first_chunk * 4, 256)) : chunk_size);
                 }
-#endif // USE_CUDA_GRAPH
                 if (is_concurrent_event_active) {
                     GGML_ASSERT(concurrent_event);
 
@@ -2035,7 +1859,6 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
             ggml_cuda_internal_async_join(*cuda_ctx, nullptr);
         }
 
-#ifdef USE_CUDA_GRAPH
         if (use_cuda_graph && cuda_graph_update_required) { // End CUDA graph capture
             ggml_cuda_graph_launch_chunk(cuda_ctx, graph, n_chunks++);
 
@@ -2061,14 +1884,9 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
         for (cudaGraphExec_t instance : graph->instances) {
             CUDA_CHECK(cudaGraphLaunch(instance, cuda_ctx->stream()));
         }
-#else
-        GGML_UNUSED(graph_key);
-        graph_evaluated_or_captured = true;
-#endif  // USE_CUDA_GRAPH
     }
 }
 
-#ifdef USE_CUDA_GRAPH
 static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, const void * graph_key) {
     ggml_cuda_graph * graph = cuda_ctx->cuda_graph(graph_key);
 
@@ -2077,7 +1895,6 @@ static bool ggml_cuda_graph_set_enabled(ggml_backend_cuda_context * cuda_ctx, co
 
     return graph->is_enabled();
 }
-#endif // USE_CUDA_GRAPH
 
 static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
     ggml_backend_cuda_context * cuda_ctx = (ggml_backend_cuda_context *) backend->context;
@@ -2088,7 +1905,6 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
     bool cuda_graph_update_required = false;
     const void * graph_key = nullptr;
 
-#ifdef USE_CUDA_GRAPH
     graph_key = ggml_cuda_graph_get_key(cgraph);
 
     ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
@@ -2127,7 +1943,6 @@ static enum ggml_status ggml_backend_cuda_graph_compute(ggml_backend_t backend, 
             }
         }
     }
-#endif // USE_CUDA_GRAPH
 
     if (use_cuda_graph && cuda_graph_update_required) {
         // Start CUDA graph capture
@@ -2185,14 +2000,8 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
         }
     }
 
-#ifdef USE_CUDA_GRAPH
     const void * graph_key = ggml_cuda_graph_get_key(cgraph);
     const bool use_cuda_graph = ggml_cuda_graph_set_enabled(cuda_ctx, graph_key);
-#else
-    const bool use_cuda_graph = false;
-    GGML_UNUSED(cuda_ctx);
-    GGML_UNUSED(cgraph);
-#endif
 
     if (!ggml_cuda_graph_opt_enabled()) {
         return;
@@ -2473,36 +2282,19 @@ int ggml_backend_cuda_get_device_count() {
 
 static std::string ggml_cuda_device_description(int device) {
     cudaDeviceProp prop;
-    CUDA_CHECK(cudaGetDeviceProperties(&prop, ggml_cuda_get_physical_device(device)));
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
 
-    const ggml_cuda_device_info & info = ggml_cuda_info();
-    std::string description = prop.name;
-    if (info.device_count > info.physical_device_count) {
-        description += " (dev p" + std::to_string(info.devices[device].physical_device) +
-                       "/v" + std::to_string(info.devices[device].virtual_index) + ")";
-    }
-    return description;
+    return prop.name;
 }
 
 void ggml_backend_cuda_get_device_description(int device, char * description, size_t description_size) {
     snprintf(description, description_size, "%s", ggml_cuda_device_description(device).c_str());
 }
 
-static int ggml_cuda_physical_device_share_count(int device) {
-    const ggml_cuda_device_info & info = ggml_cuda_info();
-    GGML_ASSERT(device >= 0 && device < info.device_count);
-    return info.devices[device].physical_share_count;
-}
-
 void ggml_backend_cuda_get_device_memory(int device, size_t * free, size_t * total) {
     ggml_cuda_set_device(device);
 
     CUDA_CHECK(cudaMemGetInfo(free, total));
-
-    // virtual devices sharing one physical GPU share its memory pool; split it between them
-    const int share_count = ggml_cuda_physical_device_share_count(device);
-    *free  /= share_count;
-    *total /= share_count;
 }
 
 bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size) {
@@ -2510,7 +2302,6 @@ bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size) {
         return false;
     }
 
-#if CUDART_VERSION >= 11010
     cudaError_t err = cudaHostRegister(buffer, size, cudaHostRegisterPortable | cudaHostRegisterReadOnly);
     if (err != cudaSuccess) {
         // clear the error
@@ -2521,11 +2312,6 @@ bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size) {
         return false;
     }
     return true;
-#else
-    GGML_UNUSED(buffer);
-    GGML_UNUSED(size);
-    return false;
-#endif // CUDART_VERSION >= 11010 || defined(GGML_USE_MUSA) || defined(GGML_USE_HIP) || defined(GGML_USE_HGGC)
 }
 
 void ggml_backend_cuda_unregister_host_buffer(void * buffer) {
@@ -2652,13 +2438,13 @@ static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t *
 #ifdef __linux__
     // Check if this is a UMA (Unified Memory Architecture) system
     cudaDeviceProp prop;
-    CUDA_CHECK(cudaGetDeviceProperties(&prop, ggml_cuda_get_physical_device(ctx->device)));
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, ctx->device));
 
     // Check if UMA is explicitly enabled via environment variable
     bool is_uma = prop.integrated > 0 || ggml_cuda_unified_memory_enabled();
 
     if (is_uma) {
-        // For UMA systems (like DGX Spark), use system memory info
+        // Use system memory info
         long available_memory_kb = 0;
         long free_swap_kb = 0;
 
@@ -2668,12 +2454,7 @@ static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t *
             GGML_LOG_ERROR("%s: /proc/meminfo reading failed, using cudaMemGetInfo\n", __func__);
         }
     }
-#endif // defined(__linux__) && !defined(GGML_USE_HIP)
-
-    // virtual devices sharing one physical GPU share its memory pool; split it between them
-    const int share_count = ggml_cuda_physical_device_share_count(ctx->device);
-    *free  /= share_count;
-    *total /= share_count;
+#endif // defined(__linux__)
 }
 
 static enum ggml_backend_dev_type ggml_backend_cuda_device_get_type(ggml_backend_dev_t dev) {
@@ -2692,11 +2473,7 @@ static void ggml_backend_cuda_device_get_props(ggml_backend_dev_t dev, ggml_back
     ggml_backend_cuda_device_get_memory(dev, &props->memory_free, &props->memory_total);
 
     const bool host_buffer = !ggml_cuda_pinned_memory_disabled();
-#ifdef GGML_CUDA_NO_PEER_COPY
-    bool events = false;
-#else
     bool events = true;
-#endif
 
     props->caps = {
         /* .async                 = */ true,
@@ -3115,7 +2892,7 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                 (op->src[3] == nullptr || op->src[3]->type == op->type);
         case GGML_OP_FLASH_ATTN_EXT:
             // Q is read as F32 (a BF16 Q is not supported yet)
-            return op->src[0]->type == GGML_TYPE_F32 && ggml_cuda_flash_attn_ext_supported(dev_ctx->device, op);
+            return op->src[0]->type == GGML_TYPE_F32 && ggml_cuda_flash_attn_ext_supported(op);
         case GGML_OP_FILL:
             // BF16 is needed by the generic reduction of BF16 partial sums in the meta backend (the NCCL path takes F32 only)
             return op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_F16 || op->type == GGML_TYPE_BF16;
@@ -3161,10 +2938,6 @@ static bool ggml_backend_cuda_device_offload_op(ggml_backend_dev_t dev, const gg
 }
 
 static ggml_backend_event_t ggml_backend_cuda_device_event_new(ggml_backend_dev_t dev) {
-#ifdef GGML_CUDA_NO_PEER_COPY
-    GGML_UNUSED(dev);
-    return nullptr;
-#else
     ggml_backend_cuda_device_context * dev_ctx = (ggml_backend_cuda_device_context *)dev->context;
 
     ggml_cuda_set_device(dev_ctx->device);
@@ -3176,7 +2949,6 @@ static ggml_backend_event_t ggml_backend_cuda_device_event_new(ggml_backend_dev_
         /* .device  = */ dev,
         /* .context = */ event,
     };
-#endif
 }
 
 static void ggml_backend_cuda_device_event_free(ggml_backend_dev_t dev, ggml_backend_event_t event) {
@@ -3241,20 +3013,8 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
         features.push_back({ "ARCHS", STRINGIFY(__CUDA_ARCH_LIST__) });
     #endif
 
-    #ifdef GGML_CUDA_FORCE_MMQ
-        features.push_back({ "FORCE_MMQ", "1" });
-    #endif
-
-    #ifdef GGML_CUDA_FORCE_CUBLAS
-        features.push_back({ "FORCE_CUBLAS", "1" });
-    #endif
-
     #ifndef GGML_USE_VMM
         features.push_back({ "NO_VMM", "1" });
-    #endif
-
-    #ifdef GGML_CUDA_NO_PEER_COPY
-        features.push_back({ "NO_PEER_COPY", "1" });
     #endif
 
     #ifdef GGML_CUDA_USE_GRAPHS
@@ -3264,25 +3024,6 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
     #ifdef GGML_CUDA_FA_QUANTS
         features.push_back({ "FA_QUANTS", GGML_CUDA_FA_QUANTS });
     #endif
-
-    {
-        const auto & info = ggml_cuda_info();
-        bool has_fp8 = false;
-        bool has_fp4 = false;
-        for (int id = 0; id < info.device_count; ++id) {
-            has_fp8 |= true;
-            has_fp4 |= false;
-            if (has_fp8 && has_fp4) {
-                break;
-            }
-        }
-        if (has_fp8) {
-            features.push_back({ "NATIVE_FP8", "1"});
-        }
-        if (has_fp4) {
-            features.push_back({ "BLACKWELL_NATIVE_FP4", "1"});
-        }
-    }
 
     #undef _STRINGIFY
     #undef STRINGIFY
@@ -3331,10 +3072,8 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
             const int min_batch_size = ggml_cuda_op_offload_min_batch();
 
             const ggml_cuda_device_info & info = ggml_cuda_info();
-            const bool virtual_devices = info.device_count > info.physical_device_count;
 
             for (int i = 0; i < info.device_count; i++) {
-                const int physical_id = info.devices[i].physical_device;
 
                 ggml_backend_cuda_device_context * dev_ctx = new ggml_backend_cuda_device_context;
                 dev_ctx->device = i;
@@ -3342,12 +3081,8 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
                 dev_ctx->description = ggml_cuda_device_description(i);
 
                 char pci_bus_id[32] = {};
-                CUDA_CHECK(cudaDeviceGetPCIBusId(pci_bus_id, sizeof(pci_bus_id), physical_id));
+                CUDA_CHECK(cudaDeviceGetPCIBusId(pci_bus_id, sizeof(pci_bus_id), i));
                 dev_ctx->pci_bus_id = pci_bus_id;
-                if (virtual_devices) {
-                    // make the pci bus id unique for virtual devices
-                    dev_ctx->pci_bus_id += "-v" + std::to_string(i);
-                }
                 for (char & c : dev_ctx->pci_bus_id) {
                     c = std::tolower(c);
                 }

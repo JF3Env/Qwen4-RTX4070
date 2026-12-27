@@ -299,12 +299,12 @@ static bool ggml_cuda_should_fuse_mul_mat_q(const ggml_tensor * up, const ggml_t
     if (!is_id && ggml_cuda_should_use_mmq_few(x_up, y, nullptr, up)) {
         return false;
     }
-    if (use_mmvq || !ggml_cuda_should_use_mmq(x_up->type, ncols, /*n_experts =*/ is_id ? x_up->ne[2] : 0)) {
+    if (use_mmvq || !ggml_cuda_should_use_mmq(x_up->type)) {
         return false;
     }
 
     // The fused kernel needs one block per tile (no stream-k split), so only fuse if the tiling is efficient.
-    return ggml_cuda_mmq_fusion_is_efficient(x_up->type, ggml_prec_get_src(up, 1), x_up->ne[1], ncols, nchannels, device);
+    return ggml_cuda_mmq_fusion_is_efficient(x_up->type, x_up->ne[1], ncols, nchannels, device);
 }
 
 // Buffer- and batch-size independent matcher for fused gate/up/GLU few-row MMQ (keeps graph_optimize topology uniform across ubatch sizes).
@@ -2163,7 +2163,7 @@ static ggml_cuda_q8_1_targets ggml_cuda_q8_1_acquire(
         const int64_t ncols     = is_id ? s1->ne[2] : s1->ne[1];
         const bool    use_few   = ggml_cuda_should_use_mmq_few(s0, s1, is_id ? cand->src[2] : nullptr, cand);
         const bool    use_mmvq  = !use_few && (is_id ? ncols <= MMVQ_MAX_BATCH_SIZE : ggml_cuda_should_use_mmvq(s0->type, ncols));
-        const bool    use_mmq   = !use_few && !use_mmvq && !is_id && ggml_cuda_should_use_mmq(s0->type, ncols, 0);
+        const bool    use_mmq   = !use_few && !use_mmvq && !is_id && ggml_cuda_should_use_mmq(s0->type);
         const bool    few_ok    = use_few && !is_id && ggml_cuda_q8_1_tiles_supported(s0->type);
         const bool    mmq_ok    = use_mmq && ggml_cuda_q8_1_tiles_supported(s0->type) && s0->type != GGML_TYPE_MXFP4;
         const bool    reads_prod = s1->data == prod->data && ggml_is_contiguous(s1) && ggml_nbytes(s1) == ggml_nbytes(prod);
@@ -2239,13 +2239,12 @@ static void ggml_cuda_mmq_glu_q_out_plan(
             if (cand->op != down_op || (ids && cand->src[2] != ids) || (cand->flags & GGML_TENSOR_FLAG_COMPUTE) == 0 ||
                     ggml_get_op_params_i32(cand, 1) != GGML_HINT_NONE ||
                     cand->type != GGML_TYPE_F32 || cand->ne[3] != 1 || (!ids && cand->ne[2] != 1) ||
-                    !ggml_cuda_q8_1_tiles_supported(s0->type) || (!ids && ggml_cuda_weight_padding_uncleared(s0)) ||
-                    ggml_cuda_mmq_get_prec_src1(s0->type, ggml_prec_get_src(cand, 1)) != GGML_PREC_Q8) {
+                    !ggml_cuda_q8_1_tiles_supported(s0->type) || (!ids && ggml_cuda_weight_padding_uncleared(s0))) {
                 return;
             }
             const bool use_few  = ggml_cuda_should_use_mmq_few(s0, glu, ids, cand);
             const bool use_mmvq = ids ? cand->ne[2] <= MMVQ_MAX_BATCH_SIZE : ggml_cuda_should_use_mmvq(s0->type, cand->ne[1]);
-            const bool use_mmq  = ggml_cuda_should_use_mmq(s0->type, ids ? cand->ne[2] : cand->ne[1], ids ? s0->ne[2] : 0);
+            const bool use_mmq  = ggml_cuda_should_use_mmq(s0->type);
             if (use_few || use_mmvq || !use_mmq) {
                 return;
             }
@@ -3549,7 +3548,6 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                 fusion_data.gate       = gate->src[0];
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
-                fusion_data.prec_src1  = ggml_prec_get_src(up, 1);
 
                 ggml_cuda_mul_mat_q_few(*cuda_ctx, src0, src1, nullptr, glu, &fusion_data);
                 fused_mul_mat_vec = true;
@@ -3564,7 +3562,6 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                 fusion_data.gate_scale = ggml_get_src_scale(gate, 0);
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
-                fusion_data.prec_src1  = ggml_prec_get_src(up, 1);
 
                 ggml_cuda_mmq_glu_q_out_plan(cuda_ctx, cgraph, i + 2, ids, fusion_data);
                 ggml_cuda_mul_mat_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);

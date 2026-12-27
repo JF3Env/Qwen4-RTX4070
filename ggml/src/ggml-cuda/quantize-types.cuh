@@ -218,8 +218,6 @@ enum mmq_q8_1_ds_layout {
 };
 
 static constexpr int QK8_1_MMQ  = 4*QK8_1;
-static constexpr int QK_FP4_MMQ = 2*QK8_1_MMQ;
-
 struct block_q8_1_mmq {
     // The y float data is converted to a data layout that can simply be copied to shared memory as a contiguous block.
     // The y float data is first grouped as blocks of 128 values.
@@ -239,14 +237,5 @@ struct block_q8_1_mmq {
     int8_t qs[QK8_1_MMQ];
 };
 
-// this struct is used for fp4 data types (currently only used for Blackwell)
-// mxfp4 has block size 32, each int32 of d4 contains 2 e8m0 scales in the lower 16 bits
-// nvfp4 has block size 16, each int32 of d4 contains 4 ue4m3 scales
-struct block_fp4_mmq {
-    uint32_t d4[4];
-    int8_t   qs[QK_FP4_MMQ / 2];
-};
-
 static_assert(sizeof(block_q8_1_mmq) == QK8_1_MMQ + 4*sizeof(half2), "Unexpected block_q8_1_mmq size");
 static_assert(sizeof(block_q8_1_mmq) == 4*sizeof(block_q8_1),      "Unexpected block_q8_1_mmq size");
-static_assert(sizeof(block_fp4_mmq)  == sizeof(block_q8_1_mmq),    "Unexpected block_fp4_mmq size");

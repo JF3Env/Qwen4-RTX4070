@@ -2,10 +2,6 @@
 
 #include "common.cuh"
 
-static __device__ __forceinline__ void ggml_cuda_prefetch_l2(const void * p) {
-    asm volatile("prefetch.global.L2 [%0];" :: "l"(p));
-}
-
 // The compiler is always able to unroll loops if they contain continue expressions.
 // In such cases loop unrolling can still be achieved via recursion:
 template <int n>

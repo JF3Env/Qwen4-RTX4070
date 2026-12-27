@@ -5,7 +5,6 @@
 #include "convert.cuh"
 #include "fp8.cuh"
 
-#if CUDART_VERSION >= 11080
 
 template <typename src_t>
 struct fp8_abs_src {
@@ -214,13 +213,3 @@ bool ggml_cuda_mul_mat_fp8(
     return true;
 }
 
-#else
-
-bool ggml_cuda_mul_mat_fp8(
-        ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst,
-        const ggml_tensor * weight_scale) {
-    GGML_UNUSED_VARS(ctx, src0, src1, dst, weight_scale);
-    return false;
-}
-
-#endif

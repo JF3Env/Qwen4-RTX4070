@@ -8,26 +8,9 @@
 #include <unordered_map>
 #include <vector>
 
-#if CUDART_VERSION >= 12000
     static const char * cublas_get_error_str(const cublasStatus_t err) {
         return cublasGetStatusString(err);
     }
-#else
-    static const char * cublas_get_error_str(const cublasStatus_t err) {
-        switch (err) {
-            case CUBLAS_STATUS_SUCCESS: return "CUBLAS_STATUS_SUCCESS";
-            case CUBLAS_STATUS_NOT_INITIALIZED: return "CUBLAS_STATUS_NOT_INITIALIZED";
-            case CUBLAS_STATUS_ALLOC_FAILED: return "CUBLAS_STATUS_ALLOC_FAILED";
-            case CUBLAS_STATUS_INVALID_VALUE: return "CUBLAS_STATUS_INVALID_VALUE";
-            case CUBLAS_STATUS_ARCH_MISMATCH: return "CUBLAS_STATUS_ARCH_MISMATCH";
-            case CUBLAS_STATUS_MAPPING_ERROR: return "CUBLAS_STATUS_MAPPING_ERROR";
-            case CUBLAS_STATUS_EXECUTION_FAILED: return "CUBLAS_STATUS_EXECUTION_FAILED";
-            case CUBLAS_STATUS_INTERNAL_ERROR: return "CUBLAS_STATUS_INTERNAL_ERROR";
-            case CUBLAS_STATUS_NOT_SUPPORTED: return "CUBLAS_STATUS_NOT_SUPPORTED";
-            default: return "unknown error";
-        }
-    }
-#endif // CUDART_VERSION >= 12000 || defined(GGML_USE_HGGC)
 
 #define CUBLAS_CHECK(err) CUDA_CHECK_GEN(err, CUBLAS_STATUS_SUCCESS, cublas_get_error_str)
 
@@ -55,8 +38,7 @@ static bool ggml_cuda_is_view_or_noop(const ggml_tensor * t) {
 }
 
 struct ggml_cuda_device_info {
-    int device_count;           // number of (possibly virtual) devices exposed to the rest of ggml
-    int physical_device_count;  // number of physical CUDA devices actually present
+    int device_count;           
     int driver_version;         // can be older than CUDART_VERSION; 0 with HIP and MUSA
     int runtime_version;        // 0 with HIP and MUSA
 
@@ -73,9 +55,6 @@ struct ggml_cuda_device_info {
         int     warp_size;                      // Number of threads in a dispatch
         bool    supports_cooperative_launch;    // whether cooperative launch is supported
         bool    prefer_fp32_acc;                // prefer BF16 inputs with FP32 accumulation for quantized cuBLAS
-        int     physical_device;                // backing physical CUDA device for this (virtual) device
-        int     physical_share_count;           // number of (virtual) devices sharing this device's physical GPU
-        int     virtual_index;                  // index of this (virtual) device among those sharing its physical GPU
     };
 
     cuda_device_info devices[GGML_CUDA_MAX_DEVICES] = {};
@@ -145,9 +124,7 @@ struct ggml_tensor_extra_gpu {
     cudaEvent_t events[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS]; // events for synchronizing multiple GPUs
 };
 
-#if (defined(GGML_CUDA_USE_GRAPHS) || defined(GGML_HIP_GRAPHS)) || defined(GGML_MUSA_GRAPHS)
 #define USE_CUDA_GRAPH
-#endif
 
 // defined in graph.cuh
 struct ggml_cuda_graph;
@@ -210,8 +187,6 @@ static bool ggml_cuda_op_writes_only_dst(enum ggml_op op) {
         case GGML_OP_SCALE:
         case GGML_OP_SQR:
         case GGML_OP_SQRT:
-        case GGML_OP_SIN:
-        case GGML_OP_COS:
         case GGML_OP_CLAMP:
         case GGML_OP_LOG:
         case GGML_OP_UNARY:
@@ -219,7 +194,6 @@ static bool ggml_cuda_op_writes_only_dst(enum ggml_op op) {
         case GGML_OP_RMS_NORM:
         case GGML_OP_NORM:
         case GGML_OP_L2_NORM:
-        case GGML_OP_GROUP_NORM:
         case GGML_OP_ROPE:
         case GGML_OP_SOFT_MAX:
         case GGML_OP_GET_ROWS:
@@ -229,19 +203,13 @@ static bool ggml_cuda_op_writes_only_dst(enum ggml_op op) {
         case GGML_OP_CONCAT:
         case GGML_OP_SUM:
         case GGML_OP_SUM_ROWS:
-        case GGML_OP_MEAN:
         case GGML_OP_CUMSUM:
         case GGML_OP_ARGMAX:
         case GGML_OP_ARGSORT:
         case GGML_OP_TOP_K:
         case GGML_OP_PAD:
-        case GGML_OP_PAD_REFLECT_1D:
         case GGML_OP_ARANGE:
-        case GGML_OP_LEAKY_RELU:
-        case GGML_OP_TRI:
         case GGML_OP_CONV_2D_DW:
-        case GGML_OP_SSM_SCAN:
-        case GGML_OP_SOLVE_TRI:
         case GGML_OP_LIGHTNING_INDEXER:
         case GGML_OP_DSV4_HC_COMB:
         case GGML_OP_DSV4_HC_PRE:
@@ -670,9 +638,7 @@ struct ggml_backend_cuda_context {
     cublasHandle_t cublas_handles[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
     void * cublas_workspaces[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS] = {};
     size_t cublas_workspace_sizes[GGML_CUDA_MAX_DEVICES] = {};
-#if CUDART_VERSION >= 11080
     cublasLtHandle_t cublaslt_handles[GGML_CUDA_MAX_DEVICES] = {};
-#endif
 
     int curr_stream_no = 0;
 
@@ -695,7 +661,6 @@ struct ggml_backend_cuda_context {
         convert_written.clear();
     }
 
-#ifdef USE_CUDA_GRAPH
     // Map from first_node_ptr to cuda_graph - allows multiple graphs per context
     // when the computation is split across CPU/GPU (e.g., with --n-cpu-moe)
     std::unordered_map<const void *, std::unique_ptr<ggml_cuda_graph>> cuda_graphs;
@@ -712,7 +677,6 @@ struct ggml_backend_cuda_context {
 
     // Check if any CUDA graph has an instance for this context
     bool any_cuda_graph_has_instance() const;
-#endif // USE_CUDA_GRAPH
 
     explicit ggml_backend_cuda_context(int device);
 
@@ -753,7 +717,6 @@ struct ggml_backend_cuda_context {
         return cublas_handles[device][curr_stream_no];
     }
 
-#if CUDART_VERSION >= 11080
     cublasLtHandle_t cublaslt_handle() {
         if (cublaslt_handles[device] == nullptr) {
             ggml_cuda_set_device(device);
@@ -761,7 +724,6 @@ struct ggml_backend_cuda_context {
         }
         return cublaslt_handles[device];
     }
-#endif
 
     // pool
     std::unique_ptr<ggml_cuda_pool> pools[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS];

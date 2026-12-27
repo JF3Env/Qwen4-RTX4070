@@ -19,13 +19,6 @@
 #include "common-reduce.cuh"
 #include "common-math.cuh"
 
-// On Volta each warp is doing 4 8x8 mma operations in parallel.
-// The basic memory layout for a 32x8 output tile is to stack 4 input tiles in I direction and to mirror the B tile.
-// However, the i indices in this file are by default permuted to simplify the index calculations.
-// #define GGML_CUDA_MMA_NO_VOLTA_PERM
-
-#if CUDART_VERSION >= 11080
-
 static __device__ __forceinline__ int ggml_cuda_movmatrix(const int x) {
     int ret = 0;
 
@@ -33,28 +26,6 @@ static __device__ __forceinline__ int ggml_cuda_movmatrix(const int x) {
         : "=r"(ret) : "r"(x));
     return ret;
 }
-
-#else
-
-static __device__ __forceinline__ int ggml_cuda_movmatrix(const int x) {
-    // Imagine transposing row-major matrix to column-major matrix.
-    const int src_i_low  = 2 * (threadIdx.x % 4);
-    const int src_i_high = src_i_low + 1;
-    const int src_j      = threadIdx.x / 4;
-
-    const int src_laneid_low  = src_i_low  * 4 + src_j / 2;
-    const int src_laneid_high = src_i_high * 4 + src_j / 2;
-
-    const int shift_low  = ((src_j + 0) % 2) * 16;
-    const int shift_high = ((src_j + 1) % 2) * 16;
-
-    const int ret_low  = (ggml_cuda_shfl(x, src_laneid_low,  WARP_SIZE) >> shift_low)  & 0x0000FFFF;
-    const int ret_high = (ggml_cuda_shfl(x, src_laneid_high, WARP_SIZE) << shift_high) & 0xFFFF0000;
-
-    return ret_low | ret_high;
-}
-
-#endif // CUDART_VERSION >= 11080
 
 static __device__ __forceinline__ half2 ggml_cuda_movmatrix(const half2 x) {
     half2 ret;
@@ -64,24 +35,14 @@ static __device__ __forceinline__ half2 ggml_cuda_movmatrix(const half2 x) {
 
 namespace ggml_cuda_mma {
 
-    // Some architectures like Volta or CDNA3 perform multiple matrix multiplications per warp in parallel,
-    //     effectively the warp is being split into subgroups of threads that each perform a single mma instruction.
-    // In those cases the data can be split in different ways across the warp.
     enum data_layout {
         // By default the data uses the I direction as its major dimension and the J direction as its minor dimension.
         // For the A/C matrices this means I major == row major, J major == column major.
         // For the B matrix this means I major == column major, J major == row major.
-        // MIRRORED == Each data value is held exactly once per thread subgroup.
-        DATA_LAYOUT_I_MAJOR           =  0, // Always used for Turing, Ampere, Ada Lovelace, consumer Blackwell, matrix A&B for WMMA128 and CDNA.
-        DATA_LAYOUT_J_MAJOR           = 10, // Matrix C for CDNA and WMMA128, int and float matrix C for WMMA256.
-        DATA_LAYOUT_I_MAJOR_MIRRORED  = 20, // Volta, matrix A&B for RDNA3.
-        DATA_LAYOUT_J_MAJOR_MIRRORED  = 30,
-        DATA_LAYOUT_I_MAJOR_SCRAMBLED = 40, // Scrambled matrix C for faster transposition (WMMA128/CDNA), convert to float to unscramble.
+        DATA_LAYOUT_I_MAJOR           =  0, 
     };
     // Implemented mma combinations are:
     //   - (I_MAJOR, I_MAJOR)          -> I_MAJOR
-    //   - (I_MAJOR, I_MAJOR_MIRRORED) -> I_MAJOR
-    //   - (I_MAJOR, J_MAJOR_MIRRORED) -> I_MAJOR
 
     static constexpr __device__ data_layout get_input_data_layout() {
         return DATA_LAYOUT_I_MAJOR;
@@ -235,183 +196,6 @@ namespace ggml_cuda_mma {
         }
     };
 
-    template <int I_, int J_, typename T>
-    struct tile<I_, J_, T, DATA_LAYOUT_J_MAJOR> {
-        static constexpr int         I  = I_;
-        static constexpr int         J  = J_;
-        static constexpr data_layout dl = DATA_LAYOUT_J_MAJOR;
-
-        static constexpr int ne = tile<I_, J_, T, DATA_LAYOUT_I_MAJOR>::ne;
-        T x[ne] = {0};
-
-        static constexpr __device__ bool supported() {
-            return tile<I_, J_, T, DATA_LAYOUT_I_MAJOR>::supported();
-        }
-
-        static __device__ __forceinline__ int get_i(const int l) {
-            return tile<I_, J_, T, DATA_LAYOUT_I_MAJOR>::get_j(l);
-        }
-
-        static __device__ __forceinline__ int get_j(const int l) {
-            return tile<I_, J_, T, DATA_LAYOUT_I_MAJOR>::get_i(l);
-        }
-    };
-
-    template <int I_, int J_, typename T>
-    struct tile<I_, J_, T, DATA_LAYOUT_I_MAJOR_MIRRORED> {
-        static constexpr int         I  = I_;
-        static constexpr int         J  = J_;
-        static constexpr data_layout dl = DATA_LAYOUT_I_MAJOR_MIRRORED;
-
-        // RDNA3
-        static constexpr int         ne = I * J / 32 * 2;
-
-        T x[ne] = {0};
-
-        static constexpr __device__ bool supported() {
-            if (I == 16 && J == 16) return true;
-            if (I == 16 && J == 8)  return true;
-            if (I == 16 && J == 4)  return true;
-            if (I == 32 && J == 8)  return true;
-            return false;
-        }
-
-        static __device__ __forceinline__ int get_i(const int l) {
-            if constexpr (I == 16) {
-                return threadIdx.x % 16;
-            } else if constexpr (I == 32) {
-                return (threadIdx.x % 16) * 2 + l / (ne/2);
-            } else {
-                NO_DEVICE_CODE;
-                return -1;
-            }
-        }
-
-        static __device__ __forceinline__ int get_j(const int l) {
-            if constexpr (I == 16) {
-                return l;
-            } else if constexpr (I == 32) {
-                return l % (ne/2);
-            } else {
-                NO_DEVICE_CODE;
-                return -1;
-            }
-        }
-    };
-
-    template <int I_, int J_>
-    struct tile<I_, J_, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> {
-        static constexpr int         I  = I_;
-        static constexpr int         J  = J_;
-        static constexpr data_layout dl = DATA_LAYOUT_I_MAJOR_MIRRORED;
-        static constexpr int         ne = I * J / (WARP_SIZE/4);
-
-        half2 x[ne] = {{0.0f, 0.0f}};
-
-        static constexpr __device__ bool supported() {
-            if (I ==  8 && J ==  4) return true;
-            return false;
-        }
-
-        static __device__ __forceinline__ int get_i(const int /*l*/) {
-            if constexpr (I == 8 && J == 4) {
-                return ((threadIdx.x / 16) * 4) + (threadIdx.x % 4);
-            } else {
-                NO_DEVICE_CODE;
-                return -1;
-            }
-        }
-
-        static __device__ __forceinline__ int get_j(const int l) {
-            if constexpr (I == 8 && J == 4) {
-                return l;
-            } else {
-                NO_DEVICE_CODE;
-                return -1;
-            }
-        }
-    };
-
-    template <int I_, int J_>
-    struct tile<I_, J_, nv_bfloat162, DATA_LAYOUT_I_MAJOR_MIRRORED> {
-        static constexpr int         I  = I_;
-        static constexpr int         J  = J_;
-        static constexpr data_layout dl = DATA_LAYOUT_I_MAJOR_MIRRORED;
-        static constexpr int         ne = tile<I_, J_, float, DATA_LAYOUT_I_MAJOR_MIRRORED>::ne;
-
-        nv_bfloat162 x[ne] = {{0.0f, 0.0f}};
-
-        static constexpr __device__ bool supported() {
-            return tile<I_, J_, float, DATA_LAYOUT_I_MAJOR_MIRRORED>::supported();
-        }
-
-        static __device__ __forceinline__ int get_i(const int l) {
-            return tile<I_, J_, float, DATA_LAYOUT_I_MAJOR_MIRRORED>::get_i(l);
-        }
-
-        static __device__ __forceinline__ int get_j(const int l) {
-            return tile<I_, J_, float, DATA_LAYOUT_I_MAJOR_MIRRORED>::get_j(l);
-        }
-    };
-
-    template <int I_, int J_>
-    struct tile<I_, J_, half2, DATA_LAYOUT_J_MAJOR_MIRRORED> {
-        static constexpr int         I  = I_;
-        static constexpr int         J  = J_;
-        static constexpr data_layout dl = DATA_LAYOUT_J_MAJOR_MIRRORED;
-        static constexpr int         ne = I * J / (WARP_SIZE/4);
-
-        half2 x[ne] = {{0.0f, 0.0f}};
-
-        static constexpr __device__ bool supported() {
-            if (I ==  8 && J ==  4) return true;
-            return false;
-        }
-
-        static __device__ __forceinline__ int get_i(const int l) {
-            if constexpr (I == 8 && J == 4) {
-                return ((l / 2) * 4) + (threadIdx.x % 4);
-            } else {
-                NO_DEVICE_CODE;
-                return -1;
-            }
-        }
-
-        static __device__ __forceinline__ int get_j(const int l) {
-            if constexpr (I == 8 && J == 4) {
-                return ((threadIdx.x / 16) * 2) + (l % 2);
-            } else {
-                NO_DEVICE_CODE;
-                return -1;
-            }
-        }
-    };
-
-    template <int I_, int J_>
-    struct tile<I_, J_, half2, DATA_LAYOUT_I_MAJOR_SCRAMBLED> {
-        static constexpr int         I  = I_;
-        static constexpr int         J  = J_;
-        static constexpr data_layout dl = DATA_LAYOUT_I_MAJOR_SCRAMBLED;
-
-        static constexpr int ne = I * J / ggml_cuda_get_physical_warp_size();
-        half2 x[ne] = {{0.0f, 0.0f}};
-
-        static constexpr __device__ bool supported() {
-            if (I == 16 && J == 16) return true;
-            return false;
-        }
-
-        static __device__ __forceinline__ int get_i(const int l) {
-            return tile<I_, J_, half2, DATA_LAYOUT_I_MAJOR>::get_i(l);
-        }
-    };
-
-    static __device__ __forceinline__ tile<16, 16, half2, DATA_LAYOUT_I_MAJOR> unscramble(const tile<16, 16, half2, DATA_LAYOUT_I_MAJOR_SCRAMBLED> & t) {
-        NO_DEVICE_CODE;
-        GGML_UNUSED(t);
-        return tile<16, 16, half2, DATA_LAYOUT_I_MAJOR>{};
-    }
-
     template <int I, int J>
     static __device__ __forceinline__ tile<I, J/2, half2> get_half2(const tile<I, J, float> & tile_float) {
         tile<I, J/2, half2> ret;
@@ -491,23 +275,6 @@ namespace ggml_cuda_mma {
             : "l"(xs));
     }
 
-    static __device__ __forceinline__ void load_ldmatrix(
-            tile<8, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & t, const half2 * __restrict__ xs0, const int stride) {
-        ggml_cuda_memcpy_1<4*sizeof(half2)>(t.x, xs0 + t.get_i(0)*stride);
-    }
-
-    static __device__ __forceinline__ void load_ldmatrix(
-            tile<8, 4, half2, DATA_LAYOUT_J_MAJOR_MIRRORED> & t, const half2 * __restrict__ xs0, const int stride) {
-        GGML_UNUSED_VARS(t, xs0, stride);
-        NO_DEVICE_CODE;
-    }
-
-    static __device__ __forceinline__ void load_ldmatrix(
-            tile<32, 4, half2> & t, const half2 * __restrict__ xs0, const int stride) {
-        GGML_UNUSED_VARS(t, xs0, stride);
-        NO_DEVICE_CODE;
-    }
-
     template <int I, typename T, data_layout dl>
     static __device__ __forceinline__ void load_ldmatrix_trans(
             tile<I, 8, T, dl> & t, const T * __restrict__ xs0, const int stride) {
@@ -539,13 +306,6 @@ namespace ggml_cuda_mma {
                 : "=r"(xi[0]), "=r"(xi[1])
                 : "l"(xs0 + offset_ij));
         }
-    }
-
-    template <int stride>
-    static __device__ __forceinline__ void load_ldmatrix_swizzled(
-            tile<8, 4, half2, DATA_LAYOUT_J_MAJOR_MIRRORED> & t, const half2 * __restrict__ xs0, const int offset) {
-        GGML_UNUSED_VARS(t, xs0, offset);
-        NO_DEVICE_CODE;
     }
 
     template <int stride, int I, typename T, data_layout dl>
@@ -606,13 +366,6 @@ namespace ggml_cuda_mma {
             : "r"(Axi[0]), "r"(Axi[1]), "r"(Axi[2]), "r"(Axi[3]), "r"(Bxi[1]), "r"(Bxi[3]));
     }
 
-    static __device__ __forceinline__ void mma(
-            tile<16, 16, half2, DATA_LAYOUT_I_MAJOR_SCRAMBLED> & D, const tile<32, 8, half2, DATA_LAYOUT_I_MAJOR> & A,
-            const tile<16, 8, half2, DATA_LAYOUT_I_MAJOR> & B) {
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-    }
-
     template <data_layout dl_ab, data_layout dl_d>
     static __device__ __forceinline__ void mma(
             tile<16, 8, float, dl_d> & D, const tile<16, 8, float, dl_ab> & A, const tile<8, 8, float, dl_ab> & B) {
@@ -622,13 +375,6 @@ namespace ggml_cuda_mma {
         asm("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 {%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
             : "+r"(Dxi[0]), "+r"(Dxi[1]), "+r"(Dxi[2]), "+r"(Dxi[3])
             : "r"(Axi[0]), "r"(Axi[1]), "r"(Axi[2]), "r"(Axi[3]), "r"(Bxi[0]), "r"(Bxi[1]));
-    }
-
-    template <data_layout dl_ab, data_layout dl_d>
-    static __device__ __forceinline__ void mma(
-            tile<16, 16, float, dl_d> & D, const tile<16, 8, float, dl_ab> & A, const tile<16, 8, float, dl_ab> & B) {
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
     }
 
     template <ggml_type type>
@@ -674,26 +420,6 @@ namespace ggml_cuda_mma {
             : "r"(Axi[0]), "r"(Axi[1]), "r"(Axi[2]), "r"(Axi[3]), "r"(Bxi[1]), "r"(Bxi[3]));
     }
 
-    template <data_layout dl_ab, data_layout dl_d>
-    static __device__ __forceinline__ void mma(
-            tile<16, 16, float, dl_d> & D, const tile<16, 8, nv_bfloat162, dl_ab> & A, const tile<16, 8, nv_bfloat162, dl_ab> & B) {
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-    }
-
-    template <data_layout dl_d, data_layout dl_ab>
-    static __device__ __forceinline__ void mma(
-            tile<16, 16, int, dl_d> & D, const tile<16, 8, int, dl_ab> & A, const tile<16, 8, int, dl_ab> & B) {
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-    }
-
-    static __device__ __forceinline__ void mma(
-            tile<32, 32, int> & D, const tile<32, 4, int> & A, const tile<32, 4, int> & B) {
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-    }
-
     template <typename T1, typename T2, int J, int K>
     static __device__ __forceinline__ void mma(
             tile<32, J, T1> & D, const tile<32, K, T2> & A, const tile<J, K, T2> & B) {
@@ -703,31 +429,4 @@ namespace ggml_cuda_mma {
         mma(D16[1], A16[1], B);
     }
 
-    static __device__ __forceinline__ void mma(
-            tile<32, 8, float> & D, const tile<32, 4, half2> & A, const tile<8, 4, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-    }
-
-    static __device__ __forceinline__ void mma(
-            tile<32, 4, half2> & D, const tile<32, 4, half2> & A, const tile<8, 4, half2, DATA_LAYOUT_J_MAJOR_MIRRORED> & B) {
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-    }
-
-    static __device__ __forceinline__ void mma(
-            tile<16, 16, half2, DATA_LAYOUT_I_MAJOR> & D, const tile<32,  8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & A,
-            const tile<16,  8, half2, DATA_LAYOUT_I_MAJOR_MIRRORED> & B) {
-        GGML_UNUSED_VARS(D, A, B);
-        NO_DEVICE_CODE;
-    }
-
-    template <data_layout dl_d, data_layout dl_ab>
-    static __device__ __forceinline__ void mma(
-            tile<16, 16, int, dl_d> & D, const tile<16, 4, int, dl_ab> & A, const tile<16, 4, int, dl_ab> & B) {
-        GGML_UNUSED(D);
-        GGML_UNUSED(A);
-        GGML_UNUSED(B);
-        NO_DEVICE_CODE;
-    }
 }

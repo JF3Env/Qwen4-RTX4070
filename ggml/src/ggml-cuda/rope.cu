@@ -774,10 +774,6 @@ void ggml_cuda_op_rope(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_cuda_op_rope_impl<true>(ctx, dst);
 }
 
-void ggml_cuda_op_rope_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-    ggml_cuda_op_rope_impl<false>(ctx, dst);
-}
-
 void ggml_cuda_op_rope_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rope, ggml_tensor * out) {
     ggml_cuda_op_rope_impl<true>(ctx, rope, out);
 }

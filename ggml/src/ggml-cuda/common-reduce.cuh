@@ -97,19 +97,6 @@ static __device__ __forceinline__ int warp_reduce_all(int x) {
 }
 
 template<int width = WARP_SIZE>
-static __device__ __forceinline__ int warp_reduce_any(int x) {
-    if (width == ggml_cuda_get_physical_warp_size()) {
-        return ggml_cuda_any(x);
-    } else {
-#pragma unroll
-        for (int offset = width/2; offset > 0; offset >>= 1) {
-            x = ggml_cuda_shfl_xor(x, offset, width) || x;
-        }
-        return x;
-    }
-}
-
-template<int width = WARP_SIZE>
 static __device__ __forceinline__ float warp_reduce_max(float x) {
 #pragma unroll
     for (int offset = width/2; offset > 0; offset >>= 1) {
@@ -242,25 +229,8 @@ static __device__ T block_reduce(T val, [[maybe_unused]] T * shared_vals) {
     return val;
 }
 
-static __device__ __forceinline__ half ggml_cuda_hmax(const half a, const half b) {
-
-#if CUDART_VERSION < CUDART_HMAX
-    return __float2half(fmaxf(__half2float(a), __half2float(b)));
-#else
-    return __hmax(a, b);
-#endif // !defined(GGML_USE_HIP) && CUDART_VERSION < CUDART_HMAX
-
-}
-
 static __device__ __forceinline__ half2 ggml_cuda_hmax2(const half2 a, const half2 b) {
-#if CUDART_VERSION >= CUDART_HMAX
     return __hmax2(a, b);
-#else
-    half2 ret;
-    reinterpret_cast<half&>(ret.x) = __float2half(fmaxf( __low2float(a),  __low2float(b)));
-    reinterpret_cast<half&>(ret.y) = __float2half(fmaxf(__high2float(a), __high2float(b)));
-    return ret;
-#endif
 }
 
 template<int width = WARP_SIZE>
@@ -272,13 +242,6 @@ static __device__ __forceinline__ half2 warp_reduce_max(half2 x) {
    return x;
 }
 
-#if defined(CUDART_VERSION) && CUDART_VERSION < CUDART_HMASK || defined(MUSART_VERSION) && MUSART_VERSION < MUSART_HMASK
-static __device__ __forceinline__ uint32_t __hgt2_mask(const half2 a, const half2 b) {
-    const uint32_t mask_low  = 0x0000FFFF * (float( __low2half(a)) > float( __low2half(b)));
-    const uint32_t mask_high = 0xFFFF0000 * (float(__high2half(a)) > float(__high2half(b)));
-    return mask_low | mask_high;
-}
-#endif // (defined(CUDART_VERSION) && CUDART_VERSION < CUDART_HMASK) || defined(GGML_USE_HIP) || (defined(MUSART_VERSION) && MUSART_VERSION < MUSART_HMASK)
 
 // the warp writes its 32 values (value i in lane i) as one block_q8_0, as quantize_f32_q8_0_block does
 static __device__ __forceinline__ void ggml_cuda_store_q8_0_warp32(block_q8_0 * __restrict__ y, const int lane32, const float xi) {

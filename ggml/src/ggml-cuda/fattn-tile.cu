@@ -92,44 +92,6 @@ bool ggml_cuda_flash_attn_ext_tile_can_use_quant(const ggml_tensor * dst) {
     return ggml_flash_attn_ext_bias_is_indexed(dst);
 }
 
-// Whether the tile kernel is preferred over the vector and WMMA kernels for quantized K/V data, the caller checks the GPU.
-bool ggml_cuda_flash_attn_ext_tile_shall_use_quant(const ggml_tensor * dst) {
-    const ggml_tensor * Q    = dst->src[0];
-    const ggml_tensor * K    = dst->src[1];
-    const ggml_tensor * mask = dst->src[3];
-
-    float max_bias      = 0.0f;
-    float logit_softcap = 0.0f;
-    memcpy(&max_bias,      (const float *) dst->op_params + 1, sizeof(float));
-    memcpy(&logit_softcap, (const float *) dst->op_params + 2, sizeof(float));
-
-    if (!ggml_cuda_flash_attn_ext_tile_can_use_quant(dst) || logit_softcap != 0.0f) {
-        return false;
-    }
-
-    // With many Q columns per KV head, dequantizing K/V in each tile can be slower than converting them to FP16 once.
-    if (Q->ne[1]*(Q->ne[2]/K->ne[2]) > 64) {
-        return false;
-    }
-
-    // Q columns per block as in launch_fattn_tile_switch_ncols2 and launch_fattn_tile_switch_ncols1.
-    const int  gqa_ratio   = Q->ne[2] / K->ne[2];
-    const bool use_gqa_opt = mask && mask->ne[2] == 1 && max_bias == 0.0f && K->ne[1] % FATTN_KQ_STRIDE == 0;
-    const int  ncols2      = !use_gqa_opt ? 1 : gqa_ratio % 8 == 0 ? 8 : gqa_ratio % 4 == 0 ? 4 : gqa_ratio % 2 == 0 ? 2 : 1;
-    int ncols = std::max(ncols2, 2);
-    while (ncols < 64 && ncols < Q->ne[1]*ncols2) {
-        ncols *= 2;
-    }
-
-    // Not without GQA optimizations, for 32 Q columns with ncols2 < 8 or for 4 Q columns with ncols2 == 2.
-    if (ncols2 < 2 || (ncols == 32 && ncols2 < 8) || (ncols == 4 && ncols2 == 2)) {
-        return false;
-    }
-
-    // Head size 64 with 4 Q columns, head sizes 128 and 256 with 4 to 32 Q columns.
-    return (K->ne[0] == 64 && ncols == 4) || ((K->ne[0] == 128 || K->ne[0] == 256) && ncols >= 4 && ncols <= 32);
-}
-
 void ggml_cuda_flash_attn_ext_tile(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * K = dst->src[1];
     const ggml_tensor * V = dst->src[2];

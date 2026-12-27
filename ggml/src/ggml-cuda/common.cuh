@@ -28,9 +28,7 @@
 // compute capability of the RTX 4070 (Ada Lovelace), the only architecture that the kernels are written for
 #define GGML_CUDA_CC 890
 
-#if CUDART_VERSION >= 11070
 #    define GGML_CUDA_USE_CUB
-#endif
 
 constexpr ggml_cuda_thread_mask_t GGML_CUDA_FULL_THREAD_MASK = (ggml_cuda_thread_mask_t)0xffffffffffffffffULL;
 
@@ -70,11 +68,7 @@ int ggml_cuda_get_device();
             }                                                                                                  \
         } while (0)
 
-#if CUDART_VERSION >= 11010
 #define GGML_CUDA_ASSUME(x) __builtin_assume(x)
-#else
-#define GGML_CUDA_ASSUME(x)
-#endif // CUDART_VERSION >= 11010 || defined(GGML_USE_HGGC)
 
 #ifndef GGML_CUDA_NO_VMM
 #define GGML_USE_VMM

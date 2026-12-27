@@ -235,7 +235,6 @@ static __global__ void cache_assign(
     const int32_t * __restrict__ ids = ids_ptr;
     int32_t       * __restrict__ dst = dst_ptr;
 
-
     extern __shared__ int32_t smem[];
     int32_t * s_slot  = smem;                  // [n_expert] slot of each expert, -2 if not selected, -1 if a miss without a slot yet
     int32_t * s_first = s_slot  + st.n_expert; // [n_expert] 1 + index of the expert in s_uniq, 0 if not selected
@@ -250,7 +249,6 @@ static __global__ void cache_assign(
     __shared__ uint64_t token_zero[CUDA_CACHE_SHARE_MAX_TOKENS];
 
     int32_t * map = st.map + (int64_t) il*st.n_expert;
-
 
     // Fast all-hit path for small ubatches (n_ids <= 32): skip SMEM init, L1 list prefetch, and victim search.
     if (n_ids <= WARP_SIZE) {
@@ -555,7 +553,6 @@ static __global__ void cache_fill(
     const int32_t * __restrict__ fills = fills_ptr;
     const char    * __restrict__ host  = host_ptr;
     char          * __restrict__ dst   = dst_ptr;
-
 
     const int64_t i0 = (int64_t) blockIdx.x*blockDim.x + threadIdx.x;
     const int64_t di = (int64_t) gridDim.x*blockDim.x;
@@ -1018,7 +1015,6 @@ static __global__ void host_add(const int32_t * ticket, const int32_t * rows, co
     const float * __restrict__ host = host_ptr;
     float       * __restrict__ dst  = dst_ptr;
 
-
     const int64_t k = blockIdx.x;
     const int64_t i = (int64_t) blockIdx.y*blockDim.x + threadIdx.x;
 
@@ -1278,7 +1274,7 @@ void ggml_cuda_internal_async_reorder(ggml_cgraph * cgraph) {
     };
 
     auto is_mutating_op = [](const ggml_tensor * t) {
-        if (t->op == GGML_OP_CPY || t->op == GGML_OP_SET || t->op == GGML_OP_SET_ROWS ||
+        if (t->op == GGML_OP_CPY || t->op == GGML_OP_SET_ROWS ||
             t->op == GGML_OP_FILL || t->op == GGML_OP_CUSTOM || t->op == GGML_OP_NONE) {
             return true;
         }

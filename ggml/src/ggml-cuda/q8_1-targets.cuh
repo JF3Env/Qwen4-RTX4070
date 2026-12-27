@@ -22,9 +22,6 @@ enum ggml_cuda_q8_1_mode : int {
     GGML_CUDA_Q8_1_N_MODES = 8,
 };
 
-static constexpr __host__ __device__ bool ggml_cuda_q8_1_mode_rows(int mode) {
-    return mode == GGML_CUDA_Q8_1_MMVQ || mode == GGML_CUDA_Q8_1_FEW_ANY || mode == GGML_CUDA_Q8_1_MMQ_ANY;
-}
 static constexpr __host__ __device__ bool ggml_cuda_q8_1_mode_tiles(int mode) { return mode >= GGML_CUDA_Q8_1_FEW_D4; }
 static constexpr __host__ __device__ bool ggml_cuda_q8_1_mode_mmq(int mode)   { return mode >= GGML_CUDA_Q8_1_MMQ_D4; }
 

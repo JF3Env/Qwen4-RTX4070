@@ -79,14 +79,12 @@ void argsort_f32_i32_cuda_cub(ggml_cuda_pool & pool,
     size_t temp_storage_bytes = 0;
 
     bool is_capturing = false;
-#ifdef USE_CUDA_GRAPH
     // Currently (confirmed for CCCL <= 3.2) DeviceSegmentedSort does not support stream capture, while DeviceSegmentedRadixSort does.
     // See https://github.com/NVIDIA/cccl/issues/5661#issuecomment-3229037149
     // TODO: constrain this to the CCCL versions that have this issue once it's resolved in a future CCCL release.
     cudaStreamCaptureStatus capture_status;
     CUDA_CHECK(cudaStreamIsCapturing(stream, &capture_status));
     is_capturing = (capture_status != cudaStreamCaptureStatusNone);
-#endif  // USE_CUDA_GRAPH
 
     if (order == GGML_SORT_ORDER_ASC) {
         if (nrows == 1) {

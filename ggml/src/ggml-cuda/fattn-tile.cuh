@@ -876,9 +876,6 @@ void ggml_cuda_flash_attn_ext_tile(ggml_backend_cuda_context & ctx, ggml_tensor 
 // Whether the tile kernel reads the K/V data as it is, otherwise the data is converted to FP16 on the host.
 bool ggml_cuda_flash_attn_ext_tile_can_use_quant(const ggml_tensor * dst);
 
-// Whether the tile kernel for quantized K/V data is preferred over the other kernels.
-bool ggml_cuda_flash_attn_ext_tile_shall_use_quant(const ggml_tensor * dst);
-
 #define DECL_FATTN_TILE_CASE(DKQ, DV, type_K, type_V)                         \
     template void ggml_cuda_flash_attn_ext_tile_case                          \
     <DKQ, DV, type_K, type_V>(ggml_backend_cuda_context & ctx, ggml_tensor * dst) \
