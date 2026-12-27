@@ -1137,7 +1137,7 @@ server_slot_donor server_slot_sched::select_donor(const std::vector<server_slot_
 
 // can the request of this slot be paused and recomputed later?
 static bool can_preempt(const server_slot_info & slot) {
-    // an idle slot holds no request, and only plain completions are replayed: the other task types are stateless (embedding, rerank) or run their own decode loop (TTS, realtime)
+    // an idle slot holds no request, and only plain completions are replayed: the other task types are stateless (embedding, rerank)
     if (!slot.is_processing || !slot.task || slot.task->type != SERVER_TASK_TYPE_COMPLETION) {
         return false;
     }
@@ -1167,12 +1167,7 @@ static bool can_preempt(const server_slot_info & slot) {
 
 // is the request of this slot running and able to release cells when it ends?
 static bool can_release_cells(const server_slot_info & slot) {
-    if (!slot.is_processing || slot.audio_wait) {
-        return false;
-    }
-
-    // they drive their own decode loop and may stay open, nothing is gained by waiting for them
-    if (slot.task->type == SERVER_TASK_TYPE_TTS || slot.task->type == SERVER_TASK_TYPE_REALTIME) {
+    if (!slot.is_processing) {
         return false;
     }
 

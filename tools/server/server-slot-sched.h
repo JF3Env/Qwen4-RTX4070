@@ -236,7 +236,6 @@ struct server_slot_info {
     bool is_paused = false; // paused because the KV cache was full, its cells are freed
     bool is_alora = false;
     bool is_text_only = true; // the tokens can be replayed from the history, media chunks cannot
-    bool audio_wait = false;
     uint64_t preempt_epoch = 0; // number of released requests when it was paused
     int32_t n_preempt_tokens = 0; // tokens that a paused request has to recompute
 };

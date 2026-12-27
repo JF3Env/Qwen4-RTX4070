@@ -12,7 +12,6 @@
 #include <set>
 
 struct server_context_impl; // private implementation
-struct mtmd_helper_video_decoder; // see mtmd-helper.h
 
 struct server_context_meta {
     std::string build_info;
@@ -20,16 +19,9 @@ struct server_context_meta {
     std::set<std::string> model_aliases;
     std::set<std::string> model_tags;
     std::string model_path;
-    std::vector<std::string> model_output_modalities; // output modalities for GET /models
     bool has_mtmd;
     bool has_inp_image;
-    bool has_inp_audio;
     bool has_inp_video;
-    bool has_cap_chat;
-    bool has_cap_tts;
-    bool has_audio_stream; // realtime transcription, see mtmd_support_audio_stream()
-    std::vector<std::string> tts_voices; // predefined voices of the audio generation model
-    json json_ui_settings;
     int slot_n_ctx;
     int n_ubatch;
     enum llama_pooling_type pooling_type;
@@ -61,8 +53,6 @@ struct server_context_meta {
     std::string model_ftype;
 };
 
-using server_state_callback_t = std::function<void(server_state, json /* payload */)>;
-
 struct server_context {
     std::unique_ptr<server_context_impl> impl;
 
@@ -83,21 +73,11 @@ struct server_context {
     // not thread-safe, should only be used from the main thread
     llama_context * get_llama_context() const;
 
-    // get a new response reader, used by CLI application
-    server_response_reader get_response_reader();
-
     // get server metadata (read-only), can only be called after load_model()
     // not thread-safe, should only be used from the main thread
     server_context_meta get_meta() const;
 
-    // note: must be set before load_model() is called
-    void set_state_callback(server_state_callback_t callback);
-
-    // decode video with a custom decoder instead of ffmpeg, the decoder must outlive the server
-    // note: must be set before load_model() is called
-    void set_video_decoder(const mtmd_helper_video_decoder * decoder);
 };
-
 
 // forward declarations
 struct server_res_generator;
@@ -128,8 +108,6 @@ struct server_routes {
     server_http_context::handler_t post_control;
     server_http_context::handler_t post_responses_oai;
     server_http_context::handler_t post_responses_tok_oai;
-    server_http_context::handler_t post_transcriptions_oai;
-    server_http_context::ws_handler_t ws_realtime;
     server_http_context::handler_t post_anthropic_messages;
     server_http_context::handler_t post_anthropic_count_tokens;
     server_http_context::handler_t post_apply_template;
@@ -139,14 +117,8 @@ struct server_routes {
     server_http_context::handler_t post_embeddings;
     server_http_context::handler_t post_embeddings_oai;
     server_http_context::handler_t post_rerank;
-    server_http_context::handler_t post_tts;
-    server_http_context::handler_t post_speech_oai;
-    server_http_context::handler_t post_systemone;
     server_http_context::handler_t get_lora_adapters;
     server_http_context::handler_t post_lora_adapters;
-
-    // to be used in router mode
-    json get_model_info() const;
 
 private:
     std::unique_ptr<server_res_generator> handle_completions_impl(
@@ -161,7 +133,6 @@ private:
     std::unique_ptr<server_res_generator> handle_slots_erase(const server_http_req &, int id_slot);
     std::unique_ptr<server_res_generator> handle_embeddings_impl(const server_http_req & req, task_response_type res_type);
     std::unique_ptr<server_res_generator> handle_rerank_impl(const server_http_req & req);
-    std::unique_ptr<server_res_generator> handle_tts_impl(const server_http_req & req, json body);
     std::unique_ptr<server_res_generator> handle_count_tokens(const server_http_req & req, task_response_type res_type);
 
     // using unique_ptr to allow late initialization of const

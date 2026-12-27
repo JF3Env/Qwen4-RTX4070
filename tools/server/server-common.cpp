@@ -187,77 +187,12 @@ std::string get_media_marker(bool use_global) {
     return marker;
 }
 
-//
-// audio utils
-//
-
-std::string pcm_f32_to_s16(const float * samples, size_t n) {
-    std::string bytes(n * sizeof(int16_t), '\0');
-    for (size_t i = 0; i < n; i++) {
-        const int16_t v = (int16_t) std::lround(std::max(-1.0f, std::min(1.0f, samples[i])) * 32767.0f);
-        memcpy(&bytes[2 * i], &v, sizeof(v));
-    }
-    return bytes;
-}
-
-//
-// model output modalities
-//
-
-std::vector<std::string> server_model_output_modalities(common_decision_type decision_type, bool has_cap_chat, bool has_cap_tts) {
-    std::vector<std::string> out;
-    switch (decision_type) {
-        case COMMON_DECISION_TYPE_OPENJEV:
-        case COMMON_DECISION_TYPE_LEV:
-        case COMMON_DECISION_TYPE_KEV:
-        case COMMON_DECISION_TYPE_NIMBLE:
-        case COMMON_DECISION_TYPE_LAYA:
-        case COMMON_DECISION_TYPE_CLEF:
-        case COMMON_DECISION_TYPE_PPLX_DECIDER:
-        case COMMON_DECISION_TYPE_VLLM_DECISION2:
-        case COMMON_DECISION_TYPE_VLLM_D3:
-        case COMMON_DECISION_TYPE_LFM2_D1:
-        case COMMON_DECISION_TYPE_LFM2_D1_OMNI:
-        case COMMON_DECISION_TYPE_H2O_LIGHTNING:
-        case COMMON_DECISION_TYPE_NEMOTRON_DECISION:
-        case COMMON_DECISION_TYPE_MINICPM_OCR_JEV:
-        case COMMON_DECISION_TYPE_LFM3_D1:
-        case COMMON_DECISION_TYPE_LFM3_D1_OMNI:
-        case COMMON_DECISION_TYPE_CLEF_OMNI:
-            out = {"decisions"};
-            break;
-        case COMMON_DECISION_TYPE_GRANITE_SWITCH:
-            out = {"text", "decisions"};
-            break;
-        default:
-            // a tts-only model cannot generate text
-            if (has_cap_chat || !has_cap_tts) {
-                // fallback when there is no decision type or the metadata is bad
-                out = {"text"};
-            }
-            break;
-    }
-    if (has_cap_tts) {
-        out.push_back("audio");
-    }
-    return out;
-}
-
-std::vector<std::string> server_model_output_modalities(const llama_model * model, bool has_cap_chat, bool has_cap_tts) {
-    return server_model_output_modalities(common_get_decision_type(model), has_cap_chat, has_cap_tts);
-}
-
 json server_model_architecture_json(
         bool inp_image,
-        bool inp_audio,
-        bool inp_video,
-        const std::vector<std::string> & output_modalities) {
+        bool inp_video) {
     std::vector<std::string> input_modalities = {"text"};
     if (inp_image) {
         input_modalities.push_back("image");
-    }
-    if (inp_audio) {
-        input_modalities.push_back("audio");
     }
     if (inp_video) {
         input_modalities.push_back("video");
@@ -265,7 +200,7 @@ json server_model_architecture_json(
 
     return {
         {"input_modalities",  input_modalities},
-        {"output_modalities", output_modalities},
+        {"output_modalities", {"text"}},
     };
 }
 
@@ -629,7 +564,7 @@ void server_tokens::push_back(llama_token tok) {
 
 void server_tokens::push_back(const mtmd_input_chunk * chunk) {
     auto type = mtmd_input_chunk_get_type(chunk);
-    if (type == MTMD_INPUT_CHUNK_TYPE_IMAGE || type == MTMD_INPUT_CHUNK_TYPE_AUDIO) {
+    if (type == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
         GGML_ASSERT(has_mtmd);
         const size_t n_tokens = mtmd_input_chunk_get_n_tokens(chunk);
         size_t start_idx = tokens.size();
@@ -651,7 +586,7 @@ void server_tokens::push_back(const mtmd_input_chunk * chunk) {
 
 void server_tokens::push_back_placeholder(const mtmd_input_chunk * chunk) {
     auto type = mtmd_input_chunk_get_type(chunk);
-    if (type == MTMD_INPUT_CHUNK_TYPE_IMAGE || type == MTMD_INPUT_CHUNK_TYPE_AUDIO) {
+    if (type == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
         GGML_ASSERT(has_mtmd);
         mtmd::input_chunk_ptr new_chunk(mtmd_input_chunk_get_placeholder(chunk));
         GGML_ASSERT(new_chunk != nullptr && "failed to create placeholder chunk");
@@ -1083,7 +1018,7 @@ static void load_mtmd_bitmaps(
     for (auto & file : files) {
         auto out = mtmd_helper_bitmap_init_from_buf(mctx, file.data(), file.size(), is_placeholder, init_opt);
         if (!out.bitmap) {
-            throw std::runtime_error("Failed to load image or audio file");
+            throw std::runtime_error("Failed to load image file");
         }
         bitmaps.entries.emplace_back(out.bitmap);
         if (out.video_ctx) {
@@ -1409,7 +1344,7 @@ void handle_media(
         out_files.push_back(data);
 
     } else if (string_starts_with(url, "data:")) {
-        // try to decode base64 image, video, or audio
+        // try to decode base64 image or video
         std::vector<std::string> parts = string_split<std::string>(url, /*separator*/ ',');
         if (parts.size() != 2) {
             throw std::invalid_argument("Invalid uri-encoded base64 value");
@@ -1454,21 +1389,6 @@ static void oaicompat_content_load_media(json & content, const server_chat_param
             p["type"] = "media_marker";
             p["text"] = marker;
             p.erase("image_url");
-
-        } else if (type == "input_audio") {
-            if (!opt.allow_audio) {
-                throw std::runtime_error("audio input is not supported - hint: if this is unexpected, you may need to provide the mmproj");
-            }
-
-            // note: don't need to validate "format", it's redundant
-            json input_audio = json_value(p, "input_audio", json::object());
-            std::string url  = json_value(input_audio, "data",
-                                    json_value(input_audio, "url", std::string()));
-            handle_media(out_files, url, opt.media_path, opt.media_allow_private_urls);
-
-            p["type"] = "media_marker";
-            p["text"] = marker;
-            p.erase("input_audio");
 
         } else if (type == "input_video" || type == "video_url") {
             if (!opt.allow_video) {
@@ -1981,7 +1901,6 @@ json format_response_rerank(
     return res;
 }
 
-
 //
 // other utils
 //
@@ -2369,210 +2288,6 @@ server_tokens format_prompt_rerank(
     return result;
 }
 
-//
-// server_subproc
-//
-
-FILE * server_reserve_stdout() {
-    fflush(stdout);
-    // the reserved stream is not inherited, grandchildren get stdout and stderr of their own
-#ifdef _WIN32
-    int fd = _dup(_fileno(stdout));
-    GGML_ASSERT(fd >= 0);
-    SetHandleInformation((HANDLE) _get_osfhandle(fd), HANDLE_FLAG_INHERIT, 0);
-    _dup2(_fileno(stderr), _fileno(stdout));
-    SetStdHandle(STD_OUTPUT_HANDLE, GetStdHandle(STD_ERROR_HANDLE));
-    FILE * f = _fdopen(fd, "w");
-#else
-    int fd = fcntl(fileno(stdout), F_DUPFD_CLOEXEC, 0);
-    GGML_ASSERT(fd >= 0);
-    dup2(fileno(stderr), fileno(stdout));
-    FILE * f = fdopen(fd, "w");
-#endif
-    GGML_ASSERT(f);
-    return f;
-}
-
-bool server_subproc::has_output() {
-    FILE * files[SERVER_SUBPROC_STREAMS] = { sproc.stdout_file(), sproc.stderr_file() };
-    for (int i = 0; i < SERVER_SUBPROC_STREAMS; i++) {
-        if (out_handles[i] >= 0) {
-            continue;
-        }
-        if (!files[i]) {
-            return false;
-        }
-#ifdef _WIN32
-        HANDLE h = (HANDLE) _get_osfhandle(_fileno(files[i]));
-        if (h == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-        out_handles[i] = (intptr_t) h;
-#else
-        int fd = fileno(files[i]);
-        if (fd < 0) {
-            return false;
-        }
-        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-        out_handles[i] = fd;
-#endif
-    }
-    return true;
-}
-
-bool server_subproc::output_closed() const {
-    return out_closed[SERVER_SUBPROC_STDOUT] && out_closed[SERVER_SUBPROC_STDERR];
-}
-
-int server_subproc::read_output(server_subproc_stream stream, char * buf, size_t len) {
-    if (out_closed[stream]) {
-        return -1;
-    }
-    if (!has_output()) {
-        out_closed[stream] = true;
-        return -1;
-    }
-#ifdef _WIN32
-    HANDLE h     = (HANDLE) out_handles[stream];
-    DWORD  avail = 0;
-    if (!PeekNamedPipe(h, NULL, 0, NULL, &avail, NULL)) {
-        out_closed[stream] = true; // pipe broken, child gone
-        return -1;
-    }
-    if (avail == 0) {
-        return 0;
-    }
-    DWORD to_read = avail < (DWORD) len ? avail : (DWORD) len;
-    DWORD got     = 0;
-    if (!ReadFile(h, buf, to_read, &got, NULL) || got == 0) {
-        out_closed[stream] = true;
-        return -1;
-    }
-    return (int) got;
-#else
-    while (true) {
-        ssize_t r = read((int) out_handles[stream], buf, len);
-        if (r > 0) {
-            return (int) r;
-        }
-        if (r < 0 && errno == EINTR) {
-            continue;
-        }
-        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            return 0;
-        }
-        out_closed[stream] = true; // EOF or error
-        return -1;
-    }
-#endif
-}
-
-server_fd_waiter::server_fd_waiter() {
-#ifndef _WIN32
-    int fds[2];
-    GGML_ASSERT(pipe(fds) == 0);
-    for (int fd : fds) {
-        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-    }
-    wake_fd[0] = fds[0];
-    wake_fd[1] = fds[1];
-#endif
-}
-
-server_fd_waiter::~server_fd_waiter() {
-#ifndef _WIN32
-    close((int) wake_fd[0]);
-    close((int) wake_fd[1]);
-#endif
-}
-
-void server_fd_waiter::wake() {
-#ifndef _WIN32
-    char c = 1;
-    (void) !write((int) wake_fd[1], &c, 1);
-#endif
-}
-
-void server_signal_notify(server_fd_waiter & waiter, std::atomic<int> & received, int sig) {
-    const int saved_errno = errno; // write() in wake() may change it
-    received.store(sig);
-    waiter.wake();
-    errno = saved_errno;
-}
-
-void server_signal_exit(const char * msg) {
-#ifdef _WIN32
-    fputs(msg, stderr);
-#else
-    (void) !write(STDERR_FILENO, msg, strlen(msg));
-#endif
-    std::_Exit(1);
-}
-
-void server_fd_waiter::wait(const std::vector<server_subproc *> & procs, std::vector<bool> & ready, int64_t timeout_ms) {
-    ready.assign(procs.size(), false);
-#ifdef _WIN32
-    // no waitable wait exists for anonymous pipes, so poll them in 50 ms steps
-    bool any = false;
-    for (size_t i = 0; i < procs.size(); i++) {
-        server_subproc * p = procs[i];
-        ready[i] = !p->has_output();
-        for (int s = 0; s < SERVER_SUBPROC_STREAMS && !ready[i]; s++) {
-            DWORD avail = 0;
-            if (!p->out_closed[s] && (!PeekNamedPipe((HANDLE) p->out_handles[s], NULL, 0, NULL, &avail, NULL) || avail > 0)) {
-                ready[i] = true; // data or broken pipe, read_output() tells which
-            }
-        }
-        any = any || ready[i];
-    }
-    if (!any) {
-        int64_t step = timeout_ms < 0 ? 50 : std::min<int64_t>(timeout_ms, 50);
-        std::this_thread::sleep_for(std::chrono::milliseconds(step));
-    }
-#else
-    std::vector<pollfd> pfds;
-    pfds.reserve(procs.size() * SERVER_SUBPROC_STREAMS + 1);
-    pfds.push_back({ (int) wake_fd[0], POLLIN, 0 });
-    for (auto * p : procs) {
-        const bool open = p->has_output();
-        for (int s = 0; s < SERVER_SUBPROC_STREAMS; s++) {
-            pfds.push_back({ open && !p->out_closed[s] ? (int) p->out_handles[s] : -1, POLLIN, 0 }); // poll() skips negative fds
-        }
-    }
-    int timeout = timeout_ms < 0 ? -1 : (int) std::min<int64_t>(timeout_ms, std::numeric_limits<int>::max());
-    int r = poll(pfds.data(), pfds.size(), timeout);
-    if (r < 0 && errno != EINTR) {
-        LOG_ERR("%s: poll() failed: %s\n", __func__, strerror(errno));
-    }
-    if (pfds[0].revents) {
-        char buf[64];
-        while (read((int) wake_fd[0], buf, sizeof(buf)) > 0) {}
-    }
-    for (size_t i = 0; i < procs.size(); i++) {
-        ready[i] = !procs[i]->has_output();
-        for (int s = 0; s < SERVER_SUBPROC_STREAMS; s++) {
-            ready[i] = ready[i] || pfds[1 + i * SERVER_SUBPROC_STREAMS + s].revents != 0;
-        }
-    }
-#endif
-}
-
-//
-// server_role
-//
-
-server_role::server_role() {
-    if (is_managed_by_router()) {
-        cmd_out = server_reserve_stdout();
-    }
-}
-
-server_role::~server_role() {
-    if (cmd_out) {
-        fclose(cmd_out);
-    }
-}
-
 std::string server_get_model_name(const common_params & params) {
     if (!params.model_alias.empty()) {
         // backward compat: use first alias as model name
@@ -2587,49 +2302,4 @@ std::string server_get_model_name(const common_params & params) {
     }
     // fallback: derive model name from file name
     return std::filesystem::path(params.model.path).filename().string();
-}
-
-bool server_role::is_managed_by_router() {
-    return std::getenv(SERVER_ENV_ROUTER_PORT) != nullptr;
-}
-
-server_role_type server_role::get_role() {
-    const char * role = std::getenv(SERVER_ENV_CHILD_ROLE);
-    return server_role_type_from_str(role ? role : "");
-}
-
-std::thread server_role::setup(const std::function<void(int)> & shutdown_handler) {
-    // setup thread for monitoring stdin
-    return std::thread([shutdown_handler]() {
-        // wait for EOF on stdin
-        SRV_INF("%s", "child server monitoring thread started, waiting for EOF on stdin...\n");
-        bool eof = false;
-        while (true) {
-            std::string line;
-            if (!std::getline(std::cin, line)) {
-                // EOF detected, that means the router server is unexpectedly exit or killed
-                eof = true;
-                break;
-            }
-            if (line.find(CMD_ROUTER_TO_CHILD_EXIT) != std::string::npos) {
-                SRV_INF("%s", "exit command received, exiting...\n");
-                shutdown_handler(0);
-                break;
-            }
-        }
-        if (eof) {
-            SRV_INF("%s", "EOF on stdin detected, forcing shutdown...\n");
-            exit(1);
-        }
-    });
-}
-
-void server_role::notify_to_router(const std::string & state, const json & payload) {
-    json data = {
-        {"state", state},
-        {"payload", payload},
-    };
-    std::lock_guard<std::mutex> lk(mtx_stdout);
-    fprintf(cmd_out, "%s%s\n", CMD_CHILD_TO_ROUTER_STATE, safe_json_to_str(data).c_str());
-    fflush(cmd_out);
 }

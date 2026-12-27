@@ -330,8 +330,6 @@ json server_task_result_cmpl_final::to_json() {
             return stream ? to_json_oaicompat_chat_stream() : to_json_oaicompat_chat();
         case TASK_RESPONSE_TYPE_OAI_RESP:
             return stream ? to_json_oaicompat_resp_stream() : to_json_oaicompat_resp();
-        case TASK_RESPONSE_TYPE_OAI_ASR:
-            return to_json_oaicompat_asr();
         case TASK_RESPONSE_TYPE_ANTHROPIC:
             return stream ? to_json_anthropic_stream() : to_json_anthropic();
         default:
@@ -789,21 +787,6 @@ json server_task_result_cmpl_final::to_json_oaicompat_resp_stream() {
     return server_sent_events;
 }
 
-json server_task_result_cmpl_final::to_json_oaicompat_asr() {
-    json event = json {
-        {"type",  "transcript.text.done"},
-        {"text",  string_lstrip_space(oaicompat_msg.content)},
-        {"usage", json {
-            {"type",         "tokens"},
-            {"input_tokens",  n_prompt_tokens},
-            {"output_tokens", n_decoded},
-            {"total_tokens",  n_decoded + n_prompt_tokens},
-            {"input_tokens_details", json { {"cached_tokens", n_prompt_tokens_cache} }},
-        }},
-    };
-    return event;
-}
-
 json server_task_result_cmpl_final::to_json_anthropic() {
     std::string stop_reason = "max_tokens";
     if (stop == STOP_TYPE_WORD || stop == STOP_TYPE_EOS) {
@@ -1079,7 +1062,6 @@ void server_task_result_cmpl_partial::update(task_result_state & state) {
     // Copy current state for use in to_json_*() (reflects state BEFORE this chunk)
     thinking_block_started = state.thinking_block_started;
     text_block_started     = state.text_block_started;
-    asr_text_started       = state.asr_text_started;
 
     oai_resp_created       = state.oai_resp_created;
     oai_resp_id            = state.oai_resp_id;
@@ -1102,9 +1084,6 @@ void server_task_result_cmpl_partial::update(task_result_state & state) {
         if (!diff.content_delta.empty() && !state.text_block_started) {
             state.text_block_started = true;
         }
-        if (!string_lstrip_space(diff.content_delta).empty()) {
-            state.asr_text_started = true;
-        }
         if (!diff.tool_call_delta.name.empty()) {
             state.oai_resp_fc_id = diff.tool_call_delta.id;
         }
@@ -1125,8 +1104,6 @@ json server_task_result_cmpl_partial::to_json() {
             return to_json_oaicompat_chat();
         case TASK_RESPONSE_TYPE_OAI_RESP:
             return to_json_oaicompat_resp();
-        case TASK_RESPONSE_TYPE_OAI_ASR:
-            return to_json_oaicompat_asr();
         case TASK_RESPONSE_TYPE_ANTHROPIC:
             return to_json_anthropic();
         default:
@@ -1411,24 +1388,6 @@ json server_task_result_cmpl_partial::to_json_oaicompat_resp() {
     return events;
 }
 
-json server_task_result_cmpl_partial::to_json_oaicompat_asr() {
-    // only the parsed content is the transcript, e.g. the "language XXX" prefix of Qwen3-ASR is reasoning
-    json events = json::array();
-    bool started = asr_text_started;
-    for (const auto & diff : oaicompat_msg_diffs) {
-        // no leading space in the transcript
-        const std::string delta = started ? diff.content_delta : string_lstrip_space(diff.content_delta);
-        if (!delta.empty()) {
-            events.push_back({
-                {"type", "transcript.text.delta"},
-                {"delta", delta},
-            });
-            started = true;
-        }
-    }
-    return events;
-}
-
 json server_task_result_cmpl_partial::to_json_anthropic() {
     json events = json::array();
     bool first = (n_decoded == 1);
@@ -1599,38 +1558,6 @@ json server_task_result_rerank::to_json() {
     return json {
         {"index",            index},
         {"score",            score},
-        {"tokens_evaluated", n_tokens},
-    };
-}
-
-//
-// server_task_result_tts
-//
-json server_task_result_realtime::to_json() {
-    return json {
-        {"text",          content.text},
-        {"n_samples",     audio.size()},
-        {"response_done", response_done},
-        {"cancelled",     cancelled},
-        {"n_decoded",     n_decoded},
-    };
-}
-
-json server_task_result_tts::to_json() {
-    return json {
-        {"sample_rate", sample_rate},
-        {"n_bytes",     audio.size()},
-        {"final",       final},
-    };
-}
-
-//
-// server_task_result_decision
-//
-json server_task_result_decision::to_json() {
-    return json {
-        {"index",            index},
-        {"scores",           scores},
         {"tokens_evaluated", n_tokens},
     };
 }

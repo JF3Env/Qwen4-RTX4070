@@ -12,15 +12,11 @@
 #include "server-common.h"
 #include "mtmd-helper.h"
 
-
 enum server_task_type {
     SERVER_TASK_TYPE_COMPLETION,
     SERVER_TASK_TYPE_EMBEDDING,
     SERVER_TASK_TYPE_RERANK,
-    SERVER_TASK_TYPE_DECISION,
     SERVER_TASK_TYPE_INFILL,
-    SERVER_TASK_TYPE_TRANSCRIBE_RT,
-    SERVER_TASK_TYPE_REALTIME, // a conversation over /v1/realtime, see server-realtime.cpp
     SERVER_TASK_TYPE_CANCEL,
     SERVER_TASK_TYPE_CONTROL,
     SERVER_TASK_TYPE_NEXT_RESPONSE,
@@ -31,7 +27,6 @@ enum server_task_type {
     SERVER_TASK_TYPE_SLOT_ERASE,
     SERVER_TASK_TYPE_GET_LORA,
     SERVER_TASK_TYPE_SET_LORA,
-    SERVER_TASK_TYPE_TTS,
 };
 
 // TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
@@ -40,7 +35,6 @@ enum task_response_type {
     TASK_RESPONSE_TYPE_OAI_CHAT,
     TASK_RESPONSE_TYPE_OAI_CMPL,
     TASK_RESPONSE_TYPE_OAI_RESP,
-    TASK_RESPONSE_TYPE_OAI_ASR, // transcriptions API
     TASK_RESPONSE_TYPE_OAI_EMBD,
     TASK_RESPONSE_TYPE_ANTHROPIC,
 };
@@ -58,23 +52,6 @@ enum stop_type {
 enum server_control_action {
     SERVER_CONTROL_ACTION_NONE,
     SERVER_CONTROL_ACTION_REASONING_END,
-    SERVER_CONTROL_ACTION_AUDIO_APPEND, // push control_audio into the slot's audio stream
-    SERVER_CONTROL_ACTION_AUDIO_COMMIT, // flush the audio stream, more audio can follow
-    SERVER_CONTROL_ACTION_AUDIO_END,    // flush the audio stream and end it
-    // realtime conversations (SERVER_TASK_TYPE_REALTIME), applied in order with the audio actions
-    SERVER_CONTROL_ACTION_TEXT_APPEND,     // append control_text to the conversation
-    SERVER_CONTROL_ACTION_RESPONSE_CREATE, // generate after control_text, see control_response
-    SERVER_CONTROL_ACTION_RESPONSE_CANCEL, // stop the response being generated
-    SERVER_CONTROL_ACTION_CLEAR,           // drop the conversation
-};
-
-// a response of a realtime conversation
-struct server_control_response {
-    mtmd_helper_gen_audio_out_mode out_mode  = MTMD_HELPER_GEN_AUDIO_OUT_AUTO;
-    common_params_sampling         sampling;       // of the text tokens: tool call grammar and preserved tokens
-    int32_t                        n_predict = -1; // text tokens and audio frames, -1: until the context is full
-    std::string                    lang;           // empty: model default
-    std::string                    voice;          // empty: model default
 };
 
 struct task_params {
@@ -117,9 +94,6 @@ struct task_params {
     // realtime control (SERVER_TASK_TYPE_CONTROL)
     server_control_action control_action = SERVER_CONTROL_ACTION_NONE;
     std::string           control_cmpl_id;
-    std::vector<float>    control_audio; // PCM F32 samples for SERVER_CONTROL_ACTION_AUDIO_APPEND
-    std::string           control_text;  // raw text, special tokens are parsed
-    server_control_response control_response;
 
     // reported in generation_settings, parsing itself is owned by the chat session
     common_chat_format      chat_format      = COMMON_CHAT_FORMAT_CONTENT_ONLY;
@@ -148,9 +122,6 @@ struct task_result_state {
     // track output item / content block state across chunks
     bool thinking_block_started = false;
     bool text_block_started = false;
-
-    // transcriptions API: true if a non-space char was sent
-    bool asr_text_started = false;
 
     // for OpenAI Responses streaming API
     bool oai_resp_created = false;
@@ -191,12 +162,6 @@ struct server_task {
     task_params   params;
     server_tokens tokens;
 
-    // only used by CLI, this allow tokenizing CLI inputs on server side
-    // we need this because mtmd_context and vocab are not accessible outside of server_context
-    bool                    cli = false;
-    std::string             cli_prompt;
-    std::vector<raw_buffer> cli_files;
-
     server_task_type type;
 
     // used by SERVER_TASK_TYPE_SLOT_SAVE, SERVER_TASK_TYPE_SLOT_RESTORE, SERVER_TASK_TYPE_SLOT_ERASE
@@ -210,46 +175,6 @@ struct server_task {
     // used by SERVER_TASK_TYPE_METRICS
     bool metrics_reset_bucket = false;
 
-    // used by SERVER_TASK_TYPE_DECISION
-    // where to read the model output of each option, exactly one of the two lists is used
-    struct decision {
-        std::vector<llama_token> labels;       // logits of these tokens, at the last prompt token
-        std::vector<int32_t>     label_groups; // if set, number of labels per output, the output is their max
-        std::vector<int32_t>     label_pos;    // if set, prompt position of each output, else the last token
-        std::vector<int32_t>     markers;      // embeddings[column] at these prompt positions
-        int32_t                  column = 0;
-        // if set, embeddings is [q | k], and the output is instead the scaled dot product of q[pointer] and k[marker]
-        int32_t                  pointer = -1;
-        // if set, the prompt must be the only sequence of its batch
-        bool                     no_batching = false;
-
-        // if set, the outputs are the pooled embeddings of the sequence, one score per class
-        bool                     pooled = false;
-
-        // first prompt position that is read, -1 if none
-        int32_t pos_first() const {
-            int32_t pos = pointer;
-            for (const int32_t marker : markers) {
-                pos = pos < 0 ? marker : std::min(pos, marker);
-            }
-            for (size_t i = 0; i < span.size(); i++) {
-                if (span[i] != 0) {
-                    return pos < 0 ? (int32_t) i : std::min(pos, (int32_t) i);
-                }
-            }
-            return pos;
-        }
-
-        // joint head: span id of each prompt token, see llama_batch_ext_set_pool_span()
-        std::vector<int32_t> span;
-        // llama_pool_span_type of span k at index k - 1
-        std::vector<int32_t> span_types;
-
-        // one value per prompt token, see llama_batch_ext_set_attn_scope()
-        std::vector<int32_t> attn_scope;
-    };
-    decision decision;
-
     // used by SERVER_TASK_TYPE_EMBEDDING with pool_groups
     struct pool {
         std::vector<int32_t>              span;   // span id of each prompt token, 0 = none, see llama_batch_ext_set_pool_span()
@@ -259,9 +184,6 @@ struct server_task {
 
     // used by SERVER_TASK_TYPE_SET_LORA
     std::map<int, float> set_lora; // mapping adapter ID -> scale
-
-    // used by SERVER_TASK_TYPE_TTS
-    mtmd_helper::gen_audio::inp tts_inp;
 
     server_task() = default;
 
@@ -276,8 +198,6 @@ struct server_task {
             case SERVER_TASK_TYPE_EMBEDDING:
             case SERVER_TASK_TYPE_RERANK:
                 return true;
-            case SERVER_TASK_TYPE_DECISION:
-                return !decision.markers.empty() || !decision.span.empty() || decision.pooled;
             default:
                 return false;
         }
@@ -287,10 +207,7 @@ struct server_task {
         switch (type) {
             case SERVER_TASK_TYPE_COMPLETION:
             case SERVER_TASK_TYPE_INFILL:
-            case SERVER_TASK_TYPE_TRANSCRIBE_RT:
                 return true;
-            case SERVER_TASK_TYPE_DECISION:
-                return !decision.labels.empty();
             default:
                 return false;
         }
@@ -300,8 +217,6 @@ struct server_task {
         switch (type) {
             case SERVER_TASK_TYPE_COMPLETION:
             case SERVER_TASK_TYPE_INFILL:
-            case SERVER_TASK_TYPE_TTS:
-            case SERVER_TASK_TYPE_TRANSCRIBE_RT:
                 return true;
             default:
                 return false;
@@ -490,8 +405,6 @@ struct server_task_result_cmpl_final : server_task_result {
 
     json to_json_oaicompat_resp_stream();
 
-    json to_json_oaicompat_asr();
-
     json to_json_anthropic();
 
     json to_json_anthropic_stream();
@@ -509,7 +422,6 @@ struct server_task_result_cmpl_partial : server_task_result {
     bool is_progress = false;
     bool is_begin = false; // whether to send 200 status to HTTP client (begin of SSE stream)
                            // ref: https://github.com/ggml-org/llama.cpp/pull/23884
-    bool audio_commit_drained = false; // realtime: non-final commit has fully decoded
     completion_token_output prob_output;
     server_slot_stats stats;
     result_prompt_progress progress;
@@ -525,7 +437,6 @@ struct server_task_result_cmpl_partial : server_task_result {
     // Streaming state copied from task_result_state for this chunk
     bool thinking_block_started = false;
     bool text_block_started     = false;
-    bool asr_text_started       = false;
 
     // for OpenAI Responses API
     bool oai_resp_created = false;
@@ -553,8 +464,6 @@ struct server_task_result_cmpl_partial : server_task_result {
 
     json to_json_oaicompat_resp();
 
-    json to_json_oaicompat_asr();
-
     json to_json_anthropic();
 };
 
@@ -573,41 +482,8 @@ struct server_task_result_embd : server_task_result {
     json to_json_oaicompat();
 };
 
-// one event of a realtime conversation: text and audio of the response being generated, or its end
-struct server_task_result_realtime : server_task_result {
-    common_chat_input  content;             // the text with its token
-    std::vector<float> audio;               // PCM F32 at the sample rate of mtmd_gen_audio_get_info()
-    bool               response_done = false;
-    bool               cancelled     = false;
-    int32_t            n_decoded     = 0;
-
-    virtual bool is_stop() override {
-        return false; // the session ends when the client leaves, the task is cancelled then
-    }
-
-    virtual json to_json() override;
-};
-
-struct server_task_result_tts : server_task_result {
-    std::string audio; // raw bytes for this chunk (WAV or PCM, per request's out_type)
-    int32_t     sample_rate = 0;
-    bool        final = false; // true for the last chunk of a request
-
-    virtual bool is_stop() override { return final; }
-
-    virtual json to_json() override;
-};
-
 struct server_task_result_rerank : server_task_result {
     float score = -1e6;
-
-    int32_t n_tokens;
-
-    virtual json to_json() override;
-};
-
-struct server_task_result_decision : server_task_result {
-    std::vector<float> scores; // one raw model output per option
 
     int32_t n_tokens;
 

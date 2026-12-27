@@ -113,26 +113,8 @@ std::string gen_tool_call_id();
 std::string get_media_marker(bool use_global = true);
 
 //
-// audio utils
-//
-
-// float samples to signed 16-bit PCM bytes, clamped to [-1, 1]
-std::string pcm_f32_to_s16(const float * samples, size_t n);
-
-//
-// model output modalities
-//
-
-// output modalities for architecture.output_modalities in GET /models
-// has_cap_chat: false for a tts-only model, has_cap_tts: the model can generate audio
-std::vector<std::string> server_model_output_modalities(common_decision_type decision_type, bool has_cap_chat, bool has_cap_tts);
-// same, with the decision type read from a loaded model
-std::vector<std::string> server_model_output_modalities(const llama_model * model, bool has_cap_chat, bool has_cap_tts);
-
-// architecture object of GET /models; shared by the direct server and the router
 json server_model_architecture_json(
         bool inp_image,
-        bool inp_audio,
         bool inp_video,
         const std::vector<std::string> & output_modalities);
 
@@ -232,7 +214,7 @@ public:
     // will create a copy of the chunk if it contains non-text data
     void push_back(const mtmd_input_chunk * chunk);
 
-    // same as push_back, but media chunks are stored as placeholders (no image/audio data)
+    // same as push_back, but media chunks are stored as placeholders (no image data)
     // only use this if the chunk will never be encoded again (e.g. it is already in the KV cache)
     void push_back_placeholder(const mtmd_input_chunk * chunk);
 
@@ -279,7 +261,6 @@ public:
 
     server_tokens clone() const;
 };
-
 
 //
 // tokenizer and input processing utils
@@ -388,7 +369,6 @@ struct server_chat_params {
     std::map<std::string, std::string> chat_template_kwargs; // mapping key --> json value
     common_chat_templates_ptr tmpls;
     bool allow_image;
-    bool allow_audio;
     bool allow_video;
     bool enable_thinking = true;
     int  reasoning_budget = -1;
@@ -755,173 +735,5 @@ struct server_pipe {
     }
 };
 
-// a child server writes its state commands to stdout and its logs to stderr
-enum server_subproc_stream {
-    SERVER_SUBPROC_STDOUT,
-    SERVER_SUBPROC_STDERR,
-    SERVER_SUBPROC_STREAMS,
-};
-
-// gives the current stdout to the caller as a stream of its own, and sends everything else written to stdout to stderr
-FILE * server_reserve_stdout();
-
-struct server_subproc;
-
-// wait until one of a set of children has output, wake() is called, or a timeout passes
-struct server_fd_waiter {
-    server_fd_waiter();
-    ~server_fd_waiter();
-
-    // thread-safe and async-signal-safe; on Windows this is a no-op, wait() returns within 50 ms anyway
-    void wake();
-
-    // timeout_ms < 0 waits until data or wake(); ready[i] is set for each child with data on an open pipe (or a broken pipe)
-    void wait(const std::vector<server_subproc *> & procs, std::vector<bool> & ready, int64_t timeout_ms);
-
-private:
-#ifndef _WIN32
-    intptr_t wake_fd[2] = { -1, -1 }; // POSIX self-pipe
-#endif
-};
-
-// async-signal-safe helpers, to be used inside a signal handler
-
-// store sig to received, then wake up the waiter
-void server_signal_notify(server_fd_waiter & waiter, std::atomic<int> & received, int sig);
-
-// print msg to stderr, then exit without running the exit handlers
-[[noreturn]] void server_signal_exit(const char * msg);
-
-// wrapper around common_subproc to manage a child server process
-// mainly used by router mode
-struct server_subproc {
-    common_subproc sproc;
-    std::atomic<bool> stopped{false}; // set by the monitor once the process exited and was reaped
-
-    bool is_alive() { return sproc.alive(); }
-    void terminate() { sproc.terminate(); }
-    int  join() { return sproc.join(); }
-
-    // true if both output pipes of the child are available (call after create())
-    bool has_output();
-
-    // true once both output pipes are closed
-    bool output_closed() const;
-
-    // non-blocking read from one output pipe
-    // returns the number of bytes read, 0 when nothing is available, -1 when the pipe is closed or broken
-    int read_output(server_subproc_stream stream, char * buf, size_t len);
-
-    using waiter = server_fd_waiter;
-
-private:
-    friend struct server_fd_waiter;
-
-    intptr_t out_handles[SERVER_SUBPROC_STREAMS] = { -1, -1 }; // fd on POSIX, HANDLE on Windows; taken lazily from sproc
-    bool     out_closed [SERVER_SUBPROC_STREAMS] = { false, false };
-};
-
-//
-// router <-> child protocol
-//
-
-// what this llama-server process does. a router spawns the other roles as child processes
-// and talks to them over their stdin/stdout
-enum server_role_type {
-    SERVER_ROLE_ROUTER,   // no model: lists the models, spawns instances on demand and proxies requests to them
-    SERVER_ROLE_INSTANCE, // serves one model, standalone or as a child of a router
-    SERVER_ROLE_DOWNLOAD, // child of a router: download a model, report the progress, exit
-    SERVER_ROLE_MEASURE,  // child of a router: report the memory the model needs without loading it, exit
-};
-
-static inline const char * server_role_type_to_str(server_role_type role) {
-    switch (role) {
-        case SERVER_ROLE_ROUTER:   return "router";
-        case SERVER_ROLE_INSTANCE: return "instance";
-        case SERVER_ROLE_DOWNLOAD: return "download";
-        case SERVER_ROLE_MEASURE:  return "measure";
-        default: GGML_ASSERT(false && "invalid server_role_type");
-    }
-}
-
-// the role a router asks of a child; anything it does not name is an instance
-static inline server_role_type server_role_type_from_str(const std::string & str) {
-    if (str == "download") {
-        return SERVER_ROLE_DOWNLOAD;
-    }
-    if (str == "measure") {
-        return SERVER_ROLE_MEASURE;
-    }
-    return SERVER_ROLE_INSTANCE;
-}
-
-// set by the router in the environment of every child
-#define SERVER_ENV_ROUTER_PORT "LLAMA_SERVER_ROUTER_PORT" // its presence makes the process a child
-#define SERVER_ENV_CHILD_ROLE  "LLAMA_SERVER_CHILD_ROLE"  // server_role_type_to_str(), an instance when unset
-
-// lines on the child's stdin (router -> child) and stdout (child -> router),
-// see server_role::setup() and server_role::notify_to_router()
-#define CMD_ROUTER_TO_CHILD_EXIT  "cmd_router_to_child:exit"
-#define CMD_CHILD_TO_ROUTER_STATE "cmd_child_to_router:state:" // followed by json string
-
-// address a child binds to: the router may listen on 0.0.0.0, but reaches its children locally
-// ref: https://github.com/ggml-org/llama.cpp/issues/17862
-#define CHILD_ADDR "127.0.0.1"
-
-// the states a child reports to the router
-enum server_state {
-    SERVER_STATE_DOWNLOADING,
-    SERVER_STATE_MEASURING, // sent by a measure child, see server_run_measure
-    SERVER_STATE_LOADING,
-    SERVER_STATE_READY,
-    SERVER_STATE_SLEEPING,
-};
-
-static inline std::string server_state_to_str(server_state state) {
-    switch (state) {
-        case SERVER_STATE_DOWNLOADING: return "downloading";
-        case SERVER_STATE_MEASURING:   return "measuring";
-        case SERVER_STATE_LOADING:     return "loading";
-        case SERVER_STATE_READY:       return "ready";
-        case SERVER_STATE_SLEEPING:    return "sleeping";
-        default: GGML_ASSERT(false && "invalid server_state");
-    }
-}
-
-static inline server_state server_state_from_str(const std::string & str) {
-    if (str == "downloading") return SERVER_STATE_DOWNLOADING;
-    if (str == "measuring")   return SERVER_STATE_MEASURING;
-    if (str == "loading")     return SERVER_STATE_LOADING;
-    if (str == "ready")       return SERVER_STATE_READY;
-    if (str == "sleeping")    return SERVER_STATE_SLEEPING;
-    GGML_ASSERT(false && "invalid server_state string");
-}
-
 // the model name reported by the server: the first alias, else the model's repo or path
 std::string server_get_model_name(const common_params & params);
-
-// the role of this process and, when it is a child of a router, its side of the protocol
-struct server_role {
-    // serializes the notify_to_router writes
-    std::mutex mtx_stdout;
-
-    // in a child, keeps stdout for the commands to the router, so it is created before anything is written;
-    // everything else written to stdout goes to stderr with the logs
-    server_role();
-    ~server_role();
-
-    // true if the current process was spawned by a router
-    bool is_managed_by_router();
-    server_role_type get_role();
-
-    // register the shutdown_handler to be called by the router
-    // return the monitoring thread (to be joined by the caller)
-    std::thread setup(const std::function<void(int)> & shutdown_handler);
-
-    // notify router server for status changes (e.g. loading, downloading, sleeping, etc.)
-    // message will be handled by server_models::handle_child_state() on the router side
-    void notify_to_router(const std::string & state_name, const json & payload);
-
-private:
-    FILE * cmd_out = nullptr; // the stdout the router reads the commands from
-};

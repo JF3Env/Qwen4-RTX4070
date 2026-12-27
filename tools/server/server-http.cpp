@@ -169,49 +169,10 @@ static bool request_origin_is_allowed(const std::string & cors_origins, const ht
     return true;
 }
 
-// For Google Cloud Platform deployment compatibility
-struct gcp_params {
-    bool enabled;
-    std::string path_health;
-    std::string path_predict;
-    int port;
-
-    // Ref: https://docs.cloud.google.com/vertex-ai/docs/predictions/custom-container-requirements#aip-variables
-    gcp_params() {
-        enabled = getenv("AIP_MODE", "") == "PREDICTION";
-        path_health = getenv("AIP_HEALTH_ROUTE", "", true); // default: using the route defined in server.cpp
-        path_predict = getenv("AIP_PREDICT_ROUTE", "/predict", true);
-        port = std::stoi(getenv("AIP_HTTP_PORT", "8080"));
-    }
-
-    static std::string getenv(const char * name, const std::string & default_value, bool ensure_leading_slash = false) {
-        const auto * value = std::getenv(name);
-        if (value == nullptr || value[0] == '\0') {
-            return default_value;
-        }
-        std::string val = value;
-        if (ensure_leading_slash && !val.empty() && val[0] != '/') {
-            val.insert(val.begin(), '/');
-        }
-        return val;
-    }
-};
-
 bool server_http_context::init(const common_params & params) {
-    const gcp_params gcp;
 
     path_prefix = params.api_prefix;
     port = params.port;
-
-    if (gcp.enabled) {
-        SRV_TRC("Google Cloud Platform compat: health route = %s, predict route = %s, port = %d\n", gcp.path_health.c_str(), gcp.path_predict.c_str(), gcp.port);
-
-        if (port != gcp.port) {
-            SRV_WRN("Google Cloud Platform compat: overriding server port %d with AIP_HTTP_PORT %d\n", port, gcp.port);
-        }
-
-        port = gcp.port;
-    }
 
     pimpl->hosts = params.hostnames;
     size_t n_tcp_hosts = 0;
@@ -390,9 +351,6 @@ bool server_http_context::init_listener(const common_params & params) {
             if (frontend_paths.count(req.path)) {
                 return true; // frontend asset, allow it to load and show "loading"
             }
-            if (req.path == "/models/sse") {
-                return true; // reports the download and loading progress
-            }
             // no endpoints are allowed to be accessed when the server is not ready
             // this is to prevent any data races or inconsistent states
             res.status = 503;
@@ -411,26 +369,8 @@ bool server_http_context::init_listener(const common_params & params) {
         return true;
     };
 
-    // a router child has no API key; the router strips the browser headers, so only a browser sends them here
-    const bool managed_by_router = std::getenv(SERVER_ENV_ROUTER_PORT) != nullptr;
-
     // register server middlewares
-    srv->set_pre_routing_handler([&params, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
-        if (managed_by_router && (req.has_header("Origin") || req.has_header("Sec-Fetch-Site") || req.has_header("Sec-Fetch-Mode"))) {
-            SRV_WRN("rejected browser request on router child: %s %s\n", req.method.c_str(), req.path.c_str());
-            res.status = 403;
-            res.set_content(
-                safe_json_to_str(json {
-                    {"error", {
-                        {"message", "Browser requests must go through the router"},
-                        {"type", "permission_error"},
-                        {"code", 403}
-                    }}
-                }),
-                "application/json; charset=utf-8"
-            );
-            return httplib::Server::HandlerResponse::Handled;
-        }
+    srv->set_pre_routing_handler([&params, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
         if (params.cors_origins == "*") {
             // any origin: with credentials the header can't be "*", so the request's own origin is echoed back
             res.set_header("Access-Control-Allow-Origin", params.cors_credentials ? req.get_header_value("Origin") : "*");
@@ -486,44 +426,6 @@ bool server_http_context::init_listener(const common_params & params) {
         return new server_http_task_queue(*pimpl->pool);
     };
 
-    //
-    // Llama Chat setup
-    //
-
-    // Use new `params.ui` field (backed by old `params.webui` for compat)
-    if (!params.ui) {
-        SRV_INF("%s", "The UI is disabled\n");
-        SRV_INF("%s", "Use --ui/--no-ui (or deprecated --webui/--no-webui) to enable/disable\n");
-    } else {
-        // register static assets routes
-        if (!params.public_path.empty()) {
-            // Set the base directory for serving static files
-            if (const auto is_found = srv->set_mount_point(params.api_prefix + "/", params.public_path); !is_found) {
-                SRV_ERR("static assets path not found: %s\n", params.public_path.c_str());
-                return false;
-            }
-        }
-    }
-
-    // a browser that used the built-in UI keeps its service worker, so it shows the old UI even after the UI is replaced or disabled
-    // answer the worker's update check with a worker that removes itself; a worker file in public_path is served first
-    // sw.js is the worker path of older UI builds, service-worker.js the current one
-    if (!params.ui || !params.public_path.empty()) {
-        const auto serve_sw_remove = [](const httplib::Request &, httplib::Response & res) {
-            static constexpr const char * sw_remove_js = R"(
-self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil((async () => {
-    await self.registration.unregister();
-    for (const key of await caches.keys()) await caches.delete(key);
-    for (const c of await self.clients.matchAll({ type: 'window' })) c.navigate(c.url);
-})()));
-)";
-            res.set_header("Cache-Control", "no-cache");
-            res.set_content(sw_remove_js, "application/javascript");
-        };
-        srv->Get(params.api_prefix + "/sw.js", serve_sw_remove);
-        srv->Get(params.api_prefix + "/service-worker.js", serve_sw_remove);
-    }
     return true;
 }
 
@@ -792,56 +694,6 @@ void server_http_context::post(const std::string & path, const server_http_conte
     }
 }
 
-void server_http_context::ws(const std::string & path, const server_http_context::ws_handler_t & handler) const {
-    const std::string full_path = path_prefix + path;
-
-    auto callback = [handler](const httplib::Request & req, httplib::ws::WebSocket & sock) {
-        struct conn_impl : server_http_context::ws_conn {
-            httplib::ws::WebSocket & sock;
-            std::mutex mutex_send;
-            conn_impl(httplib::ws::WebSocket & sock) : sock(sock) {}
-            int read(std::string & msg) override {
-                switch (sock.read(msg)) {
-                    case httplib::ws::Text:   return 1;
-                    case httplib::ws::Binary: return 2;
-                    default:                  return 0;
-                }
-            }
-            bool send(const std::string & msg) override {
-                std::lock_guard<std::mutex> lock(mutex_send);
-                return sock.send(msg);
-            }
-            bool send_binary(const std::string & msg) override {
-                std::lock_guard<std::mutex> lock(mutex_send);
-                return sock.send(msg.data(), msg.size());
-            }
-            bool is_open() const override {
-                return sock.is_open();
-            }
-            void close() override {
-                sock.close();
-            }
-        };
-        conn_impl conn(sock);
-        const std::function<bool()> should_stop = [&sock]() {
-            return !sock.is_open();
-        };
-        server_http_req request{
-            get_params(req),
-            get_headers(req),
-            req.path,
-            build_query_string(req),
-            req.body,
-            {},
-            should_stop
-        };
-        handler(request, conn);
-    };
-    for (const auto & srv : pimpl->servers) {
-        srv->WebSocket(full_path, callback);
-    }
-}
-
 void server_http_context::del(const std::string & path, const server_http_context::handler_t & handler) const {
     handlers.emplace(path, handler);
     auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
@@ -861,178 +713,4 @@ void server_http_context::del(const std::string & path, const server_http_contex
     for (const auto & srv : pimpl->servers) {
         srv->Delete(full_path, callback);
     }
-}
-
-//
-// Vertex AI Prediction protocol (AIP_PREDICT_ROUTE)
-// https://cloud.google.com/vertex-ai/docs/predictions/custom-container-requirements
-//
-
-// Derives the camelCase @requestFormat alias for a registered path.
-// e.g. "/v1/chat/completions" -> "chatCompletions", "/apply-template" -> "applyTemplate"
-static std::string path_to_gcp_format(const std::string & path) {
-    std::string s = path;
-    if (s.size() > 3 && s[0] == '/' && s[1] == 'v' && s[2] == '1') {
-        s = s.substr(3);
-    }
-    if (!s.empty() && s[0] == '/') {
-        s = s.substr(1);
-    }
-    std::string result;
-    bool cap = false;
-    for (unsigned char c : s) {
-        if (c == ':') break; // stop before path parameters
-        if (c == '/' || c == '-' || c == '_') {
-            cap = true;
-        } else {
-            result += static_cast<char>(cap ? std::toupper(c) : c);
-            cap = false;
-        }
-    }
-    return result;
-}
-
-static json parse_gcp_predict_response(const server_http_res_ptr & res) {
-    if (res == nullptr) {
-        throw std::runtime_error("empty response from internal handler");
-    }
-    if (res->is_stream()) {
-        throw std::invalid_argument("predict route does not support streaming responses");
-    }
-    if (res->data.empty()) {
-        return nullptr;
-    }
-    try {
-        return json::parse(res->data);
-    } catch (...) {
-        return res->data;
-    }
-}
-
-void server_http_context::register_gcp_compat() const {
-    const gcp_params gcp;
-
-    if (!gcp.enabled) {
-        // do nothing
-        return;
-    }
-
-    if (handlers.count(gcp.path_predict)) {
-        SRV_ERR("AIP_PREDICT_ROUTE=%s conflicts with an existing llama-server route\n", gcp.path_predict.c_str());
-        exit(1);
-    }
-
-    // camelCase alias -> canonical path (first registration wins on collision)
-    // e.g. "chatCompletions" -> "/v1/chat/completions"
-    std::unordered_map<std::string, std::string> alias_to_path;
-    for (const auto & [path, _] : handlers) {
-        alias_to_path.emplace(path_to_gcp_format(path), path);
-    }
-
-    if (!gcp.path_health.empty()) {
-        const auto health_handler = handlers.find("/health");
-        GGML_ASSERT(health_handler != handlers.end());
-        get(gcp.path_health, health_handler->second);
-    }
-
-    post(gcp.path_predict, [this, alias_to_path = std::move(alias_to_path)](const server_http_req & req) -> server_http_res_ptr {
-        static const auto build_error = [](const std::string & message, error_type type) -> json {
-            return json {{"error", format_error_response(message, type)}};
-        };
-
-        json data;
-        try {
-            data = json::parse(req.body);
-        } catch (const std::exception & e) {
-            auto res = std::make_unique<server_http_res>();
-            res->status = 400;
-            res->data = safe_json_to_str({{"error", format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST)}});
-            return res;
-        }
-        if (!data.is_object()) {
-            auto res = std::make_unique<server_http_res>();
-            res->status = 400;
-            res->data = safe_json_to_str({{"error", format_error_response("request body must be a JSON object", ERROR_TYPE_INVALID_REQUEST)}});
-            return res;
-        }
-        if (!data.contains("instances") || !data.at("instances").is_array()) {
-            auto res = std::make_unique<server_http_res>();
-            res->status = 400;
-            res->data = safe_json_to_str({{"error", format_error_response("request body must include an array field named instances", ERROR_TYPE_INVALID_REQUEST)}});
-            return res;
-        }
-
-        const json & instances = data.at("instances");
-        static const size_t MAX_INSTANCES = 128;
-        if (instances.size() > MAX_INSTANCES) {
-            auto res = std::make_unique<server_http_res>();
-            res->status = 400;
-            res->data = safe_json_to_str({{"error", format_error_response("instances array exceeds maximum size of " + std::to_string(MAX_INSTANCES), ERROR_TYPE_INVALID_REQUEST)}});
-            return res;
-        }
-
-        std::vector<std::future<json>> futures;
-        futures.reserve(instances.size());
-
-        for (const auto & instance : instances) {
-            futures.push_back(std::async(std::launch::async, [this, &req, &alias_to_path, instance]() -> json {
-                if (!instance.is_object()) {
-                    return build_error("each instance must be a JSON object", ERROR_TYPE_INVALID_REQUEST);
-                }
-                if (!instance.contains("@requestFormat") || !instance.at("@requestFormat").is_string()) {
-                    return build_error("each instance must include a string @requestFormat", ERROR_TYPE_INVALID_REQUEST);
-                }
-
-                try {
-                    json payload = instance;
-                    const std::string format = payload.at("@requestFormat").get<std::string>();
-                    payload.erase("@requestFormat");
-
-                    if (payload.contains("stream")) {
-                        SRV_WRN("%s", "ignoring client-provided stream field in instance, streaming is not supported in predict route\n");
-                        payload["stream"] = false;
-                    }
-
-                    // accept both camelCase aliases (e.g. "chatCompletions") and direct paths
-                    std::string dispatch_path;
-                    auto it_alias = alias_to_path.find(format);
-                    if (it_alias != alias_to_path.end()) {
-                        dispatch_path = it_alias->second;
-                    } else if (handlers.count(format)) {
-                        dispatch_path = format;
-                    } else {
-                        return build_error("no handler registered for @requestFormat: " + format, ERROR_TYPE_INVALID_REQUEST);
-                    }
-
-                    const server_http_req internal_req {
-                        req.params,
-                        req.headers,
-                        path_prefix + dispatch_path,
-                        req.query_string,
-                        payload.dump(),
-                        {},
-                        req.should_stop,
-                    };
-
-                    server_http_res_ptr internal_res = handlers.at(dispatch_path)(internal_req);
-                    return parse_gcp_predict_response(internal_res);
-                } catch (const std::invalid_argument & e) {
-                    return build_error(e.what(), ERROR_TYPE_INVALID_REQUEST);
-                } catch (const std::exception & e) {
-                    return build_error(e.what(), ERROR_TYPE_SERVER);
-                } catch (...) {
-                    return build_error("unknown error", ERROR_TYPE_SERVER);
-                }
-            }));
-        }
-
-        json predictions = json::array();
-        for (auto & future : futures) {
-            predictions.push_back(future.get());
-        }
-
-        auto res = std::make_unique<server_http_res>();
-        res->data = safe_json_to_str({{"predictions", predictions}});
-        return res;
-    });
 }
