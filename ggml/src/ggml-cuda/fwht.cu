@@ -25,8 +25,6 @@ __global__ void fwht_cuda(const T * src, float * dst, const int64_t n_rows, cons
     float     reg[el_w];
     const int lane = threadIdx.x;
 
-    ggml_cuda_pdl_sync();
-    ggml_cuda_pdl_lc();
 #pragma unroll
     for (int i = 0; i < el_w; ++i) {
         reg[i] = ggml_cuda_cast<float>(src[i * warp_size + lane]) * scale;
@@ -88,7 +86,6 @@ __global__ void fwht_cuda_block(const T * src, float * dst, const int64_t n_rows
     const int tid  = threadIdx.x;
     const int lane = tid % warp_size;
 
-    ggml_cuda_pdl_sync();
 
     float reg[NE];
 #pragma unroll
@@ -263,8 +260,6 @@ static __global__ void fwht_cuda_set_rows_q8_0(
     }
 
     const int lane = threadIdx.x;
-    ggml_cuda_pdl_sync();
-    ggml_cuda_pdl_lc();
 
     for (int64_t tok = (int64_t) blockIdx.y; tok < n_tokens; tok += (int64_t) gridDim.y) {
         const float * src_row = src + (tok * n_heads + head) * N;
@@ -307,7 +302,6 @@ static __global__ void fwht_cuda_set_rows_q8_0(
         }
     }
 }
-
 
 bool ggml_cuda_op_fwht_set_rows_q8_0_supported(
         const ggml_tensor * fwht,

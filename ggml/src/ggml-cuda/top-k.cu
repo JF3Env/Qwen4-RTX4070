@@ -243,8 +243,6 @@ static __global__ void top_k_radix_gather(
 }
 
 static __global__ void top_k_iota_kernel(int * __restrict__ dst, const int k, const int64_t nrows) {
-    ggml_cuda_pdl_lc();
-    ggml_cuda_pdl_sync();
     const int64_t row_stride = (int64_t) gridDim.y;
     for (int64_t row = blockIdx.y; row < nrows; row += row_stride) {
         int * row_dst = dst + row * k;
@@ -268,7 +266,6 @@ static __global__ void top_k_block_radix_kernel(
     constexpr int BIN_WARPS  = NBINS / 32;
     static_assert(BLOCK_SIZE >= NBINS && BLOCK_SIZE % 32 == 0, "BLOCK_SIZE must be a multiple of 32 and >= 256");
 
-    ggml_cuda_pdl_lc();
     const int tid  = threadIdx.x;
     const int lane = tid & 31;
     const int warp = tid >> 5;
@@ -280,7 +277,6 @@ static __global__ void top_k_block_radix_kernel(
     __shared__ int s_gt[2][NWARPS];
     __shared__ int s_eq[2][NWARPS];
 
-    ggml_cuda_pdl_sync();
 
     for (int64_t row = blockIdx.x; row < nrows; row += gridDim.x) {
         const float * row_src = src + row * ncols;
@@ -315,15 +311,11 @@ static __global__ void top_k_block_radix_kernel(
                 const int col = tid + i * BLOCK_SIZE;
                 if (col < ncols && (keys[i] & prefix_mask) == prefix) {
                     const uint32_t bin = (keys[i] >> shift) & 255u;
-#if __CUDA_ARCH__ >= GGML_CUDA_CC_VOLTA
                     const uint32_t peers  = __match_any_sync(__activemask(), bin);
                     const int      leader = __ffs(peers) - 1;
                     if (lane == leader) {
                         atomicAdd(&s_hist[bin], __popc(peers));
                     }
-#else
-                    atomicAdd(&s_hist[bin], 1);
-#endif
                 }
             }
             __syncthreads();

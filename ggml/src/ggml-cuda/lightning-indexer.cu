@@ -1,4 +1,3 @@
-#include "common-arch.cuh"
 #include "common-context.cuh"
 #include "common-reduce.cuh"
 #include "common-math.cuh"
@@ -13,7 +12,6 @@
 // heads whose queries the tile kernel stages per pass, MUSA arch 21 caps static shared memory
 // at 28 KB and the queries of four heads do not fit there next to the key tile
 #define LIGHTNING_INDEXER_TILE_HEADS_PER_PASS 4
-
 
 template <int WARPS_PER_BLOCK, int K_VECS_PER_BLOCK, int64_t N_EMBD, int64_t N_HEAD, ggml_type TYPE_K>
 static __global__ void lightning_indexer_kernel_mma(
@@ -42,11 +40,7 @@ static __global__ void lightning_indexer_kernel_mma(
     static_assert(N_EMBD           % MMA_DIM == 0, "N_EMBD must be a multiple of 16");
     static_assert(K_VECS_PER_BLOCK % MMA_DIM == 0, "K_VECS_PER_BLOCK must be a multiple of 16");
 
-#if defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
-    using tile_qk = ggml_cuda_mma::tile<MMA_DIM, MMA_DIM, float, ggml_cuda_mma::DATA_LAYOUT_J_MAJOR>;
-#else
     using tile_qk = ggml_cuda_mma::tile<MMA_DIM, MMA_DIM, float>;
-#endif
 
     const int i_batch  = blockIdx.y;
     const int i_stream = blockIdx.z;
@@ -458,7 +452,6 @@ static __global__ void lightning_indexer_kernel_tile_mma(
         uint3 nem3_fd,
         float const_w
     ) {
-#if defined(TURING_MMA_AVAILABLE)
     constexpr int MMA_DIM           = 16;
     constexpr int THREADS_PER_BLOCK = WARPS_PER_BLOCK * WARP_SIZE;
     constexpr int N_EMBD_PADDED     = N_EMBD + 8;
@@ -617,11 +610,6 @@ static __global__ void lightning_indexer_kernel_tile_mma(
             }
         }
     }
-#else
-    GGML_UNUSED_VARS(Q, K, W, M, dst, n_stream, n_batch, n_kv, nb1, nb2, nb3,
-        nbq1, nbq2, nbq3, nbk1, nbk2, nbk3, nbw1, nbw2, nbw3, nbm1, nbm2, nbm3, nem3_fd, const_w);
-    NO_DEVICE_CODE;
-#endif // defined(TURING_MMA_AVAILABLE)
 }
 
 // one block scores a tile of K_VECS_PER_BLOCK keys against TOKENS_PER_BLOCK tokens: the keys are
@@ -848,11 +836,10 @@ static void ggml_cuda_lightning_indexer_impl(ggml_backend_cuda_context & ctx, gg
     float       * dst_d = (      float *) dst->data;
 
     const int device = ggml_cuda_get_device();
-    const int cc     = ggml_cuda_info().devices[device].cc;
     const uint3 nem3_fd = init_fastdiv_values(nem3);
 
     if (n_embd == 128 && n_head == 64) {
-        if ((turing_mma_available(cc) || amd_mfma_available(cc) || amd_wmma_available(cc)) && k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
+        if (k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
             constexpr int K_VECS_PER_BLOCK = 32;
             constexpr int WARPS_PER_BLOCK  = 4;
 
@@ -890,7 +877,7 @@ static void ggml_cuda_lightning_indexer_impl(ggml_backend_cuda_context & ctx, gg
             GGML_ABORT("fatal error");
         }
     } else if (n_embd == 128 && n_head == 32) {
-        if ((turing_mma_available(cc) || amd_mfma_available(cc) || amd_wmma_available(cc)) && k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
+        if (k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
             constexpr int K_VECS_PER_BLOCK = 32;
             constexpr int WARPS_PER_BLOCK  = 4;
 
@@ -928,7 +915,7 @@ static void ggml_cuda_lightning_indexer_impl(ggml_backend_cuda_context & ctx, gg
             GGML_ABORT("fatal error");
         }
     } else if (n_embd == 128 && n_head == 16) {
-        if ((turing_mma_available(cc) || amd_mfma_available(cc) || amd_wmma_available(cc)) && k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
+        if (k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
             constexpr int K_VECS_PER_BLOCK = 32;
             constexpr int WARPS_PER_BLOCK  = 4;
 
@@ -974,7 +961,7 @@ static void ggml_cuda_lightning_indexer_impl(ggml_backend_cuda_context & ctx, gg
         int num_batch_blocks = (n_batch + LIGHTNING_INDEXER_TILE_TOKENS - 1) / LIGHTNING_INDEXER_TILE_TOKENS;
         dim3 grid(num_kv_blocks, num_batch_blocks, n_stream);
 
-        if (turing_mma_available(cc) && k->type == GGML_TYPE_F32) {
+        if (k->type == GGML_TYPE_F32) {
             // the blocks of one token tile share K over a grid stride loop, a few blocks per SM balance the Q and K reads
             const int nsm = ggml_cuda_info().devices[device].nsm;
             auto launch_mma = [&](auto tokens_per_block, const int blocks_per_sm) {

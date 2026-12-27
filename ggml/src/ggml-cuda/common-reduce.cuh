@@ -55,11 +55,9 @@ static __device__ __forceinline__ T warp_reduce_sum_impl(T x) {
 
 template<int width = WARP_SIZE, bool only_lane0_is_used = false>
 static __device__ __forceinline__ int warp_reduce_sum(int x) {
-#if __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
     if (width == WARP_SIZE) {
         return __reduce_add_sync(GGML_CUDA_FULL_THREAD_MASK, x);
     }
-#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && !defined(GGML_USE_HGGC) && __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
     return warp_reduce_sum_impl<int, width, only_lane0_is_used>(x);
 }
 
@@ -77,17 +75,12 @@ static __device__ __forceinline__ float2 warp_reduce_sum(float2 a) {
 
 template<int width = WARP_SIZE>
 static __device__ __forceinline__ half2 warp_reduce_sum(half2 a) {
-#ifdef FP16_AVAILABLE
 #pragma unroll
     for (int offset = width/2; offset > 0; offset >>= 1) {
         a = __hadd2(a, ggml_cuda_shfl_xor(a, offset, width));
     }
     return a;
 
-#else
-    NO_DEVICE_CODE;
-    return a;
-#endif // FP16_AVAILABLE
 }
 
 template<int width = WARP_SIZE>
@@ -156,7 +149,6 @@ static __device__ __forceinline__ float2 warp_prefix_inclusive_sum(float2 a) {
 
 template<int width = WARP_SIZE>
 static __device__ __forceinline__ half2 warp_prefix_inclusive_sum(half2 a) {
-#ifdef FP16_AVAILABLE
     const int lane_id = threadIdx.x % width;
 #pragma unroll
     for (int offset = 1; offset < width; offset <<= 1) {
@@ -167,10 +159,6 @@ static __device__ __forceinline__ half2 warp_prefix_inclusive_sum(half2 a) {
     }
     return a;
 
-#else
-    NO_DEVICE_CODE;
-    return a;
-#endif // FP16_AVAILABLE
 }
 
 enum class block_reduce_method {
@@ -255,7 +243,6 @@ static __device__ T block_reduce(T val, [[maybe_unused]] T * shared_vals) {
 }
 
 static __device__ __forceinline__ half ggml_cuda_hmax(const half a, const half b) {
-#ifdef FP16_AVAILABLE
 
 #if CUDART_VERSION < CUDART_HMAX
     return __float2half(fmaxf(__half2float(a), __half2float(b)));
@@ -263,11 +250,6 @@ static __device__ __forceinline__ half ggml_cuda_hmax(const half a, const half b
     return __hmax(a, b);
 #endif // !defined(GGML_USE_HIP) && CUDART_VERSION < CUDART_HMAX
 
-#else
-   NO_DEVICE_CODE;
-   GGML_UNUSED(b);
-   return a;
-#endif // FP16_AVAILABLE
 }
 
 static __device__ __forceinline__ half2 ggml_cuda_hmax2(const half2 a, const half2 b) {

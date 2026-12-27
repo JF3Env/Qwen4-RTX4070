@@ -232,10 +232,9 @@ static __global__ void cache_assign(
         const int32_t * ids_ptr, int32_t * dst_ptr, int32_t * carry, const cache_state st,
         const uint3 n_expert_fd, const int il, const int n_ids, const int n_tokens,
         const uint32_t share_q, const int n_zero, const bool defer) {
-    const int32_t * GGML_CUDA_RESTRICT ids = ids_ptr;
-    int32_t       * GGML_CUDA_RESTRICT dst = dst_ptr;
+    const int32_t * __restrict__ ids = ids_ptr;
+    int32_t       * __restrict__ dst = dst_ptr;
 
-    ggml_cuda_pdl_lc();
 
     extern __shared__ int32_t smem[];
     int32_t * s_slot  = smem;                  // [n_expert] slot of each expert, -2 if not selected, -1 if a miss without a slot yet
@@ -252,9 +251,7 @@ static __global__ void cache_assign(
 
     int32_t * map = st.map + (int64_t) il*st.n_expert;
 
-    ggml_cuda_pdl_sync();
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
     // Fast all-hit path for small ubatches (n_ids <= 32): skip SMEM init, L1 list prefetch, and victim search.
     if (n_ids <= WARP_SIZE) {
         if (threadIdx.x < WARP_SIZE) {
@@ -298,7 +295,6 @@ static __global__ void cache_assign(
             return;
         }
     }
-#endif
 
     // the kernels between two layers evict the lists from the caches, load them in parallel before the serial updates
     for (int i = 32*threadIdx.x; i < 4*st.n_slots + 2*st.n_class; i += 32*blockDim.x) {
@@ -470,8 +466,6 @@ static __global__ void cache_assign(
 }
 
 static __global__ void cache_book(const cache_state st, const int il) {
-    ggml_cuda_pdl_lc();
-    ggml_cuda_pdl_sync();
 
     const int n_hit  = st.log[0];
     const int n_miss = st.log[1];
@@ -558,12 +552,10 @@ static void ggml_cuda_internal_cache_assign(ggml_backend_cuda_context & ctx, ggm
 // few blocks: the source is read over the bus, more loads in flight do not make it faster
 static __global__ void cache_fill(
         const int32_t * fills_ptr, const char * host_ptr, char * dst_ptr, const int n, const int64_t row_size) {
-    const int32_t * GGML_CUDA_RESTRICT fills = fills_ptr;
-    const char    * GGML_CUDA_RESTRICT host  = host_ptr;
-    char          * GGML_CUDA_RESTRICT dst   = dst_ptr;
+    const int32_t * __restrict__ fills = fills_ptr;
+    const char    * __restrict__ host  = host_ptr;
+    char          * __restrict__ dst   = dst_ptr;
 
-    ggml_cuda_pdl_lc();
-    ggml_cuda_pdl_sync();
 
     const int64_t i0 = (int64_t) blockIdx.x*blockDim.x + threadIdx.x;
     const int64_t di = (int64_t) gridDim.x*blockDim.x;
@@ -778,8 +770,8 @@ struct host_call_args {
 // one block, the arguments are small
 // ring: the count of the doorbell, in device memory
 static __global__ void host_call_store(const host_call_args args, char * host_ptr, int32_t * dst_ptr, int32_t * bell_ptr, int32_t * ring, const int32_t req) {
-    char    * GGML_CUDA_RESTRICT host = host_ptr;
-    int32_t * GGML_CUDA_RESTRICT dst  = dst_ptr;
+    char    * __restrict__ host = host_ptr;
+    int32_t * __restrict__ dst  = dst_ptr;
 
     __shared__ int count;
     const int32_t * cond = (const int32_t *) args.data[0];
@@ -856,9 +848,7 @@ static __global__ void host_call_wait(const int32_t * bell_ptr, const int32_t * 
     const volatile int32_t * bell = bell_ptr;
     const int32_t ring = *ring_ptr;
     while (bell[CUDA_HOST_CALL_DONE] != ring) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
         __nanosleep(100);
-#endif // defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
     }
     // the nodes after this one read the results of the function
     __threadfence_system();
@@ -1025,11 +1015,9 @@ static void ggml_cuda_internal_host_call(ggml_backend_cuda_context & ctx, ggml_t
 // grid: [rows, chunks of a row]
 template <bool vec4>
 static __global__ void host_add(const int32_t * ticket, const int32_t * rows, const float * host_ptr, float * dst_ptr, const int64_t ne0) {
-    const float * GGML_CUDA_RESTRICT host = host_ptr;
-    float       * GGML_CUDA_RESTRICT dst  = dst_ptr;
+    const float * __restrict__ host = host_ptr;
+    float       * __restrict__ dst  = dst_ptr;
 
-    ggml_cuda_pdl_lc();
-    ggml_cuda_pdl_sync();
 
     const int64_t k = blockIdx.x;
     const int64_t i = (int64_t) blockIdx.y*blockDim.x + threadIdx.x;

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "common-arch.cuh"
 #include "common-context.cuh"
 #include "common-fastdiv.cuh"
 
@@ -12,30 +11,13 @@
 using namespace ggml_cuda_mma;
 
 #define MMF_ROWS_PER_BLOCK 32
-#define MMF_ROWS_PER_BLOCK_CDNA 64
 
-static __forceinline__ int64_t mmf_get_max_block_size(int cc) {
-    if (GGML_CUDA_CC_IS_CDNA(cc)) {
-        return 512;
-    } else {
-        return 256;
-    }
+static __forceinline__ int64_t mmf_get_max_block_size() {
+    return 256;
 }
 
-static __forceinline__ int mmf_get_padding(int cc) {
-    if (GGML_CUDA_CC_IS_CDNA(cc)) {
-        return 2;
-    } else {
-        return 4;
-    }
-}
-
-static constexpr __device__ int mmf_get_padding() {
-#if defined(AMD_MFMA_AVAILABLE)
-    return 2;
-#else
+static constexpr __host__ __device__ int mmf_get_padding() {
     return 4;
-#endif // defined(AMD_MFMA_AVAILABLE)
 }
 
 struct mmf_ids_data {
@@ -55,30 +37,10 @@ static __global__ void mul_mat_f(
         const int channel_ratio, const int stride_channel_x, const int stride_channel_y, const int stride_channel_dst,
         const int sample_ratio, const int stride_sample_x, const int stride_sample_y, const int stride_sample_dst) {
 // TODO: handle this in a consistent and simpler way after AMD MFMA support has been added
-#if defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
-#if defined(AMD_WMMA_AVAILABLE)
-    if constexpr (!(std::is_same_v<T, half2> || std::is_same_v<T, nv_bfloat162>) || rows_per_block != MMF_ROWS_PER_BLOCK) {NO_DEVICE_CODE;} else {
-    typedef tile<16, 8,  T,     get_input_data_layout()> tile_A;
-    typedef tile<16, 8,  T,     get_input_data_layout()> tile_B;
-    typedef tile<16, 16, float, DATA_LAYOUT_J_MAJOR>     tile_C;
-#elif defined(AMD_MFMA_AVAILABLE)
-    if constexpr (rows_per_block != MMF_ROWS_PER_BLOCK_CDNA) {NO_DEVICE_CODE;} else {
-    typedef tile<16, 8,  T,     DATA_LAYOUT_I_MAJOR> tile_A;
-    typedef tile<16, 8,  T,     DATA_LAYOUT_I_MAJOR> tile_B;
-    typedef tile<16, 16, float, DATA_LAYOUT_J_MAJOR> tile_C;
-#else
-#ifdef VOLTA_MMA_AVAILABLE
-    if constexpr (!std::is_same_v<T, half2> || rows_per_block != MMF_ROWS_PER_BLOCK) {NO_DEVICE_CODE;} else {
-    typedef tile<32, 4, T,     DATA_LAYOUT_I_MAJOR>          tile_A;
-    typedef tile< 8, 4, T,     DATA_LAYOUT_I_MAJOR_MIRRORED> tile_B;
-    typedef tile<32, 8, float, DATA_LAYOUT_I_MAJOR>          tile_C;
-#else
     if constexpr (rows_per_block != MMF_ROWS_PER_BLOCK) {NO_DEVICE_CODE;} else {
     typedef tile<16, 8, T>     tile_A;
     typedef tile<8,  8, T>     tile_B;
     typedef tile<16, 8, float> tile_C;
-#endif // VOLTA_MMA_AVAILABLE
-#endif // defined(AMD_WMMA_AVAILABLE)
     if constexpr (!tile_A::supported() || !tile_B::supported() || !tile_C::supported()) {
         NO_DEVICE_CODE;
         return;
@@ -213,13 +175,6 @@ static __global__ void mul_mat_f(
         }
     }
     }
-#else
-    GGML_UNUSED_VARS(x, y, dst,
-        ncols, stride_row, stride_col_y, stride_col_dst,
-        channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
-        sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst);
-    NO_DEVICE_CODE;
-#endif // defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
 }
 
 //This kernel is for larger batch sizes of mul_mat_id
@@ -234,35 +189,14 @@ static __global__ void mul_mat_f_ids(
         const int sample_ratio, const int stride_sample_x, const int stride_sample_y, const int stride_sample_dst,
         const uint3 sis1_fd, const uint3 nch_fd) {
 // TODO: handle this in a consistent and simpler way after AMD MFMA support has been added
-#if defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
-#if defined(AMD_WMMA_AVAILABLE)
-    if constexpr (!(std::is_same_v<T, half2> || std::is_same_v<T, nv_bfloat162>) || rows_per_block != MMF_ROWS_PER_BLOCK) {NO_DEVICE_CODE;} else {
-    typedef tile<16, 8,  T,     get_input_data_layout()> tile_A;
-    typedef tile<16, 8,  T,     get_input_data_layout()> tile_B;
-    typedef tile<16, 16, float, DATA_LAYOUT_J_MAJOR>     tile_C;
-#elif defined(AMD_MFMA_AVAILABLE)
-    if constexpr (rows_per_block != MMF_ROWS_PER_BLOCK_CDNA) {NO_DEVICE_CODE;} else {
-    typedef tile<16, 8,  T,     DATA_LAYOUT_I_MAJOR> tile_A;
-    typedef tile<16, 8,  T,     DATA_LAYOUT_I_MAJOR> tile_B;
-    typedef tile<16, 16, float, DATA_LAYOUT_J_MAJOR> tile_C;
-#else
-#ifdef VOLTA_MMA_AVAILABLE
-    if constexpr (!std::is_same_v<T, half2> || rows_per_block != MMF_ROWS_PER_BLOCK) {NO_DEVICE_CODE;} else {
-    typedef tile<32, 4, T,     DATA_LAYOUT_I_MAJOR>          tile_A;
-    typedef tile< 8, 4, T,     DATA_LAYOUT_I_MAJOR_MIRRORED> tile_B;
-    typedef tile<32, 8, float, DATA_LAYOUT_I_MAJOR>          tile_C;
-#else
     if constexpr (rows_per_block != MMF_ROWS_PER_BLOCK) {NO_DEVICE_CODE;} else {
     typedef tile<16, 8, T>     tile_A;
     typedef tile<8,  8, T>     tile_B;
     typedef tile<16, 8, float> tile_C;
-#endif // VOLTA_MMA_AVAILABLE
-#endif // defined(AMD_WMMA_AVAILABLE)
     if constexpr (!tile_A::supported() || !tile_B::supported() || !tile_C::supported()) {
         NO_DEVICE_CODE;
         return;
     }
-
 
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     constexpr int tile_k_padded = warp_size + mmf_get_padding();
@@ -495,13 +429,6 @@ static __global__ void mul_mat_f_ids(
         }
     }
     }
-#else
-    GGML_UNUSED_VARS(x, y, ids_src_compact, ids_dst_compact, tile_spec, dst,
-        ncols, ncols_dst_total, nchannels_dst, stride_row, stride_col_y, stride_col_dst,
-        channel_ratio, stride_channel_x, stride_channel_y, stride_channel_dst,
-        sample_ratio, stride_sample_x, stride_sample_y, stride_sample_dst, sis1_fd, nch_fd);
-    NO_DEVICE_CODE;
-#endif // defined(VOLTA_MMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE) || defined(AMD_MFMA_AVAILABLE)
 }
 
 template<typename T, int rows_per_block, int cols_per_block, int nwarps>
@@ -563,12 +490,11 @@ void mul_mat_f_cuda(
     const int64_t sample_ratio  = nsamples_dst  / nsamples_x;
 
     const int device    = ggml_cuda_get_device();
-    const int cc        = ggml_cuda_info().devices[device].cc;
     const int warp_size = ggml_cuda_info().devices[device].warp_size;
 
     int64_t nwarps_best     = 1;
     int64_t niter_best      = (ncols_x + warp_size*2 - 1) / (warp_size*2);
-    int64_t max_block_size  = mmf_get_max_block_size(cc);
+    int64_t max_block_size  = mmf_get_max_block_size();
     for (int64_t nwarps = 2; nwarps <= max_block_size/warp_size; nwarps++) {
         const int64_t niter = (ncols_x + nwarps*warp_size*2 - 1) / (nwarps*warp_size*2);
         if (niter < niter_best) {
@@ -577,9 +503,9 @@ void mul_mat_f_cuda(
         }
     }
 
-    const int nbytes_shared_iter = nwarps_best * (volta_mma_available(cc) ? tile_A_32::I : tile_A_16::I) * (warp_size + mmf_get_padding(cc)) * 4;
-    const int nbytes_cols_per_block_pad = (amd_wmma_available(cc) || amd_mfma_available(cc)) ? tile_B_16::I : tile_B_8::I;
-    const int nbytes_shared_combine = GGML_PAD(cols_per_block, nbytes_cols_per_block_pad) * (nwarps_best*rows_per_block + mmf_get_padding(cc)) * 4;
+    const int nbytes_shared_iter = nwarps_best * tile_A_16::I * (warp_size + mmf_get_padding()) * 4;
+    const int nbytes_cols_per_block_pad = tile_B_8::I;
+    const int nbytes_shared_combine = GGML_PAD(cols_per_block, nbytes_cols_per_block_pad) * (nwarps_best*rows_per_block + mmf_get_padding()) * 4;
     const int nbytes_shared_total = std::max(nbytes_shared_iter, nbytes_shared_combine);
 
     const dim3 block_nums(nrows_x/rows_per_block, nchannels_dst, nsamples_dst);

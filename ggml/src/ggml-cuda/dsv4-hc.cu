@@ -9,9 +9,7 @@
 #include "unary.cuh"
 #include "vecdotq.cuh"
 
-
 static constexpr int DSV4_HC = 4;
-
 
 static __device__ void dsv4_hc_comb_norm_cols(float * comb, float eps) {
     for (int idst = 0; idst < DSV4_HC; ++idst) {
@@ -58,14 +56,12 @@ static __global__ void dsv4_hc_comb_f32(
         int32_t n_iter) {
     constexpr int comb_offset = 2*DSV4_HC;
 
-    ggml_cuda_pdl_lc();
     const int64_t it = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
 
     if (it >= n_tokens) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
 
     const float scale_comb = scale[2*ss0];
     float comb[DSV4_HC*DSV4_HC];
@@ -133,13 +129,11 @@ static __global__ void dsv4_hc_pre(
         block_q8_1 * q8_1_dst = nullptr,
         int4 *       tile_d4   = nullptr,
         int4 *       tile_ds4  = nullptr) {
-    ggml_cuda_pdl_lc();
     const int64_t i0 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i0 >= n_embd) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
 
     for (int64_t it = blockIdx.y; it < n_tokens; it += gridDim.y) {
         float sum = 0.0f;
@@ -183,13 +177,11 @@ static __global__ void dsv4_hc_pre_f32_vec4(
         block_q8_1 * __restrict__ q8_1_dst = nullptr,
         int4 * __restrict__       tile_d4   = nullptr,
         int4 * __restrict__       tile_ds4  = nullptr) {
-    ggml_cuda_pdl_lc();
     const int64_t i4 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i4 >= n_embd4) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
 
     const float4 * __restrict__ x4   = (const float4 *) x;
     float4       * __restrict__ dst4 = (float4 *) dst;
@@ -273,12 +265,10 @@ static __global__ void dsv4_hc_pre_f32_hc4_scalar(
         block_q8_1 * __restrict__ q8_1_dst,
         int4 * __restrict__       tile_d4,
         int4 * __restrict__       tile_ds4) {
-    ggml_cuda_pdl_lc();
     const int64_t i0 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i0 >= n_embd) {
         return;
     }
-    ggml_cuda_pdl_sync();
 
     const int64_t it = blockIdx.y;
     const int64_t x_base = it * sx2 + i0;
@@ -456,8 +446,6 @@ static __global__ void dsv4_hc_pre_k256_fused(
     const int it     = blockIdx.y;
     const int iqs    = vdr * lane16;
 
-    ggml_cuda_pdl_lc();
-    ggml_cuda_pdl_sync();
 
     int   u[2 * QR4_K];
     int   sumu[QR4_K];
@@ -589,13 +577,11 @@ static __global__ void dsv4_hc_post(
         int64_t sd2,
         float gate_scale_in,
         float gate_scale_out) {
-    ggml_cuda_pdl_lc();
     const int64_t i0 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i0 >= n_embd) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
 
     for (int64_t it = blockIdx.z; it < n_tokens; it += gridDim.z) {
         const float xv = ggml_cuda_cast<float>(x[i0*sx0 + it*sx1]);
@@ -641,12 +627,10 @@ static __global__ void dsv4_hc_post_f32_vec4(
         int64_t sd2_4,
         float gate_scale_in,
         float gate_scale_out) {
-    ggml_cuda_pdl_lc();
     const int64_t i4 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
 
     __shared__ float s_post[16];
 
-    ggml_cuda_pdl_sync();
 
     const float4 * x4   = (const float4 *) x;
     const float4 * res4 = (const float4 *) residual;
@@ -727,13 +711,11 @@ static __global__ void dsv4_hc_post_f32_vec4_par(
         int64_t sd2_4,
         float gate_scale_in,
         float gate_scale_out) {
-    ggml_cuda_pdl_lc();
     const int64_t i4 = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (i4 >= n_embd4) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
 
     const float4 * x4   = (const float4 *) x;
     const float4 * res4 = (const float4 *) residual;
@@ -778,13 +760,11 @@ static __global__ void dsv4_hc_weights_f32(
         int64_t sd1,
         float scale_out,
         float bias_out) {
-    ggml_cuda_pdl_lc();
     const int64_t ih = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     if (ih >= hc) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
 
     const float sc = scale_in[0];
     const float bs = base[ih];
@@ -1246,14 +1226,12 @@ static __global__ void dsv4_hc_post_rms_norm_mul_f32_vec4(
         const float * __restrict__ shexp,
         const float * __restrict__ gate_w,
         const float * __restrict__ gate_x) {
-    ggml_cuda_pdl_lc();
     const int tid = threadIdx.x;
     const int64_t idst = blockIdx.x;
 
     __shared__ float s_sum[block_size / WARP_SIZE];
     __shared__ float s_dot[shexp_mode == DSV4_HC_SHEXP_GATE_DOT ? (block_size / WARP_SIZE) : 1];
 
-    ggml_cuda_pdl_sync();
 
     const float4 * x4      = (const float4 *) x;
     const float4 * res4    = (const float4 *) residual;

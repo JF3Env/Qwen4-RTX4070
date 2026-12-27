@@ -24,7 +24,6 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE) concat_cont(con
 
     const int64_t n = ne0 * ne1 * ne2;
 
-    ggml_cuda_pdl_sync();
     for (int64_t i3 = blockIdx.y; i3 < ne3; i3 += gridDim.y) {
         const T * x_slice   = x + i3 * stride_x;
         const T * y_slice   = y + i3 * stride_y;
@@ -189,7 +188,6 @@ static __global__ void __launch_bounds__(CUDA_CONCAT_BLOCK_SIZE)
           uint64_t   nb1,
           uint64_t   nb2,
           uint64_t   nb3) {
-    ggml_cuda_pdl_sync();
     for (uint32_t idx = (uint32_t) blockIdx.x * blockDim.x + threadIdx.x; idx < total; idx += (uint32_t) blockDim.x * gridDim.x) {
         const uint2 dm0 = fast_div_modulo(idx,   ne0_fd);
         const uint2 dm1 = fast_div_modulo(dm0.x, ne1_fd);
@@ -285,7 +283,6 @@ static __global__ void __launch_bounds__(256, 4)
     const uint32_t ty = threadIdx.y;
     const int64_t i1_base = (int64_t) blockIdx.y * TILE;
 
-    ggml_cuda_pdl_sync();
     for (uint32_t slice = blockIdx.z; slice < total_slices; slice += gridDim.z) {
         const uint2 dm2 = fast_div_modulo(slice, ne2_fd);
         const int64_t i2 = dm2.y;

@@ -57,7 +57,6 @@ static __global__ void k_set_rows_quant(const src_t * __restrict__ src0,
     const int64_t i11 = fastmodulo((uint32_t) i02, ne11_fd);
     const int64_t i10 = i01;
 
-    ggml_cuda_pdl_sync();
     const int64_t dst_row = *(src1 + i10*s10 + i11*s11 + i12*s12);
 
     const src_t * src0_row = src0 + i01*s01 + i02*s02 + i03*s03;
@@ -129,9 +128,7 @@ static __global__ void k_set_rows_q8_0_warp(const src_t * __restrict__ src0,
     const int64_t i11 = fastmodulo((uint32_t) i02, ne11_fd);
     const int64_t i10 = i01;
 
-    ggml_cuda_pdl_sync();
     const int64_t dst_row = *(src1 + i10*s10 + i11*s11 + i12*s12);
-    ggml_cuda_pdl_lc();
 
     const src_t * src_block = src0 + i01*s01 + i02*s02 + i03*s03 + i00;
     block_q8_0  * dst_block = dst + (dst_row*s1 + i02*s2 + i03*s3) / sizeof(block_q8_0) + i00 / QK8_0;
@@ -215,9 +212,9 @@ static __global__ void k_set_rows(const src_t * src0_ptr,
                                   const uint3   ne02,
                                   const uint3   ne11_fd,
                                   const uint3   ne12_fd) {
-    const src_t * GGML_CUDA_RESTRICT src0 = src0_ptr;
-    const idx_t * GGML_CUDA_RESTRICT src1 = src1_ptr;
-    dst_t       * GGML_CUDA_RESTRICT dst  = dst_ptr;
+    const src_t * __restrict__ src0 = src0_ptr;
+    const idx_t * __restrict__ src1 = src1_ptr;
+    dst_t       * __restrict__ dst  = dst_ptr;
     const int64_t i = int64_t(blockDim.x) * blockIdx.x + threadIdx.x;
 
     if (i >= ne_total) {
@@ -243,9 +240,7 @@ static __global__ void k_set_rows(const src_t * src0_ptr,
     const int64_t i11 = fastmodulo((uint32_t) i02, ne11_fd);
     const int64_t i10 = i01;
 
-    ggml_cuda_pdl_sync();
     const int64_t dst_row = *(src1 + i10*s10 + i11*s11 + i12*s12);
-    ggml_cuda_pdl_lc();
 
     const src_t * src0_row = src0 + i01*s01 + i02*s02 + i03*s03;
     dst_t * dst_row_ptr    = dst + dst_row*s1 + i02*s2 + i03*s3;
@@ -272,7 +267,6 @@ static void set_rows_cuda(
     const int num_blocks = (ne_total + CUDA_SET_ROWS_BLOCK_SIZE - 1) / CUDA_SET_ROWS_BLOCK_SIZE;
     const dim3 block_size(CUDA_SET_ROWS_BLOCK_SIZE);
     const dim3 grid_size(num_blocks);
-
 
     const int64_t s01 = nb01/sizeof(src_t);
     const int64_t s02 = nb02/sizeof(src_t);
@@ -307,7 +301,6 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
     GGML_TENSOR_BINARY_OP_LOCALS
 
     cudaStream_t stream = ctx.stream();
-
 
     if (dst->type == GGML_TYPE_F32) {
         set_rows_cuda(
@@ -423,7 +416,6 @@ void set_rows_cuda<half, int32_t>(ggml_backend_cuda_context & ctx, const ggml_te
 
     cudaStream_t stream = ctx.stream();
 
-
     if (dst->type == GGML_TYPE_F16) {
         set_rows_cuda(
             src0_d, src1_d, (half*)dst->data,
@@ -447,7 +439,6 @@ void set_rows_cuda<half, int64_t>(ggml_backend_cuda_context & ctx, const ggml_te
     GGML_TENSOR_BINARY_OP_LOCALS
 
     cudaStream_t stream = ctx.stream();
-
 
     if (dst->type == GGML_TYPE_F16) {
         set_rows_cuda(
@@ -510,9 +501,7 @@ static __global__ void k_set_rows_concat_fill(
     if (col >= ne_total_cols || row >= nrows) {
         return;
     }
-    ggml_cuda_pdl_sync();
     const int64_t dst_row = idxs[row];
-    ggml_cuda_pdl_lc();
     const float v = (col < ne_raw) ? src0[row * s01 + col] : fill_val;
     dst[dst_row * s1 + col] = __float2half(v);
 }
@@ -534,9 +523,7 @@ static __global__ void k_set_rows_concat_fill_q8_0_warp(
         return;
     }
     const int lane = threadIdx.x;
-    ggml_cuda_pdl_sync();
     const int64_t dst_row = idxs[row];
-    ggml_cuda_pdl_lc();
 
     const int64_t col  = blk * QK8_0 + lane;
     ggml_cuda_store_q8_0_warp32(dst + dst_row * s1 + blk, lane, col < ne_raw ? src0[row * s01 + col] : fill_val);

@@ -63,7 +63,6 @@ static __global__ void pad_f32(const float * src, size_t s00, size_t s01, size_t
     }
 }
 
-
 static void pad_f32_cuda(const float * src, size_t s00, size_t s01, size_t s02, size_t s03, float * dst,
     const int lp0, const int rp0, const int lp1, const int rp1,
     const int lp2, const int rp2, const int lp3, const int rp3,

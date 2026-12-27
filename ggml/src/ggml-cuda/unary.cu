@@ -123,14 +123,12 @@ static __device__ __forceinline__ float op_trunc(float x) {
 
 template <float (*op)(float), typename T>
 static __global__ void unary_op_kernel(const T * x, T * dst, const int k) {
-    ggml_cuda_pdl_lc();
     const int i = blockDim.x*blockIdx.x + threadIdx.x;
 
     if (i >= k) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
     dst[i] = ggml_cuda_cast<T>(op(ggml_cuda_cast<float>(x[i])));
 }
 
@@ -147,7 +145,6 @@ static __global__ void unary_op_kernel_strided(
         const uint3 fd_ne00, const uint3 fd_ne01, const uint3 fd_ne02,
         const size_t nb00, const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t nb0,  const size_t nb1,  const size_t nb2,  const size_t nb3) {
-    ggml_cuda_pdl_lc();
     const uint32_t i = blockDim.x*blockIdx.x + threadIdx.x;
 
     if (i >= k) {
@@ -162,7 +159,6 @@ static __global__ void unary_op_kernel_strided(
     const T * src_ptr = (const T *)((const char *)x   + src_byte_offset);
           T * dst_ptr = (      T *)((      char *)dst + dst_byte_offset);
 
-    ggml_cuda_pdl_sync();
     *dst_ptr = ggml_cuda_cast<T>(op(ggml_cuda_cast<float>(*src_ptr)));
 }
 
@@ -257,14 +253,12 @@ template <float (*op)(float)>
 static __global__ void unary_op_q8_1_kernel(
         const float * __restrict__ x, float * __restrict__ dst, block_q8_1 * __restrict__ y,
         const int64_t ne0, const int64_t ne0_padded, const int64_t nrows) {
-    ggml_cuda_pdl_lc();
     const int64_t i0  = (int64_t) blockDim.x * blockIdx.x + threadIdx.x;
     const int64_t row = blockIdx.y;
     if (i0 >= ne0_padded || row >= nrows) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
     float v = 0.0f;
     if (i0 < ne0) {
         v = op(x[row * ne0 + i0]);
@@ -373,13 +367,11 @@ void ggml_cuda_op_softplus(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
 
 template <float (*op)(float), typename T>
 static __global__ void unary_gated_op_kernel(const T * x, const T * g, T * dst, const int64_t n, const int64_t nrows, const int64_t o0, const int64_t o1) {
-    ggml_cuda_pdl_lc();
     const int64_t col = int64_t(blockDim.x)*blockIdx.x + threadIdx.x;
     if (col >= n) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
     for (int64_t row = blockIdx.y; row < nrows; row += gridDim.y) {
         const int64_t j0 = row * o0 + col;
         const int64_t j1 = row * o1 + col;
@@ -392,13 +384,11 @@ static __global__ void unary_gated_op_f32_vec4(
         const float4 * x4, const float4 * g4, float4 * dst4,
         block_q8_1 * __restrict__ q8_1_dst, int4 * __restrict__ tile_d4, int4 * __restrict__ tile_ds4,
         const int64_t n4, const int64_t nrows, const int64_t o0_4, const int64_t o1_4) {
-    ggml_cuda_pdl_lc();
     const int64_t col4 = int64_t(blockDim.x) * blockIdx.x + threadIdx.x;
     if (col4 >= n4) {
         return;
     }
 
-    ggml_cuda_pdl_sync();
     for (int64_t row = blockIdx.y; row < nrows; row += gridDim.y) {
         const float4 xv = x4[row * o0_4 + col4];
         const float4 gv = g4[row * o1_4 + col4];
@@ -747,8 +737,6 @@ void ggml_cuda_op_xielu(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     }
 }
 
-
-
 /* silu_back */
 
 static __device__ __forceinline__ float op_silu_back(float grad, float x) {
@@ -926,7 +914,6 @@ static __global__ void unary_mul_strided2d_f32_vec4_kernel(
         const uint32_t n_vec4,
         const uint3 fd_ne0_4,
         const int64_t nb01) {
-    ggml_cuda_pdl_lc();
     const uint32_t idx4 = blockDim.x * blockIdx.x + threadIdx.x;
     if (idx4 >= n_vec4) {
         return;
@@ -935,7 +922,6 @@ static __global__ void unary_mul_strided2d_f32_vec4_kernel(
     const uint2 d0 = fast_div_modulo(idx4, fd_ne0_4);
     const float4 * src4 = (const float4 *) (cont_src + (int64_t) d0.x * nb01) + d0.y;
 
-    ggml_cuda_pdl_sync();
     const float4 g = *src4;
     const float4 o = other4[idx4];
     dst4[idx4] = make_float4(op(g.x) * o.x, op(g.y) * o.y, op(g.z) * o.z, op(g.w) * o.w);
@@ -991,13 +977,11 @@ static __global__ void scale_silu_fused_kernel(
         const int64_t ne_silu,
         const int64_t ne_silu_padded,
         const int64_t nrows) {
-    ggml_cuda_pdl_lc();
     const int64_t i0  = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     const int64_t row = blockIdx.y;
     if (row >= nrows) {
         return;
     }
-    ggml_cuda_pdl_sync();
     float v = 0.0f;
     if (i0 < ne_scale) {
         const float s = scale * x[row * ne_scale + i0] + bias;
@@ -1057,13 +1041,11 @@ static __global__ void sigmoid_bcast_mul_add_f32_vec4(
         float4 * __restrict__ dst4,
         const int64_t ne04,
         const int64_t nrows) {
-    ggml_cuda_pdl_lc();
     const int64_t i4  = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     const int64_t row = blockIdx.y;
     if (i4 >= ne04 || row >= nrows) {
         return;
     }
-    ggml_cuda_pdl_sync();
     const float g   = op_sigmoid(gate_in[row]);
     const int64_t o = row * ne04 + i4;
     const float4 s  = shexp4[o];
@@ -1112,7 +1094,6 @@ static __global__ void dot_sigmoid_bcast_mul_add_f32_vec4(
         return;
     }
 
-    ggml_cuda_pdl_sync();
 
     const float4 * x4_row = x4 + int64_t(row) * k4;
     float sum = 0.0f;
@@ -1142,7 +1123,6 @@ static __global__ void dot_sigmoid_bcast_mul_add_f32_vec4(
     }
     __syncthreads();
 
-    ggml_cuda_pdl_lc();
     const float g = s_buf[nwarps];
     const int64_t base = int64_t(row) * ne04;
     for (int col4 = tid; col4 < ne04; col4 += block_size) {

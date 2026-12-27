@@ -253,7 +253,6 @@ static __global__ void __launch_bounds__(256) mul_mat_gemv16(
     const int row  = blockIdx.x*rpb + warp/wpr;
     const int tid  = (warp % wpr)*WARP_SIZE + lane; // thread within the row
 
-    ggml_cuda_pdl_sync();
 
     float sum = 0.0f;
     if (row < M) {
@@ -272,7 +271,6 @@ static __global__ void __launch_bounds__(256) mul_mat_gemv16(
             }
         }
     }
-    ggml_cuda_pdl_lc();
     sum = warp_reduce_sum(sum);
 
     if constexpr (wpr > 1) {

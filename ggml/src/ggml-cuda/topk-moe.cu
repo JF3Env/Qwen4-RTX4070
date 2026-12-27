@@ -186,7 +186,6 @@ __global__ void topk_moe_cuda(const float *         logits,
         wt[i] = -INFINITY;
     }
 
-    ggml_cuda_pdl_sync();
 #pragma unroll
     for (int i = 0; i < n_experts; i += warp_size) {
         const int expert  = i + threadIdx.x;
@@ -261,7 +260,6 @@ __global__ void topk_moe_cuda(const float *         logits,
         output_weights[i] = 0.f;
     }
 
-    ggml_cuda_pdl_lc();
     for (int k = 0; k < n_expert_used; k++) {
         float max_val    = wt[0];
         int   max_expert = threadIdx.x;
@@ -410,12 +408,10 @@ static __global__ void topk_moe_softmax_norm_256_k8(
         const float   clamp_val,
         const float   norm_bias,
         const float   scale_val) {
-#if __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
     const int lane = threadIdx.x;
     const int row  = multi_warp ? (blockIdx.x * blockDim.y + threadIdx.y) : blockIdx.x;
 
     float wt[8];
-    ggml_cuda_pdl_sync();
     if (!multi_warp || row < n_rows) {
         const float4 * row4 = (const float4 *) (logits + (int64_t) row * 256);
         const float4   v0   = row4[lane];
@@ -471,7 +467,6 @@ static __global__ void topk_moe_softmax_norm_256_k8(
     uint32_t my_key = 0u;
     int      my_id  = 0;
 
-    ggml_cuda_pdl_lc();
 #pragma unroll 1
     for (int k = 0; k < 8; ++k) {
         const uint32_t wkey = __reduce_max_sync(0xffffffffu, lkey);
@@ -510,10 +505,6 @@ static __global__ void topk_moe_softmax_norm_256_k8(
         ids[(int64_t) row * 256 + lane]   = my_id;
         weights[(int64_t) row * 8 + lane] = (my_w * inv_norm) * scale_val;
     }
-#else
-    GGML_UNUSED_VARS(logits, weights, ids, n_rows, clamp_val, norm_bias, scale_val);
-    NO_DEVICE_CODE;
-#endif // __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE
 }
 
 template<bool has_bias>
@@ -536,7 +527,7 @@ static void launch_topk_moe_cuda(ggml_backend_cuda_context & ctx,
     cudaStream_t stream         = ctx.stream();
 
     if constexpr (!has_bias) {
-        if (dev_info.cc >= GGML_CUDA_CC_AMPERE && warp_size == 32 && n_expert == 256 && n_expert_used == 8 &&
+        if (warp_size == 32 && n_expert == 256 && n_expert_used == 8 &&
                 !config.use_sigmoid && !config.use_sqrt_softplus && !config.delayed_softmax &&
                 config.n_groups == 0 && config.with_norm && ((uintptr_t) logits & 15) == 0) {
             const uintptr_t l_beg = (uintptr_t) logits;

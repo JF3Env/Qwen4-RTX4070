@@ -11,7 +11,6 @@ struct rope_corr_dims {
     float v[2];
 };
 
-
 struct mrope_sections {
     int v[4];
 };
@@ -150,7 +149,6 @@ static __global__ void rope_neox(const T *            x,
                                  const int64_t *      row_indices,
                                  const int            set_rows_stride,
                                  const bool           inplace) {
-    ggml_cuda_pdl_lc();
     const int i0 = 2*(blockDim.y*blockIdx.y + threadIdx.y);
 
     if (i0 >= ne00) {
@@ -165,7 +163,6 @@ static __global__ void rope_neox(const T *            x,
 
     int       idst = i0 / 2 + i1 * s1  + i2 * s2  + i3 * s3;
     const int ix   = i0 / 2 + i1 * s01 + i2 * s02 + i3 * s03;
-    ggml_cuda_pdl_sync();
 
     // Fusion optimization: ROPE + VIEW + SET_ROWS.
     // The rope output is viewed as a 1D tensor and offset based on a row index in row_indices.
@@ -274,7 +271,6 @@ static __global__ void rope_multi(const T *            x,
     int       idst = i0 / 2 + i1 * s1  + i2 * s2  + i3 * s3;
     const int ix   = i0 / 2 + i1 * s01 + i2 * s02 + i3 * s03;
 
-    ggml_cuda_pdl_sync();
 
     // Fusion optimization: ROPE + VIEW + SET_ROWS.
     // The rope output is viewed as a 1D tensor and offset based on a row index in row_indices.
@@ -348,7 +344,6 @@ static __global__ void rope_vision(const T *            x,
     int       idst = i0 / 2 + i1 * s1  + i2 * s2  + i3 * s3;
     const int ix   = i0 / 2 + i1 * s01 + i2 * s02 + i3 * s03;
 
-    ggml_cuda_pdl_sync();
     const int sect_dims = sections.v[0] + sections.v[1];
     const int sec_w     = sections.v[1] + sections.v[0];
     const int sector    = (i0 / 2) % sect_dims;
@@ -806,13 +801,11 @@ static __global__ void rms_norm_mul_rope(
         const mrope_sections sections,
         const int64_t * row_indices, const int set_rows_stride,
         const bool is_neox, const bool is_mrope, const bool is_imrope) {
-    ggml_cuda_pdl_lc();
     const int row = blockIdx.x;
     const int tid = threadIdx.x;
 
     extern __shared__ float s_sum[];
 
-    ggml_cuda_pdl_sync();
 
     // grid.y and grid.z are clamped to the CUDA limit, iterate over the excess channels/samples
     for (int sample = blockIdx.z; sample < nsamples; sample += gridDim.z) {
@@ -1081,7 +1074,6 @@ static __global__ void kpool_rms_norm_mul_rope_set_rows_kernel(
         const bool is_neox,
         const bool is_mrope,
         const bool is_imrope) {
-    ggml_cuda_pdl_lc();
     const int pool = blockIdx.x;
     const int tid  = threadIdx.x;
     if (pool >= n_new) {
@@ -1089,7 +1081,6 @@ static __global__ void kpool_rms_norm_mul_rope_set_rows_kernel(
     }
 
     extern __shared__ float s_sum[];
-    ggml_cuda_pdl_sync();
 
     const int i0 = 2 * tid;
     int ix0 = 0;

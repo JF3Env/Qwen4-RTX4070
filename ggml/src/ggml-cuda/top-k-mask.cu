@@ -27,7 +27,6 @@ static __global__ void top_k_mask_kernel(
         const int64_t sb0, const int64_t sb1,
         const int64_t se0, const int64_t se1, const int64_t se2, const int64_t se3,
         const bool vec) {
-    ggml_cuda_pdl_lc();
 
     const uint2   ir_dm1 = fast_div_modulo(blockIdx.x, ne1_fd);
     const uint2   ir_dm2 = fast_div_modulo(ir_dm1.x, ne2_fd);
@@ -43,7 +42,6 @@ static __global__ void top_k_mask_kernel(
     T             * dst_row   = dst   + i1*sd1 + i2*sd2 + i3*sd3;
     const int32_t * top_k_row = top_k + i1*sk1 + i2*sk2 + i3*sk3;
 
-    ggml_cuda_pdl_sync();
 
     const T ninf = ggml_cuda_cast<T>(-INFINITY);
     if (vec) {
@@ -168,7 +166,6 @@ static __global__ void top_k_rows_kernel(
         const int64_t ss0, const int64_t ss1, const int64_t ss2, const int64_t ss3,
         const int64_t sb0, const int64_t sb1,
         const int64_t se0, const int64_t se1, const int64_t se2, const int64_t se3) {
-    ggml_cuda_pdl_lc();
 
     const uint2   ir_dm1 = fast_div_modulo(blockIdx.x, ne1_fd);
     const uint2   ir_dm2 = fast_div_modulo(ir_dm1.x, ne2_fd);
@@ -179,7 +176,6 @@ static __global__ void top_k_rows_kernel(
     T             * dst_row   = dst   + i1*sd1 + i2*sd2 + i3*sd3;
     const int32_t * top_k_row = top_k + i1*sk1 + i2*sk2 + i3*sk3;
 
-    ggml_cuda_pdl_sync();
 
     // the picks of the row, to rank each pick among them
     extern __shared__ int32_t picks[];
@@ -239,7 +235,6 @@ static __global__ void top_k_rows_kernel_cub_sort(
         const int64_t ss0, const int64_t ss1, const int64_t ss2, const int64_t ss3,
         const int64_t sb0, const int64_t sb1,
         const int64_t se0, const int64_t se1, const int64_t se2, const int64_t se3) {
-    ggml_cuda_pdl_lc();
 
     constexpr int N_SORT = BLOCK_SIZE * ITEMS_PER_THREAD;
     using BlockSort = cub::BlockRadixSort<int32_t, BLOCK_SIZE, ITEMS_PER_THREAD>;
@@ -259,7 +254,6 @@ static __global__ void top_k_rows_kernel_cub_sort(
     int32_t       * dst_i32_row = dual_i32 ? (dst_i32 + i1*sdi1 + i2*sdi2 + i3*sdi3) : nullptr;
     const int32_t * top_k_row   = top_k   + i1*sk1  + i2*sk2  + i3*sk3;
 
-    ggml_cuda_pdl_sync();
 
     // if all picks are in [0, n_pick), the sort only needs the low bit_width(n_pick) bits
     bool all_in_range = true;
@@ -355,7 +349,6 @@ static __global__ void top_k_rows_grouped_kernel(
         const int64_t ss0, const int64_t ss1, const int64_t ss2, const int64_t ss3,
         const int64_t sb0, const int64_t sb1,
         const int64_t se0, const int64_t se1, const int64_t se2, const int64_t se3) {
-    ggml_cuda_pdl_lc();
 
     const int64_t ig     = blockIdx.x;
     const uint2   ig_dm1 = fast_div_modulo(blockIdx.x, n_grp1_fd);
@@ -381,7 +374,6 @@ static __global__ void top_k_rows_grouped_kernel(
         }
     };
 
-    ggml_cuda_pdl_sync();
 
     for (int64_t p = threadIdx.x; p < n_pick; p += block_size) {
         rows_of[p] = 0;

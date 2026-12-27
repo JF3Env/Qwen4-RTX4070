@@ -44,7 +44,6 @@ static void clamp_cuda(const T * x, T * dst, const T min, const T max, const ggm
         t->nb[1]/ts,    t->nb[2]/ts,    t->nb[3]/ts);
 }
 
-
 void ggml_cuda_op_clamp(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const void * src0_d = src0->data;

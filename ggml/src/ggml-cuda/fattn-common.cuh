@@ -1,6 +1,5 @@
 #pragma once
 
-#include "common-arch.cuh"
 #include "common-context.cuh"
 #include "common-launch.cuh"
 #include "common-fastdiv.cuh"
@@ -352,7 +351,7 @@ struct flash_attn_load_tile_impl<warp_size, nwarps, I, J, stride_tile, false, oo
 typedef void (*dequantize_V_t)(const void *, void *, const int64_t);
 
 template <typename T, int ne>
-static __device__ __forceinline__ void dequantize_V_q4_0(const void * GGML_CUDA_RESTRICT vx, void * GGML_CUDA_RESTRICT dst, const int64_t i0) {
+static __device__ __forceinline__ void dequantize_V_q4_0(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
     const block_q4_0 * x = (const block_q4_0 *) vx;
 
     const int64_t ib    =  i0          /  QK4_0;
@@ -369,16 +368,12 @@ static __device__ __forceinline__ void dequantize_V_q4_0(const void * GGML_CUDA_
     const int8_t * q8 = (const int8_t *) &q;
 
     if constexpr (std::is_same_v<T, half>) {
-#ifdef FP16_AVAILABLE
         const half2 d = __half2half2(x[ib].d);
 
 #pragma unroll
         for (int l0 = 0; l0 < ne; l0 += 2) {
             ((half2 *) dst)[l0/2] = d * make_half2(q8[l0 + 0], q8[l0 + 1]);
         }
-#else
-        NO_DEVICE_CODE;
-#endif // FP16_AVAILABLE
     } else if constexpr (std::is_same_v<T, float>) {
         const float d = x[ib].d;
 
@@ -392,7 +387,7 @@ static __device__ __forceinline__ void dequantize_V_q4_0(const void * GGML_CUDA_
 }
 
 template <typename T, int ne>
-static __device__ __forceinline__ void dequantize_V_q8_0(const void * GGML_CUDA_RESTRICT vx, void * GGML_CUDA_RESTRICT dst, const int64_t i0) {
+static __device__ __forceinline__ void dequantize_V_q8_0(const void * __restrict__ vx, void * __restrict__ dst, const int64_t i0) {
     const block_q8_0 * x = (const block_q8_0 *) vx;
 
     const int64_t ib  = i0 / QK8_0;
@@ -403,16 +398,12 @@ static __device__ __forceinline__ void dequantize_V_q8_0(const void * GGML_CUDA_
     ggml_cuda_memcpy_1<ne, 2>(qs, x[ib].qs + iqs);
 
     if constexpr (std::is_same<T, half>::value) {
-#ifdef FP16_AVAILABLE
         const half2 d = __half2half2(x[ib].d);
 
 #pragma unroll
         for (int l0 = 0; l0 < ne; l0 += 2) {
             ((half2 *) dst)[l0/2] = d * make_half2(qs[l0 + 0], qs[l0 + 1]);
         }
-#else
-        NO_DEVICE_CODE;
-#endif // FP16_AVAILABLE
     } else if constexpr (std::is_same<T, float>::value) {
         const float d = x[ib].d;
 
@@ -557,9 +548,8 @@ static __global__ void flash_attn_stream_k_fixup_uniform(
         const uint3 fd_iter_j_z,
         const uint3 fd_iter_j) {
     constexpr int ncols = ncols1*ncols2;
-    ggml_cuda_pdl_lc();
-    float        * GGML_CUDA_RESTRICT dst       = dst_ptr;
-    const float2 * GGML_CUDA_RESTRICT dst_fixup = dst_fixup_ptr;
+    float        * __restrict__ dst       = dst_ptr;
+    const float2 * __restrict__ dst_fixup = dst_fixup_ptr;
 
     const int tile_idx = blockIdx.x; // One block per output tile.
     const int j        = blockIdx.y;
@@ -591,7 +581,6 @@ static __global__ void flash_attn_stream_k_fixup_uniform(
 
     dst += sequence*ne02*ne01*D + jt*ne02*(ncols1*D) + zt_Q*D + (j*ne02 + c)*D + tid;
 
-    ggml_cuda_pdl_sync();
     // Load the partial result that needs a fixup
     float dst_val = *dst;
     float max_val;
@@ -640,8 +629,8 @@ static __global__ void flash_attn_stream_k_fixup_general(
         const uint3 fd_iter_k_j_z,
         const uint3 fd_iter_k_j,
         const uint3 fd_iter_k) {
-    float        * GGML_CUDA_RESTRICT dst       = dst_ptr;
-    const float2 * GGML_CUDA_RESTRICT dst_fixup = dst_fixup_ptr;
+    float        * __restrict__ dst       = dst_ptr;
+    const float2 * __restrict__ dst_fixup = dst_fixup_ptr;
     constexpr int ncols = ncols1*ncols2;
 
     const int bidx0 = blockIdx.x;
@@ -685,7 +674,6 @@ static __global__ void flash_attn_stream_k_fixup_general(
     float dst_val = 0.0f;
     float max_val = 0.0f;
     float rowsum  = 0.0f;
-    ggml_cuda_pdl_sync();
     {
         dst_val = *dst;
 
@@ -784,7 +772,6 @@ void launch_fattn(
     ggml_cuda_pool & pool = ctx.pool();
     cudaStream_t main_stream = ctx.stream();
     const int id  = ggml_cuda_get_device();
-    const int cc  = ggml_cuda_info().devices[id].cc;
     const int nsm = ggml_cuda_info().devices[id].nsm;
 
     const ggml_cuda_flash_attn_ext_f16_extra_data f16_extra =
@@ -920,7 +907,7 @@ void launch_fattn(
     const bool scan_mask = !bias_indexed && !use_sparse && mask && mask->ne[2] == 1 && mask->ne[1]/ncols1 >= ntiles_x &&
         n_kv_cols % FATTN_KQ_STRIDE == 0 &&
         (Q->ne[1] >= 1024 || Q->ne[3] > 1 || kv_rows ||
-         (stream_k && nbatch_fa <= 64 && Q->ne[1] >= 512 && GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_ADA_LOVELACE));
+         stream_k && nbatch_fa <= 64 && Q->ne[1] >= 512);
     if (scan_mask) {
         const int64_t s31 = mask->nb[1] / sizeof(half2);
         const int64_t s33 = mask->nb[3] / sizeof(half2);
@@ -957,29 +944,21 @@ void launch_fattn(
     dim3 blocks_num;
     if (stream_k) {
         // Stream-K splits the work before the mask scan is applied, so skipped KV tiles make the blocks uneven.
-        const bool is_ada = GGML_CUDA_CC_IS_NVIDIA(cc) && cc == GGML_CUDA_CC_ADA_LOVELACE;
-        const bool prefer_whole_tiles = GGML_CUDA_CC_IS_NVIDIA(cc) && async_kv_preload && scan_mask &&
-            (cc == GGML_CUDA_CC_GB10 || is_ada);
+        const bool prefer_whole_tiles = async_kv_preload && scan_mask;
 
-        auto should_use_stream_k = [prefer_whole_tiles, is_ada, kv_rows](const int cc, const int ntiles_dst, const int max_blocks, const int DKQ) {
+        auto should_use_stream_k = [prefer_whole_tiles, kv_rows](const int ntiles_dst, const int max_blocks) {
             const int tiles_nwaves             = (ntiles_dst + max_blocks - 1) / max_blocks;
             const int tiles_efficiency_percent = 100 * ntiles_dst / (max_blocks*tiles_nwaves);
 
             // with kv_rows the padded row list can be much longer than KV_max, Stream-K then splits over padding
-            if (prefer_whole_tiles && (tiles_efficiency_percent >= 75 || (is_ada && kv_rows && ntiles_dst >= max_blocks))) {
+            if (prefer_whole_tiles && (tiles_efficiency_percent >= 75 || (kv_rows && ntiles_dst >= max_blocks))) {
                 return false;
             }
-            if (GGML_CUDA_CC_IS_NVIDIA(cc) && cc >= GGML_CUDA_CC_ADA_LOVELACE) {
-                return true;
-            }
-            if (amd_wmma_available(cc) && DKQ == 64) {
-                return true; // TODO better configuration
-            }
-            return tiles_efficiency_percent < 75;
+            return true;
         };
 
         const int  max_blocks   = max_blocks_per_sm*nsm;
-        const bool use_stream_k = should_use_stream_k(cc, ntiles_dst, max_blocks, Q->ne[0]);
+        const bool use_stream_k = should_use_stream_k(ntiles_dst, max_blocks);
 
         blocks_num.x = ntiles_dst;
         blocks_num.y = 1;

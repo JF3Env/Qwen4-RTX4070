@@ -14,7 +14,6 @@ static __global__ void k_get_rows(
         /*const size_t nb00,*/ const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t s10, const size_t s11, const size_t s12/*, const size_t s13*/) {
 
-    ggml_cuda_pdl_sync();
     for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
         for (int64_t i00 = 2*(blockIdx.y*blockDim.x + threadIdx.x); i00 < ne00; i00 += 2*gridDim.y*blockDim.x) {
             // The x and y dimensions of the grid are swapped because the maximum allowed grid size for x is higher.
@@ -52,7 +51,6 @@ static __global__ void k_get_rows_kq(
         /*const size_t nb00,*/ const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t s10, const size_t s11, const size_t s12/*, const size_t s13*/) {
 
-    ggml_cuda_pdl_sync();
     const int64_t nsb = ne00/QK_K; // super-blocks per row
     for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
         // The x and y dimensions of the grid are swapped because the maximum allowed grid size for x is higher.
@@ -81,11 +79,9 @@ static __global__ void k_get_rows_float(
         /*const size_t nb00,*/ const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t s10, const size_t s11, const size_t s12/*, const size_t s13*/) {
 
-    ggml_cuda_pdl_lc();
-    const src0_t  * GGML_CUDA_RESTRICT src0 = src0_ptr;
-    const int32_t * GGML_CUDA_RESTRICT src1 = src1_ptr;
-    dst_t         * GGML_CUDA_RESTRICT dst  = dst_ptr;
-    ggml_cuda_pdl_sync();
+    const src0_t  * __restrict__ src0 = src0_ptr;
+    const int32_t * __restrict__ src1 = src1_ptr;
+    dst_t         * __restrict__ dst  = dst_ptr;
     for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
         // The x and y dimensions of the grid are swapped because the maximum allowed grid size for x is higher.
         const int i10 = blockIdx.x;
@@ -95,8 +91,8 @@ static __global__ void k_get_rows_float(
 
         const int i01 = src1[i10*s10 + i11*s11 + i12*s12];
 
-        dst_t * GGML_CUDA_RESTRICT dst_row = dst + i10*s1 + i11*s2 + i12*s3;
-        const src0_t * GGML_CUDA_RESTRICT src0_row = (const src0_t *)((const char *) src0 + i01*nb01 + i11*nb02 + i12*nb03);
+        dst_t * __restrict__ dst_row = dst + i10*s1 + i11*s2 + i12*s3;
+        const src0_t * __restrict__ src0_row = (const src0_t *)((const char *) src0 + i01*nb01 + i11*nb02 + i12*nb03);
 
         for (int64_t i00 = blockIdx.y*blockDim.x + threadIdx.x; i00 < ne00; i00 += gridDim.y*blockDim.x) {
             dst_row[i00] = ggml_cuda_cast<dst_t>(src0_row[i00]);
@@ -113,8 +109,6 @@ static __global__ void k_get_rows_float_vec(
         const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t s10, const size_t s11, const size_t s12) {
 
-    ggml_cuda_pdl_lc();
-    ggml_cuda_pdl_sync();
     for (int64_t z = blockIdx.z; z < ne11*(int64_t)ne12_fdv.z; z += gridDim.z) {
         const int i10 = blockIdx.x;
         const uint2 dm = fast_div_modulo((uint32_t)z, ne12_fdv);
@@ -123,8 +117,8 @@ static __global__ void k_get_rows_float_vec(
 
         const int i01 = src1_ptr[i10*s10 + i11*s11 + i12*s12];
 
-        int4       * GGML_CUDA_RESTRICT dst_row  = (int4 *)      (dst_ptr + i10*s1 + i11*s2 + i12*s3);
-        const int4 * GGML_CUDA_RESTRICT src0_row = (const int4 *)((const char *) src0_ptr + i01*nb01 + i11*nb02 + i12*nb03);
+        int4       * __restrict__ dst_row  = (int4 *)      (dst_ptr + i10*s1 + i11*s2 + i12*s3);
+        const int4 * __restrict__ src0_row = (const int4 *)((const char *) src0_ptr + i01*nb01 + i11*nb02 + i12*nb03);
 
         for (int64_t i = blockIdx.y*blockDim.x + threadIdx.x; i < ne00v; i += gridDim.y*blockDim.x) {
             dst_row[i] = src0_row[i];
@@ -143,10 +137,8 @@ static __global__ void k_get_rows_f16_to_f32_vec4(
         const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t s10, const size_t s11, const size_t s12) {
 
-    ggml_cuda_pdl_lc();
-    ggml_cuda_pdl_sync();
 
-    auto cvt_store = [](const uint2 * GGML_CUDA_RESTRICT src4, float4 * GGML_CUDA_RESTRICT dst4, const int64_t idx) {
+    auto cvt_store = [](const uint2 * __restrict__ src4, float4 * __restrict__ dst4, const int64_t idx) {
         dst4[idx] = ggml_cuda_unpack4<half>(src4[idx]);
     };
 
@@ -163,8 +155,8 @@ static __global__ void k_get_rows_f16_to_f32_vec4(
             const int   i12 = dm.y;
             const int   i01 = src1_ptr[i10*s10 + i11*s11 + i12*s12];
 
-            float4      * GGML_CUDA_RESTRICT dst_row  = (float4 *)      (dst_ptr + i10*s1 + i11*s2 + i12*s3);
-            const uint2 * GGML_CUDA_RESTRICT src0_row = (const uint2 *) ((const char *) src0_ptr + i01*nb01 + i11*nb02 + i12*nb03);
+            float4      * __restrict__ dst_row  = (float4 *)      (dst_ptr + i10*s1 + i11*s2 + i12*s3);
+            const uint2 * __restrict__ src0_row = (const uint2 *) ((const char *) src0_ptr + i01*nb01 + i11*nb02 + i12*nb03);
             cvt_store(src0_row, dst_row, col_v);
         }
     } else {
@@ -175,8 +167,8 @@ static __global__ void k_get_rows_f16_to_f32_vec4(
             const int     i12 = dm.y;
             const int     i01 = src1_ptr[i10*s10 + i11*s11 + i12*s12];
 
-            float4      * GGML_CUDA_RESTRICT dst_row  = (float4 *)      (dst_ptr + i10*s1 + i11*s2 + i12*s3);
-            const uint2 * GGML_CUDA_RESTRICT src0_row = (const uint2 *) ((const char *) src0_ptr + i01*nb01 + i11*nb02 + i12*nb03);
+            float4      * __restrict__ dst_row  = (float4 *)      (dst_ptr + i10*s1 + i11*s2 + i12*s3);
+            const uint2 * __restrict__ src0_row = (const uint2 *) ((const char *) src0_ptr + i01*nb01 + i11*nb02 + i12*nb03);
             for (int64_t i = blockIdx.y*blockDim.x + threadIdx.x; i < ne00v; i += gridDim.y*blockDim.x) {
                 cvt_store(src0_row, dst_row, i);
             }
@@ -194,7 +186,6 @@ static __global__ void k_get_rows_back_float(
         return;
     }
 
-    ggml_cuda_pdl_sync();
 
     // grid.y is clamped to the CUDA grid limit, so stride over the destination rows
     for (int64_t dst_row = blockIdx.y; dst_row < nrows_dst; dst_row += gridDim.y) {

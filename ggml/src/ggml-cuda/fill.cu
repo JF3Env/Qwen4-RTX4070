@@ -7,32 +7,26 @@
 
 template <typename T>
 static __global__ void fill_kernel(T * dst, const int64_t k, const T value) {
-    ggml_cuda_pdl_lc();
     const int64_t i = (int64_t)blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= k) {
         return;
     }
-    ggml_cuda_pdl_sync();
     dst[i] = value;
 }
 
 static __global__ void fill_kernel_f32_vec4(float4 * __restrict__ dst4, const int64_t k4, const float value) {
-    ggml_cuda_pdl_lc();
     const int64_t i = (int64_t) blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= k4) {
         return;
     }
-    ggml_cuda_pdl_sync();
     dst4[i] = make_float4(value, value, value, value);
 }
 
 static __global__ void fill_kernel_u16_vec8(uint4 * __restrict__ dst8, const int64_t k8, const uint32_t packed2) {
-    ggml_cuda_pdl_lc();
     const int64_t i = (int64_t) blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= k8) {
         return;
     }
-    ggml_cuda_pdl_sync();
     dst8[i] = make_uint4(packed2, packed2, packed2, packed2);
 }
 

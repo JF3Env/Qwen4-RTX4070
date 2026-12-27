@@ -26,7 +26,6 @@ static __global__ void __launch_bounds__(block_size, 1) norm_f32(const float * x
 
     extern __shared__ float2 s_sum2[];
 
-    ggml_cuda_pdl_sync();
 
     // grid.y and grid.z are clamped to the CUDA limit, iterate over the excess channels/samples
     for (int sample = blockIdx.z; sample < nsamples; sample += gridDim.z) {
@@ -77,7 +76,6 @@ static __global__ void __launch_bounds__(block_size, 1) group_norm_f32(const flo
 
     float tmp = 0.0f; // partial sum for thread in warp
 
-    ggml_cuda_pdl_sync();
     for (int j = start; j < end; j += block_size) {
         tmp += x[j];
     }
@@ -161,7 +159,6 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *  
                                     int           tile_collapse        = 0) {
     constexpr bool do_convert = !std::is_void_v<T_convert>;
     static_assert(!do_convert || q8_mode == GGML_CUDA_Q8_1_NONE, "the q8_1 conversion and the q8_1 targets are exclusive");
-    ggml_cuda_pdl_lc();
     const int nrows = gridDim.x;
     const int row   = blockIdx.x;
     const int tid   = threadIdx.x;
@@ -173,7 +170,6 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *  
 
     extern __shared__ float s_sum[];
 
-    ggml_cuda_pdl_sync();
 
     // grid.y and grid.z are clamped to the CUDA limit, iterate over the excess channels/samples
     for (int sample = blockIdx.z; sample < nsamples; sample += gridDim.z) {
@@ -371,7 +367,6 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_back_f32(
     float sum_xx = 0.0f; // sum for squares of x, equivalent to forward pass
     float sum_xg = 0.0f; // sum for x * gradient, needed because RMS norm mixes inputs
 
-    ggml_cuda_pdl_sync();
     for (int col = tid; col < ncols; col += block_size) {
         const float xfi = xf[col];
         sum_xx += xfi * xfi;
@@ -455,7 +450,6 @@ static __global__ void __launch_bounds__(block_size, 1) l2_norm_f32(
 
     extern __shared__ float s_sum[];
 
-    ggml_cuda_pdl_sync();
 
     // grid.y and grid.z are clamped to the CUDA limit, iterate over the excess channels/samples
     for (int sample = blockIdx.z; sample < nsamples; sample += gridDim.z) {
@@ -498,14 +492,12 @@ static __global__ void __launch_bounds__(block_size, 1) l2_clip_f32(
         const int64_t stride_row, const int64_t stride_channel, const int64_t stride_sample,
         const int64_t w_stride_row, const int64_t w_stride_channel, const int64_t w_stride_sample,
         const int64_t f_stride_channel, const int64_t f_stride_sample, const float eps, const float scale, const float bias) {
-    ggml_cuda_pdl_lc();
     const int nrows = gridDim.x;
     const int row   = blockIdx.x;
     const int tid   = threadIdx.x;
 
     extern __shared__ float s_sum[];
 
-    ggml_cuda_pdl_sync();
 
     for (int sample = blockIdx.z; sample < nsamples; sample += gridDim.z) {
         for (int channel = blockIdx.y; channel < nchannels; channel += gridDim.y) {
@@ -1257,14 +1249,12 @@ static __global__ void rms_norm_mul_gate_f32_vec4(
         int4 * __restrict__ tile_d4,
         int4 * __restrict__ tile_ds4,
         const int tile_collapse) {
-    ggml_cuda_pdl_lc();
     const int nrows  = gridDim.x;
     const int row    = blockIdx.x;
     const int tid    = threadIdx.x;
     const int ncols4 = ncols / 4;
 
     extern __shared__ float s_sum[];
-    ggml_cuda_pdl_sync();
 
     for (int sample = blockIdx.z; sample < nsamples; sample += gridDim.z) {
         for (int channel = blockIdx.y; channel < nchannels; channel += gridDim.y) {

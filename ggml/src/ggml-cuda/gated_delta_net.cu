@@ -168,7 +168,6 @@ gated_delta_net_cuda(const T *     q,
     float         s_shard[rows_per_lane];
     // state is stored transposed: M[col][i] = S[i][col], row col is contiguous
 
-    ggml_cuda_pdl_sync();
 #pragma unroll
     for (int r = 0; r < rows_per_lane; r++) {
         const int i = r * lanes_per_col + lane_in_col;
@@ -428,7 +427,6 @@ gated_delta_net_cuda_vec4(
         int64_t       state_slot_stride,
         int           K,
         const gdn_replay_args rep) {
-#if defined(__CUDA_ARCH__)
     constexpr int S_v           = 128;
     constexpr int S_v4          = S_v / 4; // 32 float4s per column
     constexpr int warp_size     = 32;
@@ -457,7 +455,6 @@ gated_delta_net_cuda_vec4(
 
     float4 s_shard[vec_per_lane];
 
-    ggml_cuda_pdl_sync();
 #pragma unroll
     for (int r = 0; r < vec_per_lane; r++) {
         s_shard[r] = gdn_load_state4(curr_state_col, r * lanes_per_col + lane_in_col);
@@ -784,11 +781,6 @@ gated_delta_net_cuda_vec4(
             gdn_store_state4(state_col, r * lanes_per_col + lane_in_col, s_shard[r]);
         }
     }
-#else
-    GGML_UNUSED_VARS(q, k, v, g, beta, curr_state, dst, state, H, n_tokens, n_seqs,
-        sq1, sq2, sq3, sv1, sv2, sv3, sb1, sb2, sb3, neqk1_magic, rq3_magic, scale, state_slot_stride, K, rep);
-    NO_DEVICE_CODE;
-#endif
 }
 
 template <typename state_t, bool keep_rs_t, bool replay>

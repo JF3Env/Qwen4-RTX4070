@@ -124,22 +124,14 @@ static __device__ __forceinline__ uint32_t iq_unpack_ksigns_byte(const uint32_t 
 }
 
 static __device__ __forceinline__ uint32_t iq_expand_signs4(const uint32_t nib4) {
-#ifdef __CUDA_ARCH__
     uint32_t out;
     const uint32_t t = nib4 * 0x10204080u;
     asm("prmt.b32 %0, %1, 0, 0xBA98;" : "=r"(out) : "r"(t));
     return out;
-#else
-    return (uint32_t) __vcmpne4((nib4 * 0x01010101u) & 0x08040201u, 0);
-#endif
 }
 
 static __device__ __forceinline__ int iq_apply_signs4(const uint32_t grid, const uint32_t mask) {
-#ifdef __CUDA_ARCH__
     return (int) ((grid ^ mask) + (mask & 0x01010101u));
-#else
-    return __vsub4((int) grid ^ (int) mask, (int) mask);
-#endif
 }
 
 // Number of 32-bit words in the grid of an IQ type, 0 if the type has no grid.

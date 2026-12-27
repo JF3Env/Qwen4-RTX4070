@@ -61,7 +61,6 @@ static __device__ __forceinline__ int64_t cpy_offset_fastdiv(
 static __global__ void cpy_vec4_2d_to_1d(
         const char * cx, char * cdst, const uint32_t n_vec,
         const uint3 fd_ne00, const int64_t nb01) {
-    ggml_cuda_pdl_lc();
     const uint32_t idx = blockDim.x * blockIdx.x + threadIdx.x;
     if (idx >= n_vec) {
         return;
@@ -71,7 +70,6 @@ static __global__ void cpy_vec4_2d_to_1d(
     const uint4 * src = (const uint4 *) (cx + (int64_t) d0.x * nb01) + d0.y;
     uint4 * dst = (uint4 *) cdst + idx;
 
-    ggml_cuda_pdl_sync();
     *dst = *src;
 }
 
@@ -81,7 +79,6 @@ static __global__ void cpy_vec4_4d(
         const int64_t nb01, const int64_t nb02, const int64_t nb03,
         const uint3 fd_ne10, const uint3 fd_ne11, const uint3 fd_ne12,
         const int64_t nb11, const int64_t nb12, const int64_t nb13) {
-    ggml_cuda_pdl_lc();
     const uint32_t idx = blockDim.x * blockIdx.x + threadIdx.x;
     if (idx >= n_vec) {
         return;
@@ -90,7 +87,6 @@ static __global__ void cpy_vec4_4d(
     const int64_t x_offset   = cpy_offset_fastdiv(idx, fd_ne00, fd_ne01, fd_ne02, 16, nb01, nb02, nb03);
     const int64_t dst_offset = cpy_offset_fastdiv(idx, fd_ne10, fd_ne11, fd_ne12, 16, nb11, nb12, nb13);
 
-    ggml_cuda_pdl_sync();
     *(uint4 *) (cdst + dst_offset) = *(const uint4 *) (cx + x_offset);
 }
 
@@ -101,7 +97,6 @@ static __global__ void cpy_scalar_fastdiv(
         const int64_t nb00, const int64_t nb01, const int64_t nb02, const int64_t nb03,
         const uint3 fd_ne10, const uint3 fd_ne11, const uint3 fd_ne12,
         const int64_t nb10, const int64_t nb11, const int64_t nb12, const int64_t nb13) {
-    ggml_cuda_pdl_lc();
     const uint32_t idx = blockDim.x * blockIdx.x + threadIdx.x;
     if (idx >= ne) {
         return;
@@ -110,7 +105,6 @@ static __global__ void cpy_scalar_fastdiv(
     const int64_t x_offset   = cpy_offset_fastdiv(idx, fd_ne00, fd_ne01, fd_ne02, nb00, nb01, nb02, nb03);
     const int64_t dst_offset = cpy_offset_fastdiv(idx, fd_ne10, fd_ne11, fd_ne12, nb10, nb11, nb12, nb13);
 
-    ggml_cuda_pdl_sync();
     cpy_1(cx + x_offset, cdst + dst_offset);
 }
 
@@ -119,7 +113,6 @@ static __global__ void cpy_scalar(const char * cx, char * cdst, const int64_t ne
                                   const int64_t ne00, const int64_t ne01, const int64_t ne02, const int64_t nb00, const int64_t nb01, const int64_t nb02,
                                   const int64_t nb03, const int64_t ne10, const int64_t ne11, const int64_t ne12, const int64_t nb10, const int64_t nb11,
                                   const int64_t nb12, const int64_t nb13) {
-    ggml_cuda_pdl_lc();
     const int64_t i = (int64_t)blockDim.x*blockIdx.x + threadIdx.x;
 
     if (i >= ne) {
@@ -140,7 +133,6 @@ static __global__ void cpy_scalar(const char * cx, char * cdst, const int64_t ne
     const int64_t i10 = i - i13*ne10*ne11*ne12 - i12*ne10*ne11 - i11*ne10;
     const int64_t dst_offset = i10*nb10 + i11*nb11 + i12*nb12 + i13 * nb13;
 
-    ggml_cuda_pdl_sync();
     cpy_1(cx + x_offset, cdst + dst_offset);
 }
 
@@ -163,7 +155,6 @@ static __global__ void cpy_scalar_transpose(const char * cx, char * cdst, const 
     __shared__ float tile[2][CUDA_CPY_TILE_DIM_2D][CUDA_CPY_TILE_DIM_2D+1];
     int cur_tile_buf = 0;
 
-    ggml_cuda_pdl_sync();
 #pragma unroll
     for (int i = 0; i < CUDA_CPY_BLOCK_NM; ++i) {
 
@@ -247,7 +238,6 @@ static __global__ void cpy_f32_q(const char * cx, char * cdst, const int64_t ne,
     const int64_t i10 = i - i13*ne10*ne11*ne12 - i12*ne10*ne11 - i11*ne10;
     const int64_t dst_offset = (i10/qk)*nb10 + i11*nb11 + i12*nb12 + i13*nb13;
 
-    ggml_cuda_pdl_sync();
     cpy_blck(cx + x_offset, cdst + dst_offset);
 }
 
@@ -274,7 +264,6 @@ static __global__ void cpy_q_f32(const char * cx, char * cdst, const int64_t ne,
     const int64_t i10 = i - i13*ne10*ne11*ne12 - i12*ne10*ne11 - i11*ne10;
     const int64_t dst_offset = i10*nb10 + i11*nb11 + i12*nb12 + i13*nb13;
 
-    ggml_cuda_pdl_sync();
     cpy_blck(cx + x_offset, cdst + dst_offset);
 }
 
@@ -289,29 +278,24 @@ static __global__ void cpy_scalar_contiguous(const char * cx, char * cdst, const
     const src_t * x = (const src_t *) cx;
     dst_t *     dst = (dst_t *) cdst;
 
-    ggml_cuda_pdl_sync();
     dst[i] = ggml_cuda_cast<dst_t>(x[i]);
 }
 
 template<typename dst_t>
 static __global__ void cpy_f32_lowp_vec4(const float4 * __restrict__ x4, uint2 * __restrict__ dst2, const int64_t ne4) {
-    ggml_cuda_pdl_lc();
     const int64_t i = (int64_t) blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= ne4) {
         return;
     }
-    ggml_cuda_pdl_sync();
     dst2[i] = ggml_cuda_pack4<dst_t>(x4[i]);
 }
 
 template<typename src_t>
 static __global__ void cpy_lowp_f32_vec4(const uint2 * __restrict__ x2, float4 * __restrict__ dst4, const int64_t ne4) {
-    ggml_cuda_pdl_lc();
     const int64_t i = (int64_t) blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= ne4) {
         return;
     }
-    ggml_cuda_pdl_sync();
     dst4[i] = ggml_cuda_unpack4<src_t>(x2[i]);
 }
 

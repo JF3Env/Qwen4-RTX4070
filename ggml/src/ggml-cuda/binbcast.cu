@@ -33,12 +33,10 @@ static __device__ __forceinline__ float op_div(const float a, const float b) {
 template <float (*bin_op)(const float, const float), typename... src1_ptrs>
 static __global__ void k_bin_contig_f32_vec4(
         const float4 * src0, const float4 * src1, float4 * dst, const uint32_t ne04, src1_ptrs... src1s) {
-    ggml_cuda_pdl_lc();
     const uint32_t i = blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= ne04) {
         return;
     }
-    ggml_cuda_pdl_sync();
     float4 r = src0[i];
     if constexpr (sizeof...(src1_ptrs) > 0) {
         auto apply = [&](const float * p) {
@@ -88,7 +86,6 @@ static __global__ void k_bin_bcast(const src0_t *         src0,
                                    const uint32_t         s12,
                                    const uint32_t         s13,
                                    src1_ptrs... src1s) {
-    ggml_cuda_pdl_lc();
     const uint32_t i0s = blockDim.x * blockIdx.x + threadIdx.x;
     const uint32_t i1  = (blockDim.y * blockIdx.y + threadIdx.y);
     const uint32_t i2  = fastdiv((blockDim.z * blockIdx.z + threadIdx.z), ne3);
@@ -111,7 +108,6 @@ static __global__ void k_bin_bcast(const src0_t *         src0,
 
     const uint32_t s0 = blockDim.x * gridDim.x;
 
-    ggml_cuda_pdl_sync();
     for (uint32_t i0 = i0s; i0 < ne0; i0 += s0) {
         const uint32_t i10 = fastmodulo(i0, ne10);
 
@@ -186,7 +182,6 @@ static __global__ void k_bin_bcast_unravel(const src0_t *         src0,
 
     const uint32_t i10 = fastmodulo(i0, ne10);
 
-    ggml_cuda_pdl_sync();
     float result = src0_row ? ggml_cuda_cast<float>(src0_row[size_t(i0)*s00]) : 0.0f;
     if constexpr (sizeof...(src1_ptrs) > 0) {
         result = (..., (result = bin_op(result, ggml_cuda_cast<float>(src1s[i_src1 + size_t(i10)*s10]))));
@@ -446,7 +441,6 @@ static __global__ void k_repeat_back(
     }
 
     T sum = 0;
-    ggml_cuda_pdl_sync();
     for (int64_t i3 = tid3; i3 < ne03; i3 += ne3) {
         for (int64_t i2 = tid2; i2 < ne02; i2 += ne2) {
             for (int64_t i1 = tid1; i1 < ne01; i1 += ne1) {
@@ -566,7 +560,6 @@ static void ggml_cuda_op_fused_binbcast_impl(ggml_backend_cuda_context & ctx, gg
         GGML_ABORT("fatal error");
     }
 }
-
 
 void ggml_cuda_op_fused_add(ggml_backend_cuda_context & ctx, ggml_tensor * dst, int n_fuse) {
     GGML_ASSERT(2 <= n_fuse && n_fuse <= 8);

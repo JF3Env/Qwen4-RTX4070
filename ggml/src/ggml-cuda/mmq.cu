@@ -1,4 +1,4 @@
-#include "common-arch.cuh"
+#include "common.cuh"
 #include "common-context.cuh"
 #include "mmq-config.cuh"
 #include "quantize.cuh"
@@ -136,12 +136,12 @@ bool ggml_cuda_mmq_prec_src1_supported(const ggml_prec prec_requested) {
 
 // src1 is quantized to Q8_1 unless the FP4 types can use 4-bit activations, in which case they
 // default to the native W4A4 instructions on Blackwell.
-ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec_requested, const int cc) {
+ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec_requested) {
     GGML_ASSERT(ggml_cuda_mmq_prec_src1_supported(prec_requested));
     const ggml_prec prec = ggml_cuda_mmq_get_prec(prec_requested);
 
     // Q4 only for the FP4 types on Blackwell
-    const bool can_use_q4 = (type == GGML_TYPE_NVFP4 || type == GGML_TYPE_MXFP4) && blackwell_mma_available(cc);
+    const bool can_use_q4 = false;
     if (prec == GGML_PREC_Q8 || !can_use_q4) {
         return GGML_PREC_Q8;
     }
@@ -150,18 +150,18 @@ ggml_prec ggml_cuda_mmq_get_prec_src1(const ggml_type type, const ggml_prec prec
 
 // Tile width in ne11 (dense) / ne12 (MoE) direction with the fewest tiles that fits into shared memory, 0 if there is none.
 static int ggml_cuda_mmq_get_J_best(
-        const ggml_type type, const int64_t ncols, const bool fallback, const int cc, const size_t smpbo, const ggml_prec prec_src1,
+        const ggml_type type, const int64_t ncols, const bool fallback, const size_t smpbo, const ggml_prec prec_src1,
         int * nthreads_best = nullptr, const int64_t nrows_x = 0, const int64_t nchannels = 1, const int nsm = 0, const bool is_fusion = false) {
     int J_best        = 0;
     int ntiles_J_best = INT_MAX;
 
     for (int J = 8; J <= 128 && ntiles_J_best > 1; J += 8) {
-        const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, cc, prec_src1);
+        const ggml_cuda_mmq_config config = ggml_cuda_mmq_get_config(type, J, fallback, prec_src1);
         if (config.type == GGML_TYPE_COUNT) {
             continue;
         }
 
-        if (mmq_get_nbytes_shared(config, cc) > smpbo) {
+        if (mmq_get_nbytes_shared(config) > smpbo) {
             continue;
         }
 
@@ -178,10 +178,10 @@ static int ggml_cuda_mmq_get_J_best(
 
     // On Ada, a dense matrix with few tiles (ntiles * 2 < nsm) leaves SMs idle or needs much Stream-K work at a large J.
     // Unfused: J=128 becomes 64. Fused gate+up+GLU: J goes down to 32 until one fused wave fills the GPU.
-    if (cc == GGML_CUDA_CC_ADA_LOVELACE && nrows_x > 0 && nsm > 0 && J_best > 0) {
+    if (nrows_x > 0 && nsm > 0 && J_best > 0) {
         if (is_fusion) {
             while (J_best >= 64) {
-                const ggml_cuda_mmq_config cfg = ggml_cuda_mmq_get_config(type, J_best, fallback, cc, prec_src1);
+                const ggml_cuda_mmq_config cfg = ggml_cuda_mmq_get_config(type, J_best, fallback, prec_src1);
                 const int64_t nrows_tile = cfg.I / 2;
                 const int64_t nti = (nrows_x + nrows_tile - 1) / nrows_tile;
                 const int64_t ntj = (ncols + cfg.J - 1) / cfg.J;
@@ -190,8 +190,8 @@ static int ggml_cuda_mmq_get_J_best(
                     break;
                 }
                 const int next_j = J_best / 2;
-                const ggml_cuda_mmq_config cfg_next = ggml_cuda_mmq_get_config(type, next_j, fallback, cc, prec_src1);
-                if (cfg_next.type == GGML_TYPE_COUNT || mmq_get_nbytes_shared(cfg_next, cc) > smpbo) {
+                const ggml_cuda_mmq_config cfg_next = ggml_cuda_mmq_get_config(type, next_j, fallback, prec_src1);
+                if (cfg_next.type == GGML_TYPE_COUNT || mmq_get_nbytes_shared(cfg_next) > smpbo) {
                     break;
                 }
                 J_best = next_j;
@@ -200,12 +200,12 @@ static int ggml_cuda_mmq_get_J_best(
                 }
             }
         } else if (J_best == 128) {
-            const ggml_cuda_mmq_config cfg128 = ggml_cuda_mmq_get_config(type, 128, fallback, cc, prec_src1);
+            const ggml_cuda_mmq_config cfg128 = ggml_cuda_mmq_get_config(type, 128, fallback, prec_src1);
             const int64_t nti = (nrows_x + cfg128.I - 1) / cfg128.I;
             const int64_t ntiles_128 = nti * ntiles_J_best * nchannels;
             if (ntiles_128 * 2 < nsm) {
-                const ggml_cuda_mmq_config cfg64 = ggml_cuda_mmq_get_config(type, 64, fallback, cc, prec_src1);
-                if (cfg64.type != GGML_TYPE_COUNT && mmq_get_nbytes_shared(cfg64, cc) <= smpbo) {
+                const ggml_cuda_mmq_config cfg64 = ggml_cuda_mmq_get_config(type, 64, fallback, prec_src1);
+                if (cfg64.type != GGML_TYPE_COUNT && mmq_get_nbytes_shared(cfg64) <= smpbo) {
                     J_best = 64;
                     if (nthreads_best) {
                         *nthreads_best = cfg64.nthreads;
@@ -219,15 +219,15 @@ static int ggml_cuda_mmq_get_J_best(
 
 static ggml_cuda_mmq_q_out ggml_cuda_mmq_q_out_acquire(
         ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * ids, const ggml_tensor * dst,
-        const int64_t ncols, const int J_best, const bool fallback, const ggml_prec prec_src1, const int cc,
+        const int64_t ncols, const int J_best, const bool fallback, const ggml_prec prec_src1,
         const ggml_cuda_mm_fusion_args_host & fusion) {
     ggml_cuda_mmq_q_out q_out = {};
     const int ds_layout = fusion.q_out_ds_layout;
     if (ds_layout < 0 || fallback || dst->type != GGML_TYPE_F32 || dst->ne[3] != 1 || (!ids && dst->ne[2] != 1) ||
-            dst->ne[0] % MATRIX_ROW_PADDING != 0 || !ggml_is_contiguous(dst) || !turing_mma_available(cc)) {
+            dst->ne[0] % MATRIX_ROW_PADDING != 0 || !ggml_is_contiguous(dst)) {
         return q_out;
     }
-    const int I_dst = ggml_cuda_mmq_get_config(src0->type, J_best, fallback, cc, prec_src1).I / 2;
+    const int I_dst = ggml_cuda_mmq_get_config(src0->type, J_best, fallback, prec_src1).I / 2;
     const int nquad = I_dst / 4;
     if (I_dst < 32 || I_dst > 128 || I_dst % 32 != 0 || 32 % nquad != 0 || (J_best * nquad) % 32 != 0) {
         return q_out;
@@ -287,7 +287,6 @@ void ggml_cuda_mul_mat_q(
     cudaStream_t stream = ctx.stream();
 
     const int    id    = ggml_cuda_get_device();
-    const int    cc    = ggml_cuda_info().devices[id].cc;
     const size_t smpbo = ggml_cuda_info().devices[id].smpbo;
 
     const size_t ts_src0 = ggml_type_size(src0->type);
@@ -327,7 +326,7 @@ void ggml_cuda_mul_mat_q(
     const bool fallback = ggml_cuda_mmq_needs_fallback(ne01);
 
     // With fusion dst can be the GLU output, not a MUL_MAT; the src1 precision requested by the fused MUL_MATs is in the fusion args.
-    const ggml_prec prec_src1 = ggml_cuda_mmq_get_prec_src1(src0->type, fusion ? fusion->prec_src1 : ggml_prec_get_src(dst, 1), cc);
+    const ggml_prec prec_src1 = ggml_cuda_mmq_get_prec_src1(src0->type, fusion ? fusion->prec_src1 : ggml_prec_get_src(dst, 1));
 
     const bool use_native_fp4 = prec_src1 == GGML_PREC_Q4;
     const size_t y_block_size       = use_native_fp4 ? sizeof(block_fp4_mmq) : sizeof(block_q8_1_mmq);
@@ -343,14 +342,10 @@ void ggml_cuda_mul_mat_q(
 
             // Each expert only sees ne12*n_expert_used/ne02 tokens on average.
             ncols_opt = (ne12*n_expert_used + ne02 - 1) / ne02;
-            if (cc == GGML_CUDA_CC_BLACKWELL && !fallback && ncols_opt <= 16 &&
-                    (src0->type == GGML_TYPE_Q4_K || src0->type == GGML_TYPE_Q5_K)) {
-                ncols_opt = ncols_opt <= 8 ? 16 : 32;
-            }
         }
 
         const int nsm = ggml_cuda_info().devices[id].nsm;
-        J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, cc, smpbo, prec_src1, &nthreads_best,
+        J_best = ggml_cuda_mmq_get_J_best(src0->type, ncols_opt, fallback, smpbo, prec_src1, &nthreads_best,
             ids ? 0 : ne01, ids ? 1 : (ne12 * ne13), nsm, !ids && gate != nullptr);
     }
     GGML_ASSERT(J_best > 0);
@@ -429,7 +424,7 @@ void ggml_cuda_mul_mat_q(
         const int64_t s13 = ne12*s12;
 
         const ggml_cuda_mmq_q_out q_out = gate && ne2 == 1 ?
-            ggml_cuda_mmq_q_out_acquire(ctx, src0, nullptr, dst, ne1, J_best, fallback, prec_src1, cc, *fusion) :
+            ggml_cuda_mmq_q_out_acquire(ctx, src0, nullptr, dst, ne1, J_best, fallback, prec_src1, *fusion) :
             ggml_cuda_mmq_q_out{};
 
         const mmq_args args = {
@@ -527,7 +522,7 @@ void ggml_cuda_mul_mat_q(
     const int64_t s13 = ne12*s12;
 
     const ggml_cuda_mmq_q_out q_out = gate ?
-        ggml_cuda_mmq_q_out_acquire(ctx, src0, ids, dst, ne_get_rows, J_best, fallback, prec_src1, cc, *fusion) :
+        ggml_cuda_mmq_q_out_acquire(ctx, src0, ids, dst, ne_get_rows, J_best, fallback, prec_src1, *fusion) :
         ggml_cuda_mmq_q_out{};
 
     // Note that ne02 is used instead of ne12 because the number of y channels determines the z dimension of the CUDA grid.
@@ -542,10 +537,7 @@ void ggml_cuda_mul_mat_q(
     ggml_cuda_mul_mat_q_switch_type(ctx, args, stream, prec_src1);
 }
 
-bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t n_experts) {
-#ifdef GGML_CUDA_FORCE_CUBLAS
-    return false;
-#endif // GGML_CUDA_FORCE_CUBLAS
+bool ggml_cuda_should_use_mmq(enum ggml_type type, int64_t ne11, int64_t n_experts) {
 
     bool mmq_supported;
 
@@ -580,11 +572,11 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
         case GGML_TYPE_TQ1_0:
         case GGML_TYPE_TQ2_0:
             // MMQ configs exist for NVIDIA only.
-            mmq_supported = !GGML_CUDA_CC_IS_AMD(cc);
+            mmq_supported = true;
             break;
         case GGML_TYPE_IQ1_M:
             // IQ1_M MMQ is tuned and tested on Ada only.
-            mmq_supported = GGML_CUDA_CC_IS_NVIDIA(cc) && ggml_cuda_highest_compiled_arch(cc) == GGML_CUDA_CC_ADA_LOVELACE;
+            mmq_supported = true;
             break;
         default:
             mmq_supported = false;
@@ -604,133 +596,33 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
         }
     }
 
-    // sm_80: MMQ saturates earlier than cuBLAS.
-    if (cc == GGML_CUDA_CC_AMPERE && n_experts == 0) {
-        switch (type) {
-            case GGML_TYPE_IQ2_XS:
-            case GGML_TYPE_IQ2_S:
-            case GGML_TYPE_TQ1_0:
-                return ne11 < 192;
-            case GGML_TYPE_Q1_0:
-                return ne11 < 512;
-            case GGML_TYPE_Q2_0:
-            case GGML_TYPE_Q4_0:
-            case GGML_TYPE_Q4_1:
-            case GGML_TYPE_Q5_0:
-            case GGML_TYPE_Q5_1:
-            case GGML_TYPE_Q3_K:
-            case GGML_TYPE_Q4_K:
-            case GGML_TYPE_IQ1_S:
-            case GGML_TYPE_IQ4_XS:
-            case GGML_TYPE_IQ4_NL:
-            case GGML_TYPE_TQ2_0:
-                return ne11 < 384;
-            default:
-                return ne11 < 256;
-        }
-    }
-
-    if (turing_mma_available(cc)) {
-        return true;
-    }
-
-    if (ggml_cuda_highest_compiled_arch(cc) < GGML_CUDA_CC_DP4A) {
-        // for MoE, mmq is faster even without native dp4a
-        // TODO: check if cards older than pascal might benefit from this as well
-        return cc >= GGML_CUDA_CC_PASCAL && n_experts > 0;
-    }
-
-#ifdef GGML_CUDA_FORCE_MMQ
     return true;
-#endif //GGML_CUDA_FORCE_MMQ
 
-    if (GGML_CUDA_CC_IS_NVIDIA(cc)) {
-        return !fp16_mma_hardware_available(cc) || ne11 < MMQ_DP4A_MAX_BATCH_SIZE || n_experts > 0;
-    }
 
-    if (amd_mfma_available(cc)) {
-        // As of ROCM 7.0 rocblas/tensile performs very poorly on CDNA3 and hipblaslt (via ROCBLAS_USE_HIPBLASLT)
-        // performs better but is currently suffering from a crash on this architecture.
-        // TODO: Revisit when hipblaslt is fixed on CDNA3
-        if (GGML_CUDA_CC_IS_CDNA3(cc)) {
-            return true;
-        }
-        if (n_experts > 64 || ne11 <= 128) {
-            return true;
-        }
-        if (type == GGML_TYPE_Q4_0 || type == GGML_TYPE_Q4_1 || type == GGML_TYPE_Q5_0 || type == GGML_TYPE_Q5_1) {
-            return true;
-        }
-        if (ne11 <= 256 && (type == GGML_TYPE_Q2_K || type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_IQ2_XS || type == GGML_TYPE_IQ2_S)) {
-            return true;
-        }
-        return false;
-    }
-
-    if (amd_wmma_available(cc)) {
-        if (GGML_CUDA_CC_IS_RDNA3(cc) || GGML_CUDA_CC_IS_RDNA4_M(cc)) {
-            // High expert counts are almost always better on MMQ due to
-            //     the synchronization overhead in the cuBLAS/hipBLAS path:
-            // https://github.com/ggml-org/llama.cpp/pull/18202
-            if (n_experts >= 64) {
-                return true;
-            }
-
-            // For some quantization types MMQ can have lower peak TOPS than hipBLAS
-            //     so it's only faster for sufficiently small batch sizes:
-            switch (type) {
-                case GGML_TYPE_Q6_K:
-                    return ne11 <= (GGML_CUDA_CC_IS_RDNA3_0(cc) ? 128 : 256);
-                case GGML_TYPE_IQ2_XS:
-                case GGML_TYPE_IQ2_S:
-                    return GGML_CUDA_CC_IS_RDNA3_5(cc) || GGML_CUDA_CC_IS_RDNA4_M(cc) || ne11 <= 128;
-                default:
-                    return true;
-            }
-        }
-
-        // For RDNA4 MMQ is consistently faster than dequantization + hipBLAS:
-        // https://github.com/ggml-org/llama.cpp/pull/18537#issuecomment-3706422301
-        return true;
-    }
-
-    // gfx900 (Vega 10), gfx909, and gfx90c lack native dp4a, losing to dequant + hipBLAS
-    // for dense matrices; keep MMQ only for MoE, where the
-    // hipBLAS path is much slower.
-    if (cc == GGML_CUDA_CC_VEGA || GGML_CUDA_CC_IS_GCN_APU(cc)) {
-        return n_experts > 0;
-    }
-
-    // MUSA: the MMQ kernels compute wrong values on PH1 (MTT S5000).
-    if (cc == GGML_CUDA_CC_PH1) {
-        return false;
-    }
-
-    return (!GGML_CUDA_CC_IS_CDNA(cc)) || ne11 < MMQ_DP4A_MAX_BATCH_SIZE;
+    return ne11 < MMQ_DP4A_MAX_BATCH_SIZE || n_experts > 0;
 }
 
 bool ggml_cuda_mmq_fusion_is_efficient(
         const ggml_type type, const ggml_prec prec_requested, const int64_t nrows_x, const int64_t ncols, const int64_t nchannels, const int device) {
-    const int    cc    = ggml_cuda_info().devices[device].cc;
     const int    nsm   = ggml_cuda_info().devices[device].nsm;
     const size_t smpbo = ggml_cuda_info().devices[device].smpbo;
 
     // Same tile width as ggml_cuda_mul_mat_q; the fused kernel has no fallback and writes I/2 output rows per tile.
     const bool      fallback  = false;
-    const ggml_prec prec_src1 = ggml_cuda_mmq_get_prec_src1(type, prec_requested, cc);
-    const int       J_best    = ggml_cuda_mmq_get_J_best(type, ncols, fallback, cc, smpbo, prec_src1, nullptr, nrows_x, nchannels, nsm, true);
+    const ggml_prec prec_src1 = ggml_cuda_mmq_get_prec_src1(type, prec_requested);
+    const int       J_best    = ggml_cuda_mmq_get_J_best(type, ncols, fallback, smpbo, prec_src1, nullptr, nrows_x, nchannels, nsm, true);
     if (J_best == 0) {
         return false;
     }
-    const ggml_cuda_mmq_config cfg = ggml_cuda_mmq_get_config(type, J_best, fallback, cc, prec_src1);
+    const ggml_cuda_mmq_config cfg = ggml_cuda_mmq_get_config(type, J_best, fallback, prec_src1);
     const int64_t nrows_tile = cfg.I / 2;
     const int64_t ntiles     = (ncols + J_best - 1)/J_best * ((nrows_x + nrows_tile - 1)/nrows_tile) * nchannels;
     // Same condition as launch_mul_mat_q uses to run the stream-k kernel with one block per tile.
     // On Ada a fused wave counts all occupancy slots: even when it is not full, it is faster than 2 Stream-K matmuls with fixups and a GLU.
-    const int64_t nslots = (cc == GGML_CUDA_CC_ADA_LOVELACE && cfg.occupancy > 1) ? (int64_t) nsm * cfg.occupancy : (int64_t) nsm;
+    const int64_t nslots = cfg.occupancy > 1 ? (int64_t) nsm * cfg.occupancy : (int64_t) nsm;
     const int64_t tiles_nwaves             = (ntiles + nslots - 1) / nslots;
     const int64_t tiles_efficiency_percent = 100 * ntiles / (nslots*tiles_nwaves);
-    if (cc == GGML_CUDA_CC_ADA_LOVELACE && tiles_nwaves == 1 && tiles_efficiency_percent >= 65) {
+    if (tiles_nwaves == 1 && tiles_efficiency_percent >= 65) {
         return true;
     }
     return tiles_efficiency_percent >= 90;

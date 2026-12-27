@@ -57,11 +57,10 @@ static __global__ void ssm_conv(const T * src0_ptr, const float * src1_ptr,
                                 const int src0_nb0, const int src0_nb1, const int src0_nb2, const int src1_nb1,
                                 T * dst_ptr, const int dst_nb0, const int dst_nb1, const int dst_nb2,
                                 const int64_t n_t) {
-    ggml_cuda_pdl_lc();
-    const T     * GGML_CUDA_RESTRICT src0 = src0_ptr;
-    const float * GGML_CUDA_RESTRICT src1 = src1_ptr;
-    const float * GGML_CUDA_RESTRICT bias = bias_ptr;
-    T           * GGML_CUDA_RESTRICT dst  = dst_ptr;
+    const T     * __restrict__ src0 = src0_ptr;
+    const float * __restrict__ src1 = src1_ptr;
+    const float * __restrict__ bias = bias_ptr;
+    T           * __restrict__ dst  = dst_ptr;
     GGML_UNUSED(src0_nb0);
     const int tid  = threadIdx.x;
     const int bidx = blockIdx.x;
@@ -76,7 +75,6 @@ static __global__ void ssm_conv(const T * src0_ptr, const float * src1_ptr,
     const int stride_y = dst_nb1 / sizeof(T);
 
     float w[d_conv];
-    ggml_cuda_pdl_sync();
     ssm_conv_load_w(w, w_block, tid, stride_w);
 
     const float b     = bias != nullptr ? bias[bidy * split_d_inner + tid] : 0.0f;
@@ -157,7 +155,6 @@ static constexpr int64_t conv_state_seg = 64;
 template <typename T, size_t split_d_inner, size_t d_conv>
 static __global__ void ssm_conv_state(const ggml_cuda_ssm_conv_state<T> args, const float * w_ptr, const int src1_nb1,
                                       T * dst, const int dst_nb1, const int dst_nb2, const int64_t n_t) {
-    ggml_cuda_pdl_lc();
     const int tid  = threadIdx.x;
     const int bidx = blockIdx.x;
     const int bidy = blockIdx.y;
@@ -179,7 +176,6 @@ static __global__ void ssm_conv_state(const ggml_cuda_ssm_conv_state<T> args, co
     const T *     x_seq   = args.x + bidx * args.x_ss + c;
 
     float w[d_conv];
-    ggml_cuda_pdl_sync();
     ssm_conv_load_w(w, w_block, tid, stride_w);
 
     // only tile 0 reads window columns, and reads them before writing the state store

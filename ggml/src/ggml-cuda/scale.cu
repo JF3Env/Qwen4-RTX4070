@@ -12,10 +12,8 @@ static __global__ void scale_f32(const T * x, T * dst, const float scale, const 
                                  const uint3 ne0, const uint3 ne1, const uint3 ne2,
                                  const uint32_t s01, const uint32_t s02, const uint32_t s03,
                                  const uint32_t s1,  const uint32_t s2,  const uint32_t s3) {
-    ggml_cuda_pdl_lc();
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
 
-    ggml_cuda_pdl_sync();
     if (i >= k) {
         return;
     }

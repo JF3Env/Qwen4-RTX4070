@@ -1,4 +1,3 @@
-#include "common-arch.cuh"
 #include "common-context.cuh"
 #include "common-reduce.cuh"
 #include "common-math.cuh"
@@ -115,7 +114,6 @@ template <int V> struct alignas(128) shared_c16 {
 static_assert(sizeof(shared_c16<64>) == 49408, "V=64 must fit 2 blocks in 100 KB");
 static_assert(sizeof(shared_c16<32>) == 33024, "V=32 must fit 3 blocks in 100 KB");
 
-#if defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 using namespace ggml_cuda_mma;
 using acc    = tile<16, 8, float>;
 using a_tile = tile<16, 8, nv_bfloat162>;
@@ -160,14 +158,12 @@ template <int R, int C> __device__ __forceinline__ void store(matrix<R, C> & m, 
         m.store2(r + acc::get_i(i), c + acc::get_j(i), make_float2(x.x[i], x.x[i + 1]));
     }
 }
-#endif // defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 
 // Each block owns V independent value columns and advances by C tokens.
 // Keep recurrent state in FP32; pack high/residual BF16 operands inside the block.
 // T: type of q, k and v
 template <typename T, int C, int V, int BLOCKS = 1>
 static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_mma_args<T> a) {
-#if defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     static_assert(256 % warp_size == 0, "block must span a whole number of waves");
     constexpr int warps = 256 / warp_size;
@@ -481,10 +477,6 @@ static __global__ __launch_bounds__(256, BLOCKS) void gdn_single(ggml_cuda_gdn_m
         __syncthreads();
     }
     gdn_mma_store_state_tiles<PER_WARP, V, N, warps>(state, a.state_out, a.state_out_type, soff, v0, warp);
-#else
-    GGML_UNUSED_VARS(a);
-    NO_DEVICE_CODE;
-#endif // defined(AMPERE_MMA_AVAILABLE) || (defined(AMD_WMMA_AVAILABLE) && defined(RDNA3)) || defined(AMD_MFMA_AVAILABLE)
 }
 
 // Stage the chunk of tokens t0..t0+15 in shared memory: q*scale and k, and the gate prefix sums, beta and decays.
@@ -534,7 +526,6 @@ static __device__ __forceinline__ void gdn_c16_stage_chunk(
 }
 
 static __global__ __launch_bounds__(256, 2) void gdn_single_c16_v64_b2(ggml_cuda_gdn_mma_args<float> a) {
-#if defined(AMPERE_MMA_AVAILABLE)
     constexpr int C         = 16;
     constexpr int V         = 64;
     constexpr int warp_size = 32;
@@ -703,14 +694,9 @@ static __global__ __launch_bounds__(256, 2) void gdn_single_c16_v64_b2(ggml_cuda
         const int64_t soff = ((int64_t) e_seq * a.H + e_h) * D * D;
         gdn_mma_store_state_tiles<PER_WARP, V, N, warps>(state, a.state_out, a.state_out_type, soff, e_v0, warp);
     }
-#else
-    GGML_UNUSED_VARS(a);
-    NO_DEVICE_CODE;
-#endif
 }
 
 static __global__ __launch_bounds__(256, 3) void gdn_single_c16_v32_b3(ggml_cuda_gdn_mma_args<float> a) {
-#if defined(AMPERE_MMA_AVAILABLE)
     constexpr int C         = 16;
     constexpr int V         = 32;
     constexpr int warp_size = 32;
@@ -900,10 +886,6 @@ static __global__ __launch_bounds__(256, 3) void gdn_single_c16_v32_b3(ggml_cuda
         const int64_t soff = ((int64_t) e_seq * a.H + e_h) * D * D;
         gdn_mma_store_state_tiles<PER_WARP, V, N, warps>(state, a.state_out, a.state_out_type, soff, e_v0, warp);
     }
-#else
-    GGML_UNUSED_VARS(a);
-    NO_DEVICE_CODE;
-#endif
 }
 
 // only when BLOCKS blocks fit in the shared memory of one SM
@@ -970,12 +952,6 @@ static gdn_path select_gdn_mma_path(int device, const ggml_cuda_gdn_mma_args<T> 
         return gdn_path::ar;
     }
     const auto & info = ggml_cuda_info().devices[device];
-    // Enable only architectures benchmarked for this schedule. MMA support alone does not imply a speedup.
-    if (!ampere_mma_available(info.cc) ||
-        (info.cc != GGML_CUDA_CC_AMPERE_GA10X && info.cc != GGML_CUDA_CC_ADA_LOVELACE &&
-         info.cc != GGML_CUDA_CC_BLACKWELL && info.cc != GGML_CUDA_CC_GB10)) {
-        return gdn_path::ar;
-    }
     // Value splitting pays off when whole heads leave at least half the SMs idle.
     if (a.H * a.n_seqs * 2 <= info.nsm) {
         // A grid that already fits in one wave benefits from a larger register budget.
