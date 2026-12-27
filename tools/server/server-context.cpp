@@ -31,6 +31,7 @@
 #include <memory>
 #include <filesystem>
 #include <random>
+#include <sstream>
 #include <utility>
 #include <fstream>
 
@@ -82,6 +83,71 @@ static std::vector<llama_token> server_accept_replay(
     result.push_back(id);
 
     return result;
+}
+
+// tape of the rounds of a server, to compare two builds with the same work
+// LLAMA_SPEC_TAPE names the file: the first server writes it, the next ones get the same requests and repeat its drafts and tokens
+// a round is one line: the draft tokens, a bar, the accepted tokens
+struct server_tape {
+    std::ofstream out;
+    std::ifstream in;
+    llama_tokens draft;
+    llama_tokens tokens;
+
+    explicit server_tape(const char * path) : in(path) {
+        if (!in) {
+            out.open(path);
+            GGML_ASSERT(out && "cannot write the tape");
+        }
+    }
+
+    bool replays() const {
+        return in.is_open();
+    }
+
+    void next() {
+        std::string line;
+        GGML_ASSERT(std::getline(in, line) && "the tape ended before the requests");
+        draft.clear();
+        tokens.clear();
+        std::istringstream words(line);
+        std::string word;
+        for (llama_tokens * to = &draft; words >> word; ) {
+            if (word == "|") {
+                to = &tokens;
+            } else {
+                to->push_back(std::stoi(word));
+            }
+        }
+        GGML_ASSERT(!tokens.empty());
+    }
+
+    void write(const llama_tokens & draft, const llama_tokens & tokens) {
+        for (const llama_token id : draft) {
+            out << id << ' ';
+        }
+        out << '|';
+        for (const llama_token id : tokens) {
+            out << ' ' << id;
+        }
+        out << std::endl;
+    }
+
+    static server_tape * get() {
+        static const char * path = std::getenv("LLAMA_SPEC_TAPE");
+        static std::unique_ptr<server_tape> tape(path ? new server_tape(path) : nullptr);
+        return tape.get();
+    }
+};
+
+// sample as usual, then take the tokens of the tape
+static llama_tokens server_accept_tape(common_sampler * smpl, llama_context * ctx, const std::vector<int32_t> & idxs, const llama_tokens & tokens) {
+    GGML_ASSERT(tokens.size() <= idxs.size());
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        common_sampler_sample(smpl, ctx, idxs[i]);
+        common_sampler_accept(smpl, tokens[i], true);
+    }
+    return tokens;
 }
 
 // synthetic draft verification for benchmarking - accept draft tokens at random instead of by match with the target
@@ -3658,6 +3724,12 @@ private:
             auto & draft = slot.spec_draft;
             auto & ckpt  = slot.spec_ckpt;
 
+            if (server_tape * tape = server_tape::get(); tape && tape->replays()) {
+                tape->next();
+                draft = tape->draft;
+                slot.spec_draft_q.clear();
+            }
+
             slot.stats.n_draft_tokens += draft.size();
 
             // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
@@ -4602,6 +4674,19 @@ private:
                 id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
             }
 
+            if (server_tape * tape = server_tape::get()) {
+                if (tape->replays()) {
+                    // the draft of this round was empty, or it is the first token of the request
+                    if (tape->tokens.empty()) {
+                        tape->next();
+                    }
+                    id = tape->tokens.front();
+                    tape->tokens.clear();
+                } else {
+                    tape->write({}, { id });
+                }
+            }
+
             slot.i_batch = -1;
 
             common_sampler_accept(slot.smpl.get(), id, true);
@@ -4666,9 +4751,14 @@ private:
 
                 // drafters that fill no distribution fall back here
                 const bool use_rejection = slot.use_spec_rejection() && !slot.spec_draft_q.empty();
+                server_tape * tape = server_tape::get();
+                GGML_ASSERT(!tape || !use_ckpt_tgt);
 
                 std::vector<llama_token> accepted;
-                if (!synth_probs.empty()) {
+                if (tape && tape->replays()) {
+                    accepted = server_accept_tape(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, tape->tokens);
+                    tape->tokens.clear();
+                } else if (!synth_probs.empty()) {
                     // synthetic acceptance replaces verification entirely, so it comes first
                     accepted = server_sample_and_accept_synth(
                             slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft,
@@ -4682,6 +4772,10 @@ private:
                 }
 
                 GGML_ASSERT(accepted.size() >= 1);
+
+                if (tape && !tape->replays()) {
+                    tape->write(slot.spec_draft, accepted);
+                }
 
                 const uint32_t n_rollback = slot.spec_draft.size() + 1 - accepted.size();
 
