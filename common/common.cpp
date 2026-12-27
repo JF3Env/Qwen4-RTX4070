@@ -1494,14 +1494,14 @@ void common_moe_cache_fit(common_params & params) {
         line_share = string_format("%.2f (not measured on this machine)", (double) params.moe_cache_cpu_share);
     }
 
-    // threads: the CPU share runs within the graph only if the threads leave 2 CPUs free
+    // threads: the CPU computes the misses within the graph only if the threads leave 2 CPUs free
     // decode runs on --threads; --threads-batch only matters for ubatches of 2 to 8 tokens
     const int32_t n_cpu = (int32_t) std::thread::hardware_concurrency();
     std::string line_threads = string_format("%d, batch %d (not changed)", params.cpuparams.n_threads, params.cpuparams_batch.n_threads);
-    if (params.moe_cache_cpu_share > 0.0f && pinned && m.devs.size() == 1 && n_cpu > 2) {
+    if (pinned && m.devs.size() == 1 && n_cpu > 2) {
         const int32_t limit = n_cpu - 2;
         if (params.cpuparams.n_threads > limit && keep.threads) {
-            line_threads = string_format("%d, batch %d (kept as given, fewer than 2 of %d CPUs are free for a CPU share within the graph)",
+            line_threads = string_format("%d, batch %d (kept as given, fewer than 2 of %d CPUs are free for the misses within the graph)",
                 params.cpuparams.n_threads, params.cpuparams_batch.n_threads, n_cpu);
         } else {
             bool changed = false;

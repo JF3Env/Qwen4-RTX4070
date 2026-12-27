@@ -51,3 +51,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-027](defects/DEF-027.md) | 2026-12-16 | negative experiment, IQ4_XS 1-row/warp and 32-row/CTA inline Q8_1, Q8_0 sk_unroll=4, dsv4_hc Q6_K nw=8 | WONTFIX |
 | [DEF-028](defects/DEF-028.md) | 2026-12-16 | negative simulation, causal LFU expert eviction vs ClassLRU on UD-IQ4_XS | WONTFIX |
 | [DEF-029](defects/DEF-029.md) | 2026-12-16 | negative experiment, CPU execution of MoE cache misses and host KV (-nkvo) on UD-IQ4_XS | WONTFIX |
+| [DEF-030](defects/DEF-030.md) | 2026-12-27 | negative experiments, copies of the MoE cache misses on the RTX 4070 (UD-Q4_K_XL, 190k tokens) | WONTFIX |

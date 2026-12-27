@@ -3776,6 +3776,41 @@ struct test_mul_mat_id_shared : public test_case {
     }
 };
 
+// the experts of a MoE layer for a few tokens: gate and up with SWIGLU, then down, many tokens can use the same expert
+struct test_moe_experts : public test_case {
+    const ggml_type type;
+    const int n_expert;
+    const int64_t n_tokens;
+    const bool skip; // set some ids to a negative value
+
+    test_moe_experts(ggml_type type, int n_expert, int64_t n_tokens, bool skip) :
+        type(type), n_expert(n_expert), n_tokens(n_tokens), skip(skip) {}
+
+    std::string vars() override { return VARS_TO_STR4(type, n_expert, n_tokens, skip); }
+    std::string op_desc(ggml_tensor *) override { return "MOE_EXPERTS"; }
+    bool run_whole_graph() override { return true; }
+    double max_nmse_err() override { return 5e-4; }
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        const int64_t n_embd = 2048;
+        const int64_t n_ff   = 512;
+        const int64_t n_used = 8;
+        ggml_tensor * input = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_embd, 1, n_tokens);
+        ggml_tensor * ids   = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tokens);
+        ggml_set_name(ids, "ids");
+        ggml_tensor * gate = ggml_new_tensor_3d(ctx, type, n_embd, n_ff, n_expert);
+        ggml_tensor * up   = ggml_new_tensor_3d(ctx, type, n_embd, n_ff, n_expert);
+        ggml_tensor * down = ggml_new_tensor_3d(ctx, type, n_ff, n_embd, n_expert);
+        ggml_tensor * mm_up   = ggml_mul_mat_id(ctx, up,   input, ids);
+        ggml_tensor * mm_gate = ggml_mul_mat_id(ctx, gate, input, ids);
+        return ggml_mul_mat_id(ctx, down, ggml_swiglu_split(ctx, mm_gate, mm_up), ids);
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        init_mul_mat_id_tensors(ctx, n_expert, skip);
+    }
+};
+
 // MUL_MATs on one src1 as consecutive nodes, which a backend can run as one grouped mat-vec
 struct test_mul_mat_group : public test_case {
     // weight rows of each MUL_MAT: the odd ones end in a partial block where a block has more than one row
@@ -6311,6 +6346,13 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         for (int64_t n : { 1, 2, 3, 4, 8, 9 }) {
             test_cases.emplace_back(new test_mul_mat_id_shared(type, n));
             test_cases.emplace_back(new test_mul_mat_id_shared(type, n, true));
+        }
+    }
+    for (ggml_type type : { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K }) {
+        for (int64_t n_tokens : { 1, 4, 5, 8 }) {
+            for (bool skip : { false, true }) {
+                test_cases.emplace_back(new test_moe_experts(type, 24, n_tokens, skip));
+            }
         }
     }
 
