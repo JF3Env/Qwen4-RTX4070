@@ -1040,7 +1040,11 @@ static __device__ __forceinline__ void mmq_few_write_back(
                 if (i < nrows_x && j < ncols) {
                     if constexpr (has_ids) {
                         const int e = pair[2 + j]; // token*n_expert_used + slot
-                        dst[int64_t(e / ncols_dst)*stride_channel_dst + int64_t(e % ncols_dst)*stride_col_dst + i] = ggml_cuda_cast<dst_t>(sum[m][c][l]);
+                        float result = sum[m][c][l];
+                        if constexpr (has_fusion) {
+                            result = ggml_cuda_op_glu_single(glu_op, sum_gate[m][c][l], result, glu_limit);
+                        }
+                        dst[int64_t(e / ncols_dst)*stride_channel_dst + int64_t(e % ncols_dst)*stride_col_dst + i] = ggml_cuda_cast<dst_t>(result);
                     } else if constexpr (has_fusion) {
                         dst[int64_t(j)*stride_col_dst + i] = ggml_cuda_cast<dst_t>(ggml_cuda_op_glu_single(glu_op, sum_gate[m][c][l], sum[m][c][l], glu_limit));
                     } else if constexpr (type == GGML_TYPE_F8_E4M3) {
@@ -1056,7 +1060,7 @@ static __device__ __forceinline__ void mmq_few_write_back(
 }
 
 // has_ids: MUL_MAT_ID, blockIdx.y is a pair of quantize_mmq_few_id_q8_1, its expert is the src0 channel and dst dims 1 and 2 are slot and token.
-// has_fusion: fused gate/up/GLU for MUL_MAT; each ring stage stages 1 unit of x (up) and 1 unit of gate so src1 fragments and IQ LUTs are reused 2x.
+// has_fusion: fused gate/up/GLU; each ring stage stages 1 unit of x (up) and 1 unit of gate so src1 fragments and IQ LUTs are reused 2x.
 template <ggml_type type, int ncg, int nmt, bool has_ids, bool has_fusion = false>
 __launch_bounds__(MMQ_FEW_NWARPS*ggml_cuda_get_physical_warp_size(), 1)
 static __global__ void mul_mat_q_few(
@@ -1070,7 +1074,7 @@ static __global__ void mul_mat_q_few(
     static_assert(warp_size == WARP_SIZE, "unsupported warp size");
     static_assert(!has_ids || (ncg == 1 && nmt == 1), "unsupported MUL_MAT_ID config");
     static_assert(type != GGML_TYPE_F8_E4M3 || !has_ids, "F8_E4M3 is only supported for MUL_MAT");
-    static_assert(!has_fusion || (!has_ids && nmt == 1 && type != GGML_TYPE_F8_E4M3),
+    static_assert(!has_fusion || (nmt == 1 && type != GGML_TYPE_F8_E4M3),
         "unsupported fused gate/up config");
 
     constexpr bool f16_y = type == GGML_TYPE_F8_E4M3; // FP16 src1
@@ -1117,6 +1121,9 @@ static __global__ void mul_mat_q_few(
             return;
         }
         x += int64_t(pair[0])*stride_channel_x;
+        if constexpr (has_fusion) {
+            gate += int64_t(pair[0])*stride_channel_x;
+        }
     } else {
         const int64_t x_off = int64_t(sample_dst/sample_ratio)*stride_sample_x + int64_t(channel_dst/channel_ratio)*stride_channel_x;
         x += x_off;
@@ -1401,8 +1408,11 @@ static void launch_mul_mat_q_few_switch_ncg(const ggml_tensor * src0, const ggml
         const int4 * src1_q, const float * x_scale, const int * pairs, const int npairs_max, const int ncg, cudaStream_t stream,
         const ggml_tensor * gate = nullptr, const ggml_glu_op glu_op = GGML_GLU_OP_SWIGLU, const float glu_limit = 0.0f) {
     if (pairs) {
-        GGML_ASSERT(!gate);
         if constexpr (mmq_few_id_supported(type)) {
+            if (gate) {
+                launch_mul_mat_q_few<type, 1, 1, true, true>(src0, src1, dst, src1_q, x_scale, stream, pairs, npairs_max, gate, glu_op, glu_limit);
+                return;
+            }
             launch_mul_mat_q_few<type, 1, 1, true>(src0, src1, dst, src1_q, x_scale, stream, pairs, npairs_max);
         } else {
             GGML_ABORT("fatal error"); // see ggml_cuda_mmq_few_min_ncols
@@ -1451,13 +1461,13 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor 
     GGML_ASSERT(nb0  == ggml_type_size(dst->type));
     GGML_ASSERT(ne00 % QK_K == 0);
 
-    // fusion: either the scalar scale of an F8_E4M3 src0, or fused gate/up/GLU (!ids, integer-MMA types)
+    // fusion: either the scalar scale of an F8_E4M3 src0, or fused gate/up/GLU (integer-MMA types)
     const ggml_tensor * x_scale   = fusion ? fusion->x_scale : nullptr;
     const ggml_tensor * gate      = fusion ? fusion->gate    : nullptr;
     const ggml_glu_op   glu_op    = fusion ? fusion->glu_op  : GGML_GLU_OP_SWIGLU;
     const float         glu_limit = fusion ? fusion->glu_limit : 0.0f;
     if (gate) {
-        GGML_ASSERT(!ids && ggml_cuda_mmq_few_fusion_supported(src0->type) && gate->type == src0->type &&
+        GGML_ASSERT(ggml_cuda_mmq_few_fusion_supported(src0->type) && gate->type == src0->type &&
             ggml_are_same_shape(src0, gate) && ggml_are_same_stride(src0, gate) &&
             !fusion->x_bias && !fusion->gate_bias && !fusion->x_scale && !fusion->gate_scale &&
             !fusion->shared_up && !fusion->shared_gate && !fusion->shared_dst);
@@ -1632,7 +1642,7 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int64_t ne00,
     }
 }
 
-bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst) {
+static bool mmq_few_usable(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst, const int min_ncols) {
     if (src0->nb[0] != ggml_type_size(src0->type) || src1->nb[0] != ggml_type_size(src1->type)) {
         return false;
     }
@@ -1642,7 +1652,6 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * 
     if (src0->type == GGML_TYPE_F8_E4M3 && (prec_requested == GGML_PREC_F32 || prec_requested == GGML_PREC_BF16)) {
         return false;
     }
-    const int  min_ncols = ggml_cuda_mmq_few_min_ncols(src0->type, src0->ne[0], ids != nullptr);
     const int  max_ncols = MMQ_FEW_MAX_NCG*MMQ_FEW_NCOLS;
     if (min_ncols == 0 || ncols < min_ncols || ncols > max_ncols) {
         return false;
@@ -1673,6 +1682,16 @@ bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * 
     // unaligned data needs the alignment of the decoder loads
     const int x_alignment = mmq_few_unaligned(src0->type, nunits_stage) ? (mmq_few_unit_size(src0->type) % 4 == 0 ? 4 : 2) : 16;
     return ggml_cuda_is_aligned(src0, x_alignment) && ggml_cuda_is_aligned(src1, 16);
+}
+
+bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst) {
+    return mmq_few_usable(src0, src1, ids, dst, ggml_cuda_mmq_few_min_ncols(src0->type, src0->ne[0], ids != nullptr));
+}
+
+bool ggml_cuda_should_group_experts(const ggml_tensor * mm) {
+    const ggml_type type = mm->src[0]->type;
+    return (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K) &&
+        mmq_few_usable(mm->src[0], mm->src[1], mm->src[2], mm, /*min_ncols=*/5);
 }
 
 bool ggml_cuda_should_fuse_mmq_few(const ggml_tensor * up, const ggml_tensor * gate, const ggml_tensor * glu) {

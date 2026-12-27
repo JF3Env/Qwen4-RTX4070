@@ -15,10 +15,13 @@ static constexpr __host__ __device__ mmq_q8_1_ds_layout mmq_few_ds_layout(const 
 
 bool ggml_cuda_should_use_mmq_few(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, const ggml_tensor * dst);
 
+// MUL_MAT_ID with a batch size of MMVQ: read each expert once for all the tokens that use it
+bool ggml_cuda_should_group_experts(const ggml_tensor * mm);
+
 bool ggml_cuda_mmq_few_fusion_supported(ggml_type type);
 
 bool ggml_cuda_should_fuse_mmq_few(const ggml_tensor * up, const ggml_tensor * gate, const ggml_tensor * glu);
 
-// fusion: scalar weight scale of NVFP4/F8_E4M3 (x_scale) and/or fused gate/up/GLU (gate != nullptr, !ids).
+// fusion: scalar weight scale of NVFP4/F8_E4M3 (x_scale) and/or fused gate/up/GLU (gate != nullptr).
 void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst,
         const ggml_cuda_mm_fusion_args_host * fusion = nullptr);
