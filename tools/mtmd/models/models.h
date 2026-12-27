@@ -13,7 +13,7 @@
  * We encourage human contributors to ensure the quality and reliability of the codebase.
  */
 
-struct mtmd_graph_qwen3vl : mtmd_graph_qwen2vl {
-    mtmd_graph_qwen3vl(mtmd_subcontext * ctx, const mtmd_image_f32 & img) : mtmd_graph_qwen2vl(ctx, img) {}
+struct mtmd_graph_qwen3vl : mtmd_graph {
+    mtmd_graph_qwen3vl(mtmd_subcontext * ctx, const mtmd_image_f32 & img) : mtmd_graph(ctx, img) {}
     ggml_cgraph * build() override;
 };

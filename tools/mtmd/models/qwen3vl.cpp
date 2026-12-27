@@ -3,13 +3,10 @@
 ggml_cgraph * mtmd_graph_qwen3vl::build() {
     GGML_ASSERT(model.patch_bias != nullptr);
     GGML_ASSERT(model.position_embeddings != nullptr);
-    GGML_ASSERT(model.class_embedding == nullptr);
 
     const int batch_size       = 1;
     const int n_pos            = n_patches;
     const int num_position_ids = n_pos * 4; // m-rope requires 4 dim per position
-
-    norm_type norm_t = NORM_TYPE_NORMAL;
 
     int mrope_sections[4] = {d_head/4, d_head/4, d_head/4, d_head/4};
 
@@ -57,11 +54,6 @@ ggml_cgraph * mtmd_graph_qwen3vl::build() {
     ggml_set_name(positions, "positions");
     ggml_set_input(positions);
 
-    // pre-layernorm
-    if (model.pre_ln_w) {
-        inpL = build_norm(inpL, model.pre_ln_w, model.pre_ln_b, norm_t, eps, -1);
-    }
-
     // deepstack features (stack along the feature dimension), [n_embd * len(deepstack_layers), n_patches_x * n_patches_y, batch_size]
     ggml_tensor * deepstack_features = nullptr;
     const int merge_factor = hparams.n_merge > 0 ? hparams.n_merge * hparams.n_merge : 4; // default 2x2=4 for qwen3vl
@@ -73,7 +65,7 @@ ggml_cgraph * mtmd_graph_qwen3vl::build() {
         ggml_tensor * cur = inpL; // inpL = residual, cur = hidden_states
 
         // layernorm1
-        cur = build_norm(cur, layer.ln_1_w, layer.ln_1_b, norm_t, eps, il);
+        cur = build_norm(cur, layer.ln_1_w, layer.ln_1_b, eps, il);
         cb(cur, "ln1", il);
 
         // self-attention
@@ -124,13 +116,12 @@ ggml_cgraph * mtmd_graph_qwen3vl::build() {
         cb(cur, "ffn_inp", il);
 
         // layernorm2
-        cur = build_norm(cur, layer.ln_2_w, layer.ln_2_b, norm_t, eps, il);
+        cur = build_norm(cur, layer.ln_2_w, layer.ln_2_b, eps, il);
         cb(cur, "ffn_inp_normed", il);
 
         // ffn
         cur = build_ffn(cur,
             layer.ff_up_w, layer.ff_up_b,
-            layer.ff_gate_w, layer.ff_gate_b,
             layer.ff_down_w, layer.ff_down_b,
             hparams.ffn_op, il);
 
@@ -142,10 +133,9 @@ ggml_cgraph * mtmd_graph_qwen3vl::build() {
 
         if (layer.has_deepstack()) {
             ggml_tensor * feat = ggml_reshape_3d(ctx0, cur, n_embd * merge_factor, n_pos / merge_factor, batch_size);
-            feat = build_norm(feat, layer.deepstack_norm_w, layer.deepstack_norm_b, norm_t, eps, il);
+            feat = build_norm(feat, layer.deepstack_norm_w, layer.deepstack_norm_b, eps, il);
             feat = build_ffn(feat,
                 layer.deepstack_fc1_w, layer.deepstack_fc1_b,
-                nullptr, nullptr,
                 layer.deepstack_fc2_w, layer.deepstack_fc2_b,
                 ffn_op_type::FFN_GELU, il);
 
@@ -162,7 +152,7 @@ ggml_cgraph * mtmd_graph_qwen3vl::build() {
 
     // post-layernorm
     if (model.post_ln_w) {
-        inpL = build_norm(inpL, model.post_ln_w, model.post_ln_b, norm_t, eps, n_layer);
+        inpL = build_norm(inpL, model.post_ln_w, model.post_ln_b, eps, n_layer);
     }
 
     // multimodal projection
@@ -171,7 +161,6 @@ ggml_cgraph * mtmd_graph_qwen3vl::build() {
 
     embeddings = build_ffn(embeddings,
         model.mm_0_w, model.mm_0_b,
-        nullptr, nullptr,
         model.mm_1_w, model.mm_1_b,
         ffn_op_type::FFN_GELU, -1);
 

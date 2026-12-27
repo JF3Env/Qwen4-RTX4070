@@ -14,12 +14,10 @@ find_package(Threads REQUIRED)
 
 set(MTMD_CORE_SOURCES
     mtmd.cpp
-    mtmd-audio.cpp
     mtmd-image.cpp
     mtmd.h
     mtmd-internal.h
     mtmd-helper.cpp
-    mtmd-helper-gen.cpp
     mtmd-helper-common.h
     mtmd-helper.h
     mtmd-model.cpp
@@ -54,7 +52,7 @@ set_source_files_properties(${MTMD_CORE_SOURCES}
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
 target_link_libraries     (mtmd PUBLIC ggml llama)
-target_link_libraries     (mtmd PRIVATE Threads::Threads vendor::hash vendor::miniaudio vendor::wuffs vendor::sheredom)
+target_link_libraries     (mtmd PRIVATE Threads::Threads vendor::hash vendor::wuffs vendor::sheredom)
 target_include_directories(mtmd PUBLIC  .)
 target_compile_features   (mtmd PRIVATE cxx_std_17)
 
@@ -83,28 +81,10 @@ set_target_properties(mtmd
     PROPERTIES
     PUBLIC_HEADER "${MTMD_PUBLIC_HEADERS}")
 
-set_target_properties(mtmd
-    PROPERTIES
-    PRIVATE_HEADER debug/mtmd-debug.h)
-
 install(TARGETS mtmd LIBRARY PUBLIC_HEADER)
-
-if (NOT MSVC)
-    # for miniaudio.h
-    target_compile_options(mtmd PRIVATE -Wno-cast-qual)
-endif()
-
-
-# MSVC defines _M_X64 for ARM64EC, so miniaudio.h takes its x64 path.
-# ARM64EC does not support AVX types.
-string(TOLOWER "${CMAKE_GENERATOR_PLATFORM}" MTMD_GENERATOR_PLATFORM_LWR)
-if (MSVC AND MTMD_GENERATOR_PLATFORM_LWR STREQUAL "arm64ec")
-    target_compile_definitions(mtmd PRIVATE MA_NO_AVX2)
-endif()
 
 if (TARGET BUILD_INFO)
     add_dependencies(mtmd        BUILD_INFO)
-    add_dependencies(mtmd-helper BUILD_INFO)
 endif()
 
 # if mtmd is linked against llama-common, we throw an error
@@ -114,26 +94,4 @@ if (TARGET mtmd)
         message(FATAL_ERROR "mtmd is designed to be a public library.\n"
                             "It must not link against llama-common")
     endif()
-endif()
-
-# Gate CLI binaries on LLAMA_BUILD_TOOLS so that standalone library-only
-# builds (LLAMA_BUILD_MTMD=ON with LLAMA_BUILD_TOOLS=OFF — e.g. Apple
-# XCFramework packaging) skip the executables entirely. LLAMA_BUILD_COMMON
-# defaults to ON in standalone builds, so we cannot rely on it for gating.
-if (LLAMA_BUILD_TOOLS)
-
-    set(TARGET llama-mtmd-cli)
-    add_executable         (${TARGET} mtmd-cli.cpp)
-    set_target_properties  (${TARGET} PROPERTIES OUTPUT_NAME llama-mtmd-cli)
-    if(LLAMA_TOOLS_INSTALL)
-        install(TARGETS ${TARGET} RUNTIME)
-    endif()
-    target_link_libraries  (${TARGET} PRIVATE llama-common mtmd Threads::Threads)
-    target_compile_features(${TARGET} PRIVATE cxx_std_17)
-
-    # mtmd-debug tool
-    add_executable(llama-mtmd-debug debug/mtmd-debug.cpp)
-    set_target_properties(llama-mtmd-debug PROPERTIES OUTPUT_NAME llama-mtmd-debug)
-    target_link_libraries(llama-mtmd-debug PRIVATE llama-common mtmd Threads::Threads)
-    target_compile_features(llama-mtmd-debug PRIVATE cxx_std_17)
 endif()
