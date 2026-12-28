@@ -65,3 +65,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-041](defects/DEF-041.md) | 2026-12-28 | ggml-cpu, x86-64 AVX2/AVX-VNNI inline assembly for MoE cache miss execution (Q4_K, Q5_K, Q6_K) | FIXED |
 | [DEF-042](defects/DEF-042.md) | 2026-12-28 | ggml-cuda, fused PTX sm_89 kernels for ggml_internal_dflash2_conv and ggml_internal_dflash2_selector | FIXED |
 | [DEF-043](defects/DEF-043.md) | 2026-12-28 | llama-model-loader, host-map DFlash2 selector_predecessor and selector_successor tables (+129 MiB MoE cache VRAM) | FIXED |
+| [DEF-044](defects/DEF-044.md) | 2026-12-28 | negative experiment, PTX sm_89 streaming ld.global.cs/st.global.cs in cache_fill and kv_window_copy | WONTFIX |
