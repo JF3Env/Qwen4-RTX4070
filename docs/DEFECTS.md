@@ -70,3 +70,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-046](defects/DEF-046.md) | 2026-12-28 | ggml-cuda, PTX sm_89 Tensor Core lightning_indexer Q8_0 kernel for N_EMBD=128, N_HEAD=4, n_batch<=8 | FIXED |
 | [DEF-047](defects/DEF-047.md) | 2026-12-28 | ggml-cuda, PTX sm_89 Tensor Core small-K Q8_0 matmul (K=256, 512; ncols=5..8) with inline Q8_1 quantization | FIXED |
 | [DEF-048](defects/DEF-048.md) | 2026-12-28 | ggml-cuda, PTX sm_89 3-launch 11-bit radix top-k kernel (top_k_fast11_ptx) for large ncols (> 8192) | FIXED |
+| [DEF-049](defects/DEF-049.md) | 2026-12-28 | ggml-cuda, PTX sm_89 multi-block vectorized argmax_f32 kernel (argmax_f32_split_stage1_ptx / stage2_ptx) | FIXED |
