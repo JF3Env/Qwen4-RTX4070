@@ -203,7 +203,7 @@ static __global__ void top_k_rows_kernel(
                 live = score[p*ss0 + i1*ss1 + i2*ss2 + i3*ss3] > -INFINITY;
             }
             if (live) {
-                c = blocks ? blocks[b*sb0 + p*sb1] : p;
+                c = blocks ? blocks[b*sb0 + p*sb1] : (int32_t) (p*n_blk + b);
             }
         } else if ((int64_t) e < n_top*n_blk + n_extra) {
             c = extra[((int64_t) e - n_top*n_blk)*se0 + i1*se1 + i2*se2 + i3*se3];
@@ -315,7 +315,7 @@ static __global__ void top_k_rows_kernel_cub_sort(
                 live = score[p*ss0 + i1*ss1 + i2*ss2 + i3*ss3] > -INFINITY;
             }
             if (live) {
-                c = blocks ? blocks[b*sb0 + p*sb1] : p;
+                c = blocks ? blocks[b*sb0 + p*sb1] : (int32_t) (p*n_blk + b);
             }
         } else if ((int64_t) e < n_end_ext) {
             c = extra[((int64_t) e - n_top_blk)*se0 + i1*se1 + i2*se2 + i3*se3];
@@ -442,7 +442,7 @@ static __global__ void top_k_rows_grouped_kernel(
                 for (uint32_t k = threadIdx.x; k < total_emit; k += block_size) {
                     const uint2   dm = fast_div_modulo(k, n_blk_fd);
                     const int32_t pk = s_p[dm.x];
-                    const int32_t c  = blocks ? blocks[dm.y*sb0 + pk*sb1] : pk;
+                    const int32_t c  = blocks ? blocks[dm.y*sb0 + pk*sb1] : (int32_t) (pk*n_blk + dm.y);
                     dst_g[k] = (c >= 0 && c < n_kv) ? c : -1;
                 }
             } else {
@@ -451,7 +451,7 @@ static __global__ void top_k_rows_grouped_kernel(
                 for (uint32_t k = threadIdx.x; k < total_emit; k += block_size) {
                     const uint2    dm    = fast_div_modulo(k, n_blk_fd);
                     const int32_t  pk    = s_p[dm.x];
-                    const int32_t  c_raw = blocks ? blocks[dm.y*sb0 + pk*sb1] : pk;
+                    const int32_t  c_raw = blocks ? blocks[dm.y*sb0 + pk*sb1] : (int32_t) (pk*n_blk + dm.y);
                     const int32_t  c_ok  = (c_raw >= 0 && c_raw < n_kv) ? c_raw : -1;
                     const uint32_t rmask = c_ok >= 0 ? s_rows[dm.x] : 0u;
                     if constexpr (dual_i32) {
@@ -527,7 +527,7 @@ static void top_k_rows_grouped_cuda(ggml_backend_cuda_context & ctx, ggml_tensor
     const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params(grid_dims, block_dims, 0, ctx.stream());
 
     const int64_t n_top   = top_k->ne[0];
-    const int64_t n_blk   = blocks ? blocks->ne[0] : 1;
+    const int64_t n_blk   = blocks ? blocks->ne[0] : ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 2);
     const int64_t n_extra = extra ? extra->ne[0] : 0;
     GGML_ASSERT(n_group * n_top   <= UINT32_MAX);
     GGML_ASSERT(n_group * n_extra <= UINT32_MAX);
@@ -575,7 +575,7 @@ static void top_k_rows_cuda(ggml_backend_cuda_context & ctx, ggml_tensor * dst, 
     const size_t sf = sizeof(float);
 
     const int64_t n_top   = top_k->ne[0];
-    const int64_t n_blk   = blocks ? blocks->ne[0] : 1;
+    const int64_t n_blk   = blocks ? blocks->ne[0] : ggml_get_op_params_i32(dst, GGML_INTERNAL_OP_PARAMS + 2);
     const int64_t n_extra = extra ? extra->ne[0] : 0;
 #ifdef GGML_CUDA_USE_CUB
     if (n_top > 0 && n_top <= 2048) {
