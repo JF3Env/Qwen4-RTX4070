@@ -1427,8 +1427,11 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             }
         }
 
-        // the device reads some rows of the token embeddings per batch: they do not need its memory
-        if (!buft && tn.tensor == LLM_TENSOR_TOKEN_EMBD && op == GGML_OP_GET_ROWS) {
+        // the device reads only a few rows of token_embd and DFlash2 selector tables per batch: map them in pinned host RAM
+        if (!buft && op == GGML_OP_GET_ROWS &&
+                (tn.tensor == LLM_TENSOR_TOKEN_EMBD ||
+                 tn.tensor == LLM_TENSOR_DFLASH_SELECTOR_PREV ||
+                 tn.tensor == LLM_TENSOR_DFLASH_SELECTOR_NEXT)) {
             if (auto * dev = ggml_backend_buft_get_device(buft_list->front().second)) {
                 using mapped_buft_t = ggml_backend_buffer_type_t (*)(ggml_backend_dev_t dev);
                 auto * mapped_buft_fn = (mapped_buft_t) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_mapped_buffer_type");
