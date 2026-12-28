@@ -55,3 +55,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-031](defects/DEF-031.md) | 2026-12-28 | drafts of a changing length lost the compute graphs, the draft now ends when the drafter is not sure | FIXED |
 | [DEF-032](defects/DEF-032.md) | 2026-12-28 | the CPU workers of the MoE cache misses had equal parts and read shared experts twice | FIXED |
 | [DEF-033](defects/DEF-033.md) | 2026-12-28 | the sparse attention converted all its pooled keys to F32 in each layer | FIXED |
+| [DEF-034](defects/DEF-034.md) | 2026-12-28 | 540 MiB of the compute buffer are idle during generation, and the KV of the sparse attention is mostly unread | OPEN |
