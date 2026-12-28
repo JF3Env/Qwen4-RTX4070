@@ -53,3 +53,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-029](defects/DEF-029.md) | 2026-12-16 | negative experiment, CPU execution of MoE cache misses and host KV (-nkvo) on UD-IQ4_XS | WONTFIX |
 | [DEF-030](defects/DEF-030.md) | 2026-12-27 | negative experiments, copies of the MoE cache misses on the RTX 4070 (UD-Q4_K_XL, 190k tokens) | WONTFIX |
 | [DEF-031](defects/DEF-031.md) | 2026-12-28 | drafts of a changing length lost the compute graphs, the draft now ends when the drafter is not sure | FIXED |
+| [DEF-032](defects/DEF-032.md) | 2026-12-28 | the CPU workers of the MoE cache misses had equal parts and read shared experts twice | FIXED |

@@ -680,6 +680,7 @@ static constexpr int MOE_FAST_MAX_TOKENS = 8;
 static constexpr int MOE_FAST_MAX_ITEMS  = 64;     // (token, expert) pairs of one call
 static constexpr int MOE_FAST_SPIN       = 100000; // polls before a worker sleeps
 static constexpr int MOE_FAST_SWIGLU_N   = 8;      // the SIMD width of ggml_vec_swiglu_f32
+static constexpr int MOE_FAST_CHUNK      = 64*1024; // bytes of weights that a thread takes at a time
 
 static inline void moe_fast_relax() {
 #if defined(__x86_64__) || defined(_M_X64)
@@ -688,9 +689,7 @@ static inline void moe_fast_relax() {
 }
 
 struct moe_fast_topology {
-    std::vector<int> cpus;
-    int n_pcores = 0;
-    int n_phys   = 0;
+    std::vector<std::vector<int>> cores; // the CPUs of each fast core
 };
 
 static moe_fast_topology moe_fast_detect_topology() {
@@ -739,163 +738,148 @@ static moe_fast_topology moe_fast_detect_topology() {
             }
         }
     }
-    // Physical cores sorted by max frequency first (P-cores before E-cores), then SMT siblings.
     std::stable_sort(cores.begin(), cores.end(), [](const core_info & a, const core_info & b) {
         return a.max_freq > b.max_freq;
     });
-    const long top_freq = cores.empty() ? 0 : cores[0].max_freq;
-    topo.n_phys = (int) cores.size();
+    const auto is_slow = [&](const core_info & ci) { return ci.max_freq*10 < cores[0].max_freq*9; };
+    // the slow cores too, each worker free to use all of them: 26.28 ms per round instead of 25.49 at 190k tokens,
+    // better on a free machine, worse when other programs run (i5-12600K, see docs/defects/DEF-032.md)
+    // std::vector<int> slow;
+    // for (const auto & ci : cores) {
+    //     if (is_slow(ci)) {
+    //         slow.insert(slow.end(), ci.cpus.begin(), ci.cpus.end());
+    //     }
+    // }
+    // for (const auto & ci : cores) {
+    //     topo.cores.push_back(is_slow(ci) ? slow : ci.cpus);
+    // }
     for (const auto & ci : cores) {
-        if (top_freq == 0 || ci.max_freq * 10 >= top_freq * 9) {
-            topo.n_pcores++;
-        }
-        topo.cpus.push_back(ci.cpus[0]);
-    }
-    for (const auto & ci : cores) {
-        for (size_t i = 1; i < ci.cpus.size(); ++i) {
-            topo.cpus.push_back(ci.cpus[i]);
+        if (!is_slow(ci)) {
+            topo.cores.push_back(ci.cpus);
         }
     }
 #endif
     return topo;
 }
 
+// workers that take the chunks of a job one after another, the caller too
+// a job ends when its chunks are done: a worker that another program keeps from its CPU does not stop the others, unless it has a chunk
 struct ggml_cpu_moe_fast {
-    int  req_threads  = 0;
-    int  n_threads    = 0;
-    bool dedicate_all = false;
+    using job_fn_t = void (*)(int chunk, const void * arg);
+
+    int req_threads = 0;
     std::vector<std::thread> workers;
-    alignas(64) std::atomic<uint64_t> gen{0};
-    alignas(64) std::atomic<int>      done{0};
+    alignas(64) std::atomic<uint64_t> gen{0};       // odd while a job is open
+    alignas(64) std::atomic<int>      n_inside{0};  // workers that may read the job
+    alignas(64) std::atomic<int>      next{0};      // the next chunk
+    alignas(64) std::atomic<int>      n_done{0};    // finished chunks
     alignas(64) std::atomic<int>      sleeping{0};
     std::atomic<bool>                 stop{false};
     std::mutex                        mtx;
     std::condition_variable           cv;
 
-    void (*job_fn)(int, int, void *) = nullptr;
-    void * job_arg = nullptr;
+    job_fn_t     job_fn   = nullptr;
+    const void * job_arg  = nullptr;
+    int          n_chunks = 0;
 
     std::vector<uint8_t> in_vec;
     std::vector<float>   hid_f32;
     std::vector<uint8_t> hid_vec;
 
-    void shutdown() {
-        if (!workers.empty()) {
-            {
-                std::lock_guard<std::mutex> lk(mtx);
-                stop.store(true, std::memory_order_seq_cst);
-                gen.fetch_add(1, std::memory_order_seq_cst);
-            }
-            cv.notify_all();
-            for (auto & w : workers) {
-                w.join();
-            }
-            workers.clear();
-            stop.store(false, std::memory_order_relaxed);
-            sleeping.store(0, std::memory_order_relaxed);
-        }
-        req_threads  = 0;
-        n_threads    = 0;
-        dedicate_all = false;
+    ~ggml_cpu_moe_fast() {
+        shutdown();
     }
 
-    void resize(int nth_req) {
-        nth_req = std::max(1, nth_req);
-        if (nth_req == req_threads) {
+    void shutdown() {
+        {
+            std::lock_guard<std::mutex> lk(mtx);
+            stop.store(true);
+        }
+        cv.notify_all();
+        for (auto & w : workers) {
+            w.join();
+        }
+        workers.clear();
+        stop.store(false);
+    }
+
+    void resize(int n_threads) {
+        if (n_threads == req_threads) {
             return;
         }
         shutdown();
-        req_threads = nth_req;
+        req_threads = n_threads;
         const moe_fast_topology topo = moe_fast_detect_topology();
-        int nth = nth_req;
-        // On hybrid CPUs (P-cores + E-cores), cap static parallel slices to P-cores so slow E-cores never stall the barrier.
-        if (topo.n_pcores >= 4 && topo.n_pcores < topo.n_phys && nth > topo.n_pcores) {
-            nth = topo.n_pcores;
-        }
-        n_threads = nth;
-        if (nth <= 1) {
-            return;
-        }
-        // When spare logical CPUs exist, dedicate all nth pinned P-core workers so the unpinned caller never collides with a worker core.
-        dedicate_all = topo.cpus.size() >= (size_t) nth + 2;
-        const int start_t = dedicate_all ? 0 : 1;
-        const uint64_t init_gen = gen.load(std::memory_order_relaxed);
-        workers.reserve(nth - start_t);
-        for (int t = start_t; t < nth; ++t) {
-            const int pin_cpu = (size_t) t < topo.cpus.size() ? topo.cpus[t] : -1;
-            workers.emplace_back([this, t, pin_cpu, init_gen]() {
-#if defined(__linux__)
-                if (pin_cpu >= 0) {
-                    cpu_set_t cs;
-                    CPU_ZERO(&cs);
-                    CPU_SET(pin_cpu, &cs);
-                    pthread_setaffinity_np(pthread_self(), sizeof(cs), &cs);
-                }
-#else
-                GGML_UNUSED(pin_cpu);
-#endif
-                uint64_t my_gen = init_gen;
-                for (;;) {
-                    uint64_t g = gen.load(std::memory_order_acquire);
-                    if (g == my_gen) {
-                        for (int spin = 0; spin < MOE_FAST_SPIN; ++spin) {
-                            if (stop.load(std::memory_order_relaxed)) {
-                                return;
-                            }
-                            g = gen.load(std::memory_order_acquire);
-                            if (g != my_gen) {
-                                break;
-                            }
-                            moe_fast_relax();
-                        }
-                        if (g == my_gen) {
-                            std::unique_lock<std::mutex> lk(mtx);
-                            sleeping.fetch_add(1, std::memory_order_seq_cst);
-                            cv.wait(lk, [&]() {
-                                return stop.load(std::memory_order_seq_cst) || gen.load(std::memory_order_seq_cst) != my_gen;
-                            });
-                            sleeping.fetch_sub(1, std::memory_order_seq_cst);
-                            if (stop.load(std::memory_order_acquire)) {
-                                return;
-                            }
-                            g = gen.load(std::memory_order_acquire);
-                        }
-                    }
-                    if (stop.load(std::memory_order_acquire)) {
-                        return;
-                    }
-                    my_gen = g;
-                    job_fn(t, n_threads, job_arg);
-                    done.fetch_add(1, std::memory_order_release);
-                }
-            });
+        // one worker per fast core, the caller is one more
+        const int n_workers = topo.cores.empty() ? n_threads - 1 : std::min<int>(n_threads, topo.cores.size());
+        for (int t = 0; t < n_workers; ++t) {
+            workers.emplace_back(&ggml_cpu_moe_fast::work, this, topo.cores.empty() ? std::vector<int>() : topo.cores[t]);
         }
     }
 
-    void run(void (*f)(int, int, void *), void * a) {
-        if (n_threads <= 1) {
-            f(0, 1, a);
-            return;
+    void take_chunks() {
+        for (int c; (c = next.fetch_add(1, std::memory_order_relaxed)) < n_chunks; ) {
+            job_fn(c, job_arg);
+            n_done.fetch_add(1, std::memory_order_release);
         }
-        job_fn  = f;
-        job_arg = a;
-        done.store(0, std::memory_order_relaxed);
-        gen.fetch_add(1, std::memory_order_seq_cst);
-        if (sleeping.load(std::memory_order_seq_cst) > 0) {
+    }
+
+    void work(std::vector<int> cpus) {
+#if defined(__linux__)
+        if (!cpus.empty()) {
+            cpu_set_t cs;
+            CPU_ZERO(&cs);
+            for (int c : cpus) {
+                CPU_SET(c, &cs);
+            }
+            pthread_setaffinity_np(pthread_self(), sizeof(cs), &cs);
+        }
+#else
+        GGML_UNUSED(cpus);
+#endif
+        uint64_t seen = 0;
+        const auto is_new = [&]() { return gen.load() % 2 == 1 && gen.load() != seen; };
+        while (!stop.load(std::memory_order_relaxed)) {
+            for (int spin = 0; spin < MOE_FAST_SPIN && !is_new() && !stop.load(std::memory_order_relaxed); ++spin) {
+                moe_fast_relax();
+            }
+            if (!is_new()) {
+                std::unique_lock<std::mutex> lk(mtx);
+                sleeping.fetch_add(1);
+                cv.wait(lk, [&]() { return stop.load() || is_new(); });
+                sleeping.fetch_sub(1);
+                continue;
+            }
+            // the job stays open for a worker that is inside and has seen it open after that
+            n_inside.fetch_add(1);
+            const uint64_t g = gen.load();
+            if (g % 2 == 1) {
+                seen = g;
+                take_chunks();
+            }
+            n_inside.fetch_sub(1);
+        }
+    }
+
+    void run(job_fn_t fn, int n, const void * arg) {
+        job_fn   = fn;
+        job_arg  = arg;
+        n_chunks = n;
+        next.store(0);
+        n_done.store(0);
+        gen.fetch_add(1);
+        if (sleeping.load() > 0) {
             std::lock_guard<std::mutex> lk(mtx);
             cv.notify_all();
         }
-        if (!dedicate_all) {
-            f(0, n_threads, a);
-        }
-        const int target = dedicate_all ? n_threads : n_threads - 1;
-        while (done.load(std::memory_order_acquire) < target) {
+        take_chunks();
+        while (n_done.load(std::memory_order_acquire) < n) {
             moe_fast_relax();
         }
-    }
-
-    ~ggml_cpu_moe_fast() {
-        shutdown();
+        gen.fetch_add(1);
+        while (n_inside.load() > 0) {
+            moe_fast_relax();
+        }
     }
 };
 
@@ -922,58 +906,81 @@ struct ggml_cpu_moe_fast_job {
         int tok;
         int exp;
     } items[MOE_FAST_MAX_ITEMS];
+    // the items of an expert are next to each other: [first[g], first[g + 1])
+    int first[MOE_FAST_MAX_ITEMS + 1];
+    int n_groups;
+    int rows_ff;   // rows of a chunk of gate and up
+    int rows_embd; // rows of a chunk of down
     ggml_vec_dot_t dot_gate;
     ggml_vec_dot_t dot_up;
     ggml_vec_dot_t dot_down;
 };
 
-// calls f(a, r, n) for the rows [r, r + n) of item a, over the part ith of nth of all n_active x n_rows rows
-template <typename F>
-static void moe_fast_for_rows(int ith, int nth, int n_active, int n_rows, F && f) {
-    const int total = n_active * n_rows;
-    const int end   = ((ith + 1) * total) / nth;
-    for (int idx = (ith * total) / nth; idx < end;) {
-        const int a = idx / n_rows;
-        const int r = idx % n_rows;
-        const int n = std::min(end - idx, n_rows - r);
-        f(a, r, n);
-        idx += n;
+// one equal part of all the rows per thread, each (token, expert) pair apart: 26.85 ms per round instead of 25.58 at 190k tokens,
+// a thread that lost its CPU stopped the layer, and an expert of two tokens was read twice (see docs/defects/DEF-032.md)
+// template <typename F>
+// static void moe_fast_for_rows(int ith, int nth, int n_active, int n_rows, F && f) {
+//     const int total = n_active * n_rows;
+//     const int end   = ((ith + 1) * total) / nth;
+//     for (int idx = (ith * total) / nth; idx < end;) {
+//         const int a = idx / n_rows;
+//         const int r = idx % n_rows;
+//         const int n = std::min(end - idx, n_rows - r);
+//         f(a, r, n);
+//         idx += n;
+//     }
+// }
+
+// rows of a chunk
+static int moe_fast_chunk_rows(size_t row_bytes) {
+    return std::max<int>(1, MOE_FAST_CHUNK/row_bytes/MOE_FAST_SWIGLU_N)*MOE_FAST_SWIGLU_N;
+}
+
+static int moe_fast_chunks(int n_rows, int chunk_rows) {
+    return (n_rows + chunk_rows - 1)/chunk_rows;
+}
+
+// each row of the weights is read once for all the tokens that use its expert
+static void moe_fast_phase1(int chunk, const void * ptr) {
+    const auto * j = (const ggml_cpu_moe_fast_job *) ptr;
+    const int n_per_g = moe_fast_chunks(j->n_ff, j->rows_ff);
+    const int g = chunk / n_per_g;
+    const int r = chunk % n_per_g * j->rows_ff;
+    const int n = std::min(j->rows_ff, j->n_ff - r);
+    const int e  = j->items[j->first[g]].exp;
+    const int a0 = j->first[g];
+    const int na = j->first[g + 1] - a0;
+    const uint8_t * wg = j->w_gate + (size_t) e * j->gate_nb2 + (size_t) r * j->gate_nb1;
+    const uint8_t * wu = j->w_up   + (size_t) e * j->up_nb2   + (size_t) r * j->up_nb1;
+    for (int k = 0; k < n; k += MOE_FAST_SWIGLU_N) {
+        const int n_k = std::min(MOE_FAST_SWIGLU_N, n - k);
+        float gv[MOE_FAST_MAX_TOKENS][MOE_FAST_SWIGLU_N], uv[MOE_FAST_MAX_TOKENS][MOE_FAST_SWIGLU_N];
+        for (int c = 0; c < n_k; ++c) {
+            for (int a = 0; a < na; ++a) {
+                const uint8_t * x = j->in_vec + (size_t) j->items[a0 + a].tok * j->in_vec_row;
+                j->dot_gate(j->n_embd, &gv[a][c], 0, wg + (size_t) (k + c) * j->gate_nb1, 0, x, 0, 1);
+                j->dot_up  (j->n_embd, &uv[a][c], 0, wu + (size_t) (k + c) * j->up_nb1,   0, x, 0, 1);
+            }
+        }
+        for (int a = 0; a < na; ++a) {
+            ggml_vec_swiglu_f32(n_k, j->hid_f32 + (size_t) (a0 + a) * j->n_ff + r + k, gv[a], uv[a]);
+        }
     }
 }
 
-static void moe_fast_phase1(int ith, int nth, void * ptr) {
+static void moe_fast_phase2(int chunk, const void * ptr) {
     const auto * j = (const ggml_cpu_moe_fast_job *) ptr;
-    moe_fast_for_rows(ith, nth, j->n_active, j->n_ff, [&](int a, int r, int n) {
-        const int e = j->items[a].exp;
-        const uint8_t * wg = j->w_gate + (size_t) e * j->gate_nb2 + (size_t) r * j->gate_nb1;
-        const uint8_t * wu = j->w_up   + (size_t) e * j->up_nb2   + (size_t) r * j->up_nb1;
-        const uint8_t * x  = j->in_vec + (size_t) j->items[a].tok * j->in_vec_row;
-        float * dst = j->hid_f32 + (size_t) a * j->n_ff + r;
-        for (int k = 0; k < n; k += MOE_FAST_SWIGLU_N) {
-            const int chunk = std::min(MOE_FAST_SWIGLU_N, n - k);
-            float gv[MOE_FAST_SWIGLU_N] = {}, uv[MOE_FAST_SWIGLU_N] = {}, yv[MOE_FAST_SWIGLU_N];
-            for (int c = 0; c < chunk; ++c) {
-                j->dot_gate(j->n_embd, &gv[c], 0, wg + (size_t) (k + c) * j->gate_nb1, 0, x, 0, 1);
-                j->dot_up  (j->n_embd, &uv[c], 0, wu + (size_t) (k + c) * j->up_nb1,   0, x, 0, 1);
-            }
-            // full SIMD width also for the tail, so the result matches ggml_compute_forward_swiglu_f32 bit for bit
-            ggml_vec_swiglu_f32(MOE_FAST_SWIGLU_N, yv, gv, uv);
-            memcpy(dst + k, yv, (size_t) chunk * sizeof(float));
+    const int n_per_g = moe_fast_chunks(j->n_embd, j->rows_embd);
+    const int g = chunk / n_per_g;
+    const int r = chunk % n_per_g * j->rows_embd;
+    const int n = std::min(j->rows_embd, j->n_embd - r);
+    const uint8_t * wd = j->w_down + (size_t) j->items[j->first[g]].exp * j->down_nb2 + (size_t) r * j->down_nb1;
+    for (int k = 0; k < n; ++k) {
+        for (int a = j->first[g]; a < j->first[g + 1]; ++a) {
+            const int row = j->items[a].tok * j->n_used + j->items[a].slot;
+            j->dot_down(j->n_ff, j->out + (size_t) row * j->n_embd + r + k, 0, wd + (size_t) k * j->down_nb1, 0, j->hid_vec + (size_t) a * j->hid_vec_row, 0, 1);
         }
-    });
-}
-
-static void moe_fast_phase2(int ith, int nth, void * ptr) {
-    const auto * j = (const ggml_cpu_moe_fast_job *) ptr;
-    moe_fast_for_rows(ith, nth, j->n_active, j->n_embd, [&](int a, int r, int n) {
-        const int row = j->items[a].tok * j->n_used + j->items[a].slot;
-        const uint8_t * wd = j->w_down + (size_t) j->items[a].exp * j->down_nb2 + (size_t) r * j->down_nb1;
-        const uint8_t * h  = j->hid_vec + (size_t) a * j->hid_vec_row;
-        float * dst = j->out + (size_t) row * j->n_embd + r;
-        for (int k = 0; k < n; ++k) {
-            j->dot_down(j->n_ff, dst + k, 0, wd + (size_t) k * j->down_nb1, 0, h, 0, 1);
-        }
-    });
+    }
 }
 
 // the rows of src (n values each) in type: src itself for F32, else converted into buf; used selects the rows, nullptr for all
@@ -1060,6 +1067,14 @@ static bool ggml_backend_cpu_moe_fast_run(
         return a.exp < b.exp;
     });
 
+    for (int a = 0; a < job.n_active; ++a) {
+        // a token has an expert once, so a group has at most MOE_FAST_MAX_TOKENS items
+        if (a == 0 || job.items[a].exp != job.items[a - 1].exp || a - job.first[job.n_groups - 1] == MOE_FAST_MAX_TOKENS) {
+            job.first[job.n_groups++] = a;
+        }
+    }
+    job.first[job.n_groups] = job.n_active;
+
     auto * pool = (ggml_cpu_moe_fast *) handle;
     pool->resize(n_threads);
     if (pool->hid_f32.size() < (size_t) job.n_active * n_ff) {
@@ -1082,9 +1097,12 @@ static bool ggml_backend_cpu_moe_fast_run(
     job.dot_up   = tr_up->vec_dot;
     job.dot_down = tr_down->vec_dot;
 
-    pool->run(moe_fast_phase1, &job);
+    job.rows_ff   = moe_fast_chunk_rows(job.gate_nb1 + job.up_nb1);
+    job.rows_embd = moe_fast_chunk_rows(job.down_nb1);
+
+    pool->run(moe_fast_phase1, job.n_groups*moe_fast_chunks(n_ff, job.rows_ff), &job);
     job.hid_vec = moe_fast_vec_rows(hid_qtype, job.hid_f32, job.n_active, n_ff, nullptr, pool->hid_vec, job.hid_vec_row);
-    pool->run(moe_fast_phase2, &job);
+    pool->run(moe_fast_phase2, job.n_groups*moe_fast_chunks(n_embd, job.rows_embd), &job);
     return true;
 }
 

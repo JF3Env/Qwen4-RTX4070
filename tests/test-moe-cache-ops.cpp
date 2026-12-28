@@ -17,6 +17,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <memory>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -1056,6 +1058,89 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
     return TEST_OK;
 }
 
+// the experts that the CPU computes for the device, against the same experts as a graph, bit for bit
+static test_result test_host_experts(ggml_backend_t backend, ggml_backend_dev_t dev, std::string & err, ggml_type type, int n_embd, int n_ff, int n_tokens) {
+    using init_t = void * (*)(int);
+    using free_t = void   (*)(void *);
+    using run_t  = bool   (*)(void *, int, const ggml_tensor *, const ggml_tensor *, const ggml_tensor *, const float *, const int32_t *, int, int, float *);
+
+    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(dev);
+    const auto fast_init = (init_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_moe_fast_init");
+    const auto fast_free = (free_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_moe_fast_free");
+    const auto fast_run  = (run_t)  ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_moe_fast_run");
+    const auto set_use_ref = (void (*)(ggml_backend_t, bool)) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_use_ref");
+    if (fast_init == nullptr || fast_free == nullptr || fast_run == nullptr || set_use_ref == nullptr) {
+        return TEST_NOT_SUPPORTED;
+    }
+    // the tiled matmul adds in another order
+    set_use_ref(backend, true);
+
+    const int n_expert = 12;
+    const int n_used   = 8;
+
+    ggml_context_ptr ctx = make_context(16);
+    ggml_tensor * gate = ggml_new_tensor_3d(ctx.get(), type, n_embd, n_ff, n_expert);
+    ggml_tensor * up   = ggml_new_tensor_3d(ctx.get(), type, n_embd, n_ff, n_expert);
+    ggml_tensor * down = ggml_new_tensor_3d(ctx.get(), type, n_ff, n_embd, n_expert);
+    ggml_tensor * inp  = ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_embd, 1, n_tokens);
+    ggml_tensor * ids  = ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, n_used, n_tokens);
+    ggml_tensor * hid  = ggml_swiglu_split(ctx.get(), ggml_mul_mat_id(ctx.get(), gate, inp, ids), ggml_mul_mat_id(ctx.get(), up, inp, ids));
+    ggml_tensor * out  = ggml_mul_mat_id(ctx.get(), down, hid, ids);
+    ggml_cgraph * gf   = ggml_new_graph(ctx.get());
+    ggml_build_forward_expand(gf, out);
+    ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), backend));
+
+    set_tensor(gate, random_rows(type, n_embd, n_ff*n_expert, 1));
+    set_tensor(up,   random_rows(type, n_embd, n_ff*n_expert, 2));
+    set_tensor(down, random_rows(type, n_ff, n_embd*n_expert, 3));
+
+    std::unique_ptr<void, free_t> pool(fast_init(1), fast_free);
+    std::mt19937 rng(4);
+    std::normal_distribution<float> normal;
+    const float unset = 12345.0f;
+
+    // many short jobs one after another, also with a new number of threads: a worker must never see the job before or after its own
+    for (int i = 0; i < 300; i++) {
+        std::vector<float>   x(n_embd*n_tokens);
+        std::vector<int32_t> all(n_used*n_tokens);
+        std::vector<int32_t> host(n_used*n_tokens);
+        for (float & v : x) {
+            v = normal(rng);
+        }
+        for (int t = 0; t < n_tokens; t++) {
+            std::vector<int32_t> perm(n_expert);
+            std::iota(perm.begin(), perm.end(), 0);
+            std::shuffle(perm.begin(), perm.end(), rng);
+            for (int k = 0; k < n_used; k++) {
+                all [t*n_used + k] = perm[k];
+                host[t*n_used + k] = (int) (rng() % 4) < i % 5 ? perm[k] : -1;
+            }
+        }
+        set_tensor(inp, x);
+        set_tensor(ids, all);
+        if (ggml_backend_graph_compute(backend, gf) != GGML_STATUS_SUCCESS) {
+            err = "failed to compute the reference";
+            return TEST_FAIL;
+        }
+
+        const int n_threads = std::array<int, 4>{ 1, 3, 10, 6 }[i/20 % 4];
+        std::vector<float> res(n_embd*n_used*n_tokens, unset);
+        if (!fast_run(pool.get(), n_threads, gate, up, down, x.data(), host.data(), n_used, n_tokens, res.data())) {
+            err = "the CPU path refused the experts";
+            return TEST_FAIL;
+        }
+        const float * ref = (const float *) out->data;
+        for (size_t j = 0; j < res.size(); j++) {
+            const float want = host[j/n_embd] >= 0 ? ref[j] : unset;
+            if (memcmp(&res[j], &want, sizeof(float)) != 0) {
+                err = "round " + std::to_string(i) + ", value " + std::to_string(j) + ": " + std::to_string(res[j]) + " instead of " + std::to_string(want);
+                return TEST_FAIL;
+            }
+        }
+    }
+    return TEST_OK;
+}
+
 struct test_case {
     std::string name;
     std::function<test_result(ggml_backend_t, ggml_backend_dev_t, std::string &)> run;
@@ -1085,6 +1170,13 @@ static test_case host_case(int n_per_row, int n_rows, bool use_rows) {
     const std::string name = "host call: n_per_row=" + std::to_string(n_per_row) + ", n_rows=" + std::to_string(n_rows) + ", rows=" + std::to_string(use_rows);
     return { name, [=](ggml_backend_t backend, ggml_backend_dev_t dev, std::string & err) {
         return test_host(backend, dev, err, n_per_row, n_rows, use_rows);
+    } };
+}
+
+static test_case host_experts_case(ggml_type type, int n_embd, int n_ff, int n_tokens) {
+    const std::string name = std::string("host experts: type=") + ggml_type_name(type) + ", n_embd=" + std::to_string(n_embd) + ", n_ff=" + std::to_string(n_ff) + ", n_tokens=" + std::to_string(n_tokens);
+    return { name, [=](ggml_backend_t backend, ggml_backend_dev_t dev, std::string & err) {
+        return test_host_experts(backend, dev, err, type, n_embd, n_ff, n_tokens);
     } };
 }
 
@@ -1152,6 +1244,12 @@ int main(void) {
         host_case(301,  5,  true),
         host_case(2048, 16, true),
         host_case(96,   3,  false),
+
+        host_experts_case(GGML_TYPE_Q4_K, 2048, 512, 1),
+        host_experts_case(GGML_TYPE_Q4_K, 2048, 512, 8),
+        host_experts_case(GGML_TYPE_Q5_K, 2048, 512, 5),
+        host_experts_case(GGML_TYPE_Q6_K, 2048, 512, 8),
+        host_experts_case(GGML_TYPE_F32,  60,   37,  8), // the last chunks are not full
     };
 
     int n_ok   = 0;
