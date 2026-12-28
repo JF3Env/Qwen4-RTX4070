@@ -8,6 +8,7 @@
 #include "fwht.cuh"
 #include "gated_delta_net.cuh"
 #include "internal-ops.cuh"
+#include "fill.cuh"
 #include "lightning-indexer.cuh"
 #include "mm.cuh"
 #include "mmq.cuh"
@@ -2946,39 +2947,52 @@ static int ggml_cuda_try_fuse_concat_fill_set_rows(ggml_backend_cuda_context * c
     return idx_sr - i;
 }
 
-// GET_ROWS(Q8_0 keys) -> RESHAPE -> FILL -> LIGHTNING_INDEXER: read the pooled keys directly for single-token decode
+// GET_ROWS(Q8_0 keys) -> RESHAPE [-> FILL] -> LIGHTNING_INDEXER: read the pooled keys directly for the decode of a few tokens
+// the layers of a model share the FILL of the weights, so only the first layer has it in the group
 static int ggml_cuda_try_fuse_lightning_indexer_get_rows(ggml_backend_cuda_context * ctx, ggml_cgraph * cgraph, int i) {
     ggml_tensor * node = cgraph->nodes[i];
-    const int     out  = i + 3;
-    if (node->op != GGML_OP_GET_ROWS || out >= cgraph->n_nodes ||
-            !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GET_ROWS, GGML_OP_RESHAPE, GGML_OP_FILL, GGML_OP_LIGHTNING_INDEXER }, { out })) {
+    if (node->op != GGML_OP_GET_ROWS || i + 3 >= cgraph->n_nodes) {
+        return 0;
+    }
+    const bool has_fill = cgraph->nodes[i + 2]->op == GGML_OP_FILL;
+    const int  out      = has_fill ? i + 3 : i + 2;
+    if (has_fill ? !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GET_ROWS, GGML_OP_RESHAPE, GGML_OP_FILL, GGML_OP_LIGHTNING_INDEXER }, { i + 2, out }) :
+                   !ggml_can_fuse_subgraph(cgraph, i, { GGML_OP_GET_ROWS, GGML_OP_RESHAPE, GGML_OP_LIGHTNING_INDEXER }, { out })) {
         return 0;
     }
     const ggml_tensor * k    = node->src[0];
     const ggml_tensor * ids  = node->src[1];
     const ggml_tensor * view = cgraph->nodes[i + 1];
-    const ggml_tensor * fill = cgraph->nodes[i + 2];
     ggml_tensor *       dst  = cgraph->nodes[out];
+    ggml_tensor *       fill = dst->src[2];
     const ggml_tensor * q    = dst->src[0];
     const ggml_tensor * m    = dst->src[3];
-    if (view->src[0] != node || dst->src[1] != view || dst->src[2] != fill || q == node || q == view || q == fill ||
-            fill->type != GGML_TYPE_F32 || fill->view_src || dst->type != GGML_TYPE_F32 || !ggml_is_vector(dst) ||
+    if (view->src[0] != node || dst->src[1] != view || fill->op != GGML_OP_FILL || (has_fill && cgraph->nodes[i + 2] != fill) || q == node || q == view || q == fill ||
+            fill->type != GGML_TYPE_F32 || fill->view_src || dst->type != GGML_TYPE_F32 || dst->nb[0] != sizeof(float) || !ggml_cuda_lightning_indexer_get_rows_supported(dst) ||
             k->type != GGML_TYPE_Q8_0 || k->ne[0] != 128 || !ggml_is_matrix(k) || k->nb[0] != sizeof(block_q8_0) || k->nb[1] % sizeof(block_q8_0) != 0 ||
             ids->type != GGML_TYPE_I32 || !ggml_is_vector(ids) || !ggml_is_contiguous(ids) || ids->ne[0] != dst->ne[0] ||
-            q->type != GGML_TYPE_F32 || !ggml_is_matrix(q) || q->ne[0] != 128 || q->ne[1] != 4 || q->nb[0] != sizeof(float) ||
-            m->type != GGML_TYPE_F16 || m->nb[0] != sizeof(ggml_fp16_t) || m->ne[0] != dst->ne[0] ||
+            q->type != GGML_TYPE_F32 || q->ne[2] != dst->ne[1] || q->ne[3] != 1 || q->ne[0] != 128 || q->ne[1] != 4 || q->nb[0] != sizeof(float) ||
+            m->type != GGML_TYPE_F16 || m->nb[0] != sizeof(ggml_fp16_t) || m->ne[0] != dst->ne[0] || m->ne[1] != dst->ne[1] || m->ne[2] != 1 || m->ne[3] != 1 ||
             ggml_cuda_info().devices[ctx->device].warp_size != WARP_SIZE || !ggml_cuda_lightning_indexer_supported(ctx->device, dst) ||
             ggml_cuda_internal_async_reads(*ctx, fill) || ggml_cuda_internal_async_reads(*ctx, dst) ||
             ggml_cuda_tensors_overlap(dst, k) || ggml_cuda_tensors_overlap(dst, q) || ggml_cuda_tensors_overlap(dst, m)) {
         return 0;
     }
-    // with ids in the dst memory the kernel copies them first, which only works if the gathered rows alias neither
-    const bool copy_ids = ggml_cuda_tensors_overlap(dst, ids);
-    if (copy_ids && (ggml_cuda_tensors_overlap(node, dst) || ggml_cuda_tensors_overlap(node, ids))) {
+    // other layers read the weights of the first one
+    const bool run_fill = has_fill && !ggml_node_has_n_uses(cgraph, i + 2, 1);
+    if (run_fill && (ggml_cuda_tensors_overlap(fill, k) || ggml_cuda_tensors_overlap(fill, q) || ggml_cuda_tensors_overlap(fill, m))) {
+        return 0;
+    }
+    // with ids in the memory of dst or of the weights they are copied first, which only works if the gathered rows alias none of them
+    const bool copy_ids = ggml_cuda_tensors_overlap(dst, ids) || (run_fill && ggml_cuda_tensors_overlap(fill, ids));
+    if (copy_ids && (ggml_cuda_tensors_overlap(node, dst) || ggml_cuda_tensors_overlap(node, ids) || (run_fill && ggml_cuda_tensors_overlap(node, fill)))) {
         return 0;
     }
     ggml_cuda_lightning_indexer_get_rows(*ctx, dst, node, copy_ids);
-    return 3;
+    if (run_fill) {
+        ggml_cuda_op_fill(*ctx, fill);
+    }
+    return out - i;
 }
 
 // FILL(const_w) -> LIGHTNING_INDEXER: the constant weights do not go through memory

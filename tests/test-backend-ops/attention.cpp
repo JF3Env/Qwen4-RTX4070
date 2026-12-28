@@ -1015,9 +1015,11 @@ struct test_lightning_indexer_get_rows : public test_case {
     const int64_t kv;
     const int64_t nb;
 
-    test_lightning_indexer_get_rows(int64_t kv, int64_t nb) : kv(kv), nb(nb) {}
+    const int64_t nl; // layers that share the weights
 
-    std::string vars() override { return VARS_TO_STR2(kv, nb); }
+    test_lightning_indexer_get_rows(int64_t kv, int64_t nb, int64_t nl = 1) : kv(kv), nb(nb), nl(nl) {}
+
+    std::string vars() override { return VARS_TO_STR3(kv, nb, nl); }
     std::string op_desc(ggml_tensor *) override { return "GET_ROWS_LIGHTNING_INDEXER"; }
     bool run_whole_graph() override { return true; }
     double max_nmse_err() override { return 1e-6; }
@@ -1026,11 +1028,16 @@ struct test_lightning_indexer_get_rows : public test_case {
         ggml_tensor * cache = ggml_new_tensor_2d(ctx, GGML_TYPE_Q8_0, 256, 4*kv);
         ggml_tensor * keys  = ggml_view_2d(ctx, cache, 128, 4*kv, cache->nb[1], ggml_row_size(cache->type, 128));
         ggml_tensor * ids   = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, kv);
-        ggml_tensor * q     = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 128, 4, nb);
-        ggml_tensor * k     = ggml_reshape_3d(ctx, ggml_get_rows(ctx, keys, ids), 128, 1, kv);
         ggml_tensor * w     = ggml_fill(ctx, ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4, nb), 1.0f/sqrtf(128.0f));
         ggml_tensor * m     = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, kv, nb);
-        return ggml_lightning_indexer(ctx, q, k, w, m);
+        ggml_tensor * out   = nullptr;
+        for (int64_t il = 0; il < nl; ++il) {
+            ggml_tensor * q  = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 128, 4, nb);
+            ggml_tensor * k  = ggml_reshape_3d(ctx, ggml_get_rows(ctx, keys, ids), 128, 1, kv);
+            ggml_tensor * li = ggml_lightning_indexer(ctx, q, k, w, m);
+            out = out ? ggml_concat(ctx, out, li, 1) : li;
+        }
+        return out;
     }
 
     void initialize_tensors(ggml_context * ctx) override {
@@ -2307,7 +2314,12 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     for (int kv : { 1, 64, 65, 4097 }) {
         test_cases.emplace_back(new test_lightning_indexer_get_rows(kv, 1));
     }
-    test_cases.emplace_back(new test_lightning_indexer_get_rows(257, 2));
+    for (int nb : { 2, 5, 8, 9 }) {
+        test_cases.emplace_back(new test_lightning_indexer_get_rows(257, nb));
+    }
+    for (int nb : { 1, 3, 8 }) {
+        test_cases.emplace_back(new test_lightning_indexer_get_rows(4097, nb, 3));
+    }
 
 }
 #ifdef _MSC_VER
