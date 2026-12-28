@@ -236,6 +236,11 @@ llama_kv_cache::llama_kv_cache(
                 auto * kv_buft_fn = (kv_buft_t) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_kv_buffer_type");
                 ggml_backend_buffer_type_t kv_buft = kv_buft_fn ? kv_buft_fn(dev, kv_size) : nullptr;
                 buft = kv_buft ? kv_buft : buft;
+            } else if (hparams.indexer_kpool > 0 && strcmp(name_tag, "idx_") == 0 && !other) {
+                // raw k-pool indexer keys are written once per token and read only when pooling a completed block
+                using mapped_buft_t = ggml_backend_buffer_type_t (*)(ggml_backend_dev_t dev);
+                auto * mapped_buft_fn = (mapped_buft_t) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_mapped_buffer_type");
+                buft = mapped_buft_fn ? mapped_buft_fn(dev) : buft;
             }
 
             dev_name = ggml_backend_dev_name(dev);

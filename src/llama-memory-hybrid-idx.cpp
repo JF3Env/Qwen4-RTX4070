@@ -89,8 +89,13 @@ void llama_memory_hybrid_idx::kpool_keys_init() {
     std::map<ggml_backend_buffer_type_t, ggml_context_ptr> ctxs;
     for (const uint32_t il : layer_ids) {
         const ggml_tensor * k = mem_idx->get_k_storage(il);
+        ggml_backend_buffer_type_t k_buft = ggml_backend_buffer_get_type(k->buffer);
+        // the pooled keys are scanned every step, so keep them in device memory even when the raw keys are host-mapped
+        if (auto * dev = ggml_backend_buft_get_device(k_buft)) {
+            k_buft = ggml_backend_dev_buffer_type(dev);
+        }
 
-        auto & ctx = ctxs[ggml_backend_buffer_get_type(k->buffer)];
+        auto & ctx = ctxs[k_buft];
         if (!ctx) {
             ctx.reset(ggml_init({ layer_ids.size()*ggml_tensor_overhead(), nullptr, true }));
             if (!ctx) {
@@ -893,12 +898,23 @@ const llama_memory_hybrid_idx_context::kpool_state & llama_memory_hybrid_idx_con
     return kpool_st;
 }
 
+uint32_t llama_memory_hybrid_idx_context::get_kpool() const {
+    return mem ? mem->get_kpool() : 0;
+}
+
 uint32_t llama_memory_hybrid_idx_context::get_n_kpool() const {
     return kpool_pad(kpool_cur().n_pool);
 }
 
 uint32_t llama_memory_hybrid_idx_context::get_n_kpool_new() const {
     return kpool_cur().n_new;
+}
+
+uint32_t llama_memory_hybrid_idx_context::set_n_kpool_new_reserve(uint32_t n_new) {
+    GGML_ASSERT(i_kpool == i_cur);
+    const uint32_t prev = kpool_st.n_new;
+    kpool_st.n_new = std::max(n_new, 1u);
+    return prev;
 }
 
 bool llama_memory_hybrid_idx_context::get_kpool_direct() const {

@@ -890,40 +890,57 @@ static void set_borrow_tensor(ggml_tensor * t, void *) {
     std::mt19937 gen(std::hash<std::string>{}(t->name));
     std::normal_distribution<float> dist(0.0f, 0.1f);
     std::vector<float> data(ggml_nelements(t));
-    // keep the router's top-k the same across backends
-    const bool bias = strstr(t->name, "exp_probs_b") != nullptr;
+    // keep the router's top-k well separated across backends
+    const bool router = strstr(t->name, "ffn_gate_inp.weight") != nullptr;
+    const bool ssm_a  = strstr(t->name, "ssm_a") != nullptr;
     for (size_t i = 0; i < data.size(); ++i) {
-        data[i] = bias ? 2.0f*i : dist(gen);
+        if (router) {
+            const int64_t row = (int64_t) (i / (size_t) t->ne[0]);
+            data[i] = dist(gen) + (i % (size_t) t->ne[0] == 0 ? 0.5f * (float) row : 0.0f);
+        } else if (ssm_a) {
+            data[i] = -0.1f;
+        } else {
+            data[i] = dist(gen);
+        }
     }
     set_tensor(t, data);
 }
 
 static gguf_context_ptr borrow_model_meta() {
-    // four main MoE layers and one MTP layer
+    // five main MoE layers and one MTP layer, minimal qwen4exp layout
     gguf_context_ptr meta(gguf_init_empty());
-    gguf_set_val_str(meta.get(), "general.architecture",                       "deepseek2");
+    gguf_set_val_str(meta.get(), "general.architecture",                       "qwen4exp");
     gguf_set_val_str(meta.get(), "tokenizer.ggml.model",                       "none");
-    gguf_set_val_u32(meta.get(), "deepseek2.vocab_size",                       128);
-    gguf_set_val_u32(meta.get(), "deepseek2.context_length",                   256);
-    gguf_set_val_u32(meta.get(), "deepseek2.embedding_length",                 128);
-    gguf_set_val_u32(meta.get(), "deepseek2.feed_forward_length",              192);
-    gguf_set_val_u32(meta.get(), "deepseek2.block_count",                      6);
-    gguf_set_val_u32(meta.get(), "deepseek2.nextn_predict_layers",             1);
-    gguf_set_val_u32(meta.get(), "deepseek2.leading_dense_block_count",        1);
-    gguf_set_val_u32(meta.get(), "deepseek2.attention.head_count",             1);
-    gguf_set_val_u32(meta.get(), "deepseek2.attention.q_lora_rank",            512);
-    gguf_set_val_u32(meta.get(), "deepseek2.attention.kv_lora_rank",           512);
-    gguf_set_val_u32(meta.get(), "deepseek2.attention.key_length",             576);
-    gguf_set_val_u32(meta.get(), "deepseek2.attention.value_length",           512);
-    gguf_set_val_u32(meta.get(), "deepseek2.attention.key_length_mla",         192);
-    gguf_set_val_u32(meta.get(), "deepseek2.attention.value_length_mla",       128);
-    gguf_set_val_f32(meta.get(), "deepseek2.attention.layer_norm_rms_epsilon", 1e-5f);
-    gguf_set_val_u32(meta.get(), "deepseek2.rope.dimension_count",             64);
-    gguf_set_val_u32(meta.get(), "deepseek2.expert_feed_forward_length",       192);
-    gguf_set_val_u32(meta.get(), "deepseek2.expert_count",                     64);
-    gguf_set_val_u32(meta.get(), "deepseek2.expert_used_count",                2);
-    gguf_set_val_u32(meta.get(), "deepseek2.expert_shared_count",              1);
-    gguf_set_val_u32(meta.get(), "deepseek2.expert_gating_func",               2);
+    gguf_set_val_u32(meta.get(), "qwen4exp.vocab_size",                        128);
+    gguf_set_val_u32(meta.get(), "qwen4exp.context_length",                    256);
+    gguf_set_val_u32(meta.get(), "qwen4exp.embedding_length",                  128);
+    gguf_set_val_u32(meta.get(), "qwen4exp.block_count",                       6);
+    gguf_set_val_u32(meta.get(), "qwen4exp.nextn_predict_layers",              1);
+    gguf_set_val_u32(meta.get(), "qwen4exp.full_attention_interval",           4);
+    gguf_set_val_u32(meta.get(), "qwen4exp.attention.head_count",              4);
+    gguf_set_val_u32(meta.get(), "qwen4exp.attention.head_count_kv",           2);
+    gguf_set_val_u32(meta.get(), "qwen4exp.attention.key_length",              64);
+    gguf_set_val_u32(meta.get(), "qwen4exp.attention.value_length",            64);
+    gguf_set_val_f32(meta.get(), "qwen4exp.attention.layer_norm_rms_epsilon",  1e-5f);
+    gguf_set_val_u32(meta.get(), "qwen4exp.rope.dimension_count",              64);
+    const int32_t rope_sections[4] = { 11, 11, 10, 0 };
+    gguf_set_arr_data(meta.get(), "qwen4exp.rope.dimension_sections", GGUF_TYPE_INT32, rope_sections, 4);
+    gguf_set_val_u32(meta.get(), "qwen4exp.ssm.conv_kernel",                   4);
+    gguf_set_val_u32(meta.get(), "qwen4exp.ssm.state_size",                    32);
+    gguf_set_val_u32(meta.get(), "qwen4exp.ssm.group_count",                   2);
+    gguf_set_val_u32(meta.get(), "qwen4exp.ssm.time_step_rank",                4);
+    gguf_set_val_u32(meta.get(), "qwen4exp.ssm.inner_size",                    128);
+    gguf_set_val_u32(meta.get(), "qwen4exp.hyper_connection.count",            2);
+    gguf_set_val_u32(meta.get(), "qwen4exp.hyper_connection.low_rank",         32);
+    gguf_set_val_u32(meta.get(), "qwen4exp.attention.indexer.head_count",      2);
+    gguf_set_val_u32(meta.get(), "qwen4exp.attention.indexer.key_length",      64);
+    gguf_set_val_u32(meta.get(), "qwen4exp.attention.indexer.top_k",           16);
+    const uint32_t compress_ratios[6] = { 0, 0, 0, 4, 0, 4 };
+    gguf_set_arr_data(meta.get(), "qwen4exp.attention.compress_ratios", GGUF_TYPE_UINT32, compress_ratios, 6);
+    gguf_set_val_u32(meta.get(), "qwen4exp.expert_feed_forward_length",        192);
+    gguf_set_val_u32(meta.get(), "qwen4exp.expert_shared_feed_forward_length", 192);
+    gguf_set_val_u32(meta.get(), "qwen4exp.expert_count",                      64);
+    gguf_set_val_u32(meta.get(), "qwen4exp.expert_used_count",                 2);
     return meta;
 }
 
@@ -994,14 +1011,15 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
     // the shift before the 9 runs a graph without the banks after lookups within the graph, then the 9 fills the banks and looks up the cache on the host
     const uint32_t chunks[] = { 70, 1, 1, 1, 8, 33, 8, 1, 9, 1 };
     const size_t i_shift = std::size(chunks) - 2;
-    const int shift = 3;
+    const bool can_shift = llama_memory_can_shift(llama_get_memory(ctx.get()));
+    const int shift = can_shift ? 3 : 0;
     const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
     int pos    = 0;
     int n_fill = 0;
     bool kept = false;
     for (size_t c = 0; c < std::size(chunks); ++c) {
         const uint32_t n = chunks[c];
-        if (c == i_shift) {
+        if (c == i_shift && can_shift) {
             llama_memory_seq_add(llama_get_memory(ctx_cpu.get()), 0, 0, -1, shift);
             llama_memory_seq_add(llama_get_memory(ctx.get()), 0, 0, -1, shift);
             kept = false;

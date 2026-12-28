@@ -217,8 +217,11 @@ public:
     uint32_t get_n_stream() const;
 
     // glm5-next and qwen4exp, complete pools of kpool cells per sequence, scored as whole pools.
+    uint32_t get_kpool      () const;
     uint32_t get_n_kpool    () const; // Padded pool count, where the last pool is always unused.
     uint32_t get_n_kpool_new() const; // Pools to re-pool this ubatch, padded to a stable bound, never below 1.
+    // Override n_new temporarily while probing a small-ubatch compute buffer size (returns the previous value).
+    uint32_t set_n_kpool_new_reserve(uint32_t n_new);
     // Pool b has slot b and the cells b*kpool ... b*kpool + kpool - 1. True for the only sequence of a cache, as long as no edit leaves a gap.
     bool         get_kpool_direct() const;
     kpool_access get_kpool_access(ggml_context * ctx, int32_t il) const;

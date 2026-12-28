@@ -7,6 +7,7 @@
 #include "llama-batch.h"
 #include "llama-io.h"
 #include "llama-memory.h"
+#include "llama-memory-hybrid-idx.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
 #include "llama-moe-cache.h"
@@ -1080,9 +1081,19 @@ std::vector<std::pair<ggml_backend_t, size_t>> llama_context::moe_cache_borrow_r
     // a ubatch of all the sequences works with a unified KV cache and with a stream per sequence, the size grows about linearly with its tokens
     const uint32_t n_seqs     = cparams.n_seq_max;
     const uint32_t n_measured = n_tokens/n_seqs*n_seqs;
+    // a full-cache k-pool regroup drops borrowed banks (see borrow_keeps_banks), so measure with the steady-state new-pool bound
+    auto * mctx_hyb = dynamic_cast<llama_memory_hybrid_idx_context *>(const_cast<llama_memory_context_i *>(mctx));
+    uint32_t prev_kpool_new = 0;
+    if (mctx_hyb && mctx_hyb->get_kpool() > 0) {
+        prev_kpool_new = mctx_hyb->set_n_kpool_new_reserve(n_measured/mctx_hyb->get_kpool() + n_seqs);
+    }
     // without allocations, the reserve gives the sizes that the buffers would have
     std::vector<size_t> sizes(backend_ptrs.size(), 0);
-    if (!graph_reserve(n_measured, n_seqs, std::min(n_measured, cparams.n_outputs_max), mctx, model.no_alloc(), model.no_alloc() ? sizes.data() : nullptr)) {
+    const bool reserved = graph_reserve(n_measured, n_seqs, std::min(n_measured, cparams.n_outputs_max), mctx, model.no_alloc(), model.no_alloc() ? sizes.data() : nullptr) != nullptr;
+    if (mctx_hyb && prev_kpool_new > 0) {
+        mctx_hyb->set_n_kpool_new_reserve(prev_kpool_new);
+    }
+    if (!reserved) {
         LLAMA_LOG_WARN("%s: the MoE cache does not use the compute buffer: failed to reserve a small ubatch graph\n", __func__);
         return res;
     }
@@ -1300,7 +1311,7 @@ void llama_context::sched_reserve() {
     for (const auto & [backend, need] : borrow_need) {
         const size_t ib     = std::find(backend_ptrs.begin(), backend_ptrs.end(), backend) - backend_ptrs.begin();
         const size_t have   = model.no_alloc() ? backend_buf_exp_size[ib] : ggml_backend_sched_get_buffer_size(sched.get(), backend);
-        const size_t margin = need/4;
+        const size_t margin = std::max<size_t>(need/4, std::min<size_t>(have/32, 16ull*1024*1024));
         LLAMA_LOG_INFO("%s: %s compute buffer = %.2f MiB, the small ubatches need %.2f MiB + %.2f MiB margin\n", __func__,
                 ggml_backend_name(backend), have/1024.0/1024.0, need/1024.0/1024.0, margin/1024.0/1024.0);
         moe_cache->borrow(backend, have > need + margin ? have - need - margin : 0, model.no_alloc());
@@ -2489,7 +2500,7 @@ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, ll
 
     const bool use_decode_graph =
         !cparams.training &&
-        !(moe_cache && moe_cache->borrow_active()) && // the banks of a borrowed group are in the compute buffer, another graph overwrites them
+        !(moe_cache && moe_cache->borrow_active() && ubatch.n_tokens > moe_cache->borrow_n_tokens()) &&
         !sampler_inputs &&
         sched != nullptr &&
         ubatch.n_tokens >= 1 &&

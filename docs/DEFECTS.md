@@ -55,8 +55,10 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-031](defects/DEF-031.md) | 2026-12-28 | drafts of a changing length lost the compute graphs, the draft now ends when the drafter is not sure | FIXED |
 | [DEF-032](defects/DEF-032.md) | 2026-12-28 | the CPU workers of the MoE cache misses had equal parts and read shared experts twice | FIXED |
 | [DEF-033](defects/DEF-033.md) | 2026-12-28 | the sparse attention converted all its pooled keys to F32 in each layer | FIXED |
-| [DEF-034](defects/DEF-034.md) | 2026-12-28 | 540 MiB of the compute buffer are idle during generation, and the KV of the sparse attention is mostly unread | OPEN |
+| [DEF-034](defects/DEF-034.md) | 2026-12-28 | 540 MiB of the compute buffer are idle during generation, and the KV of the sparse attention is mostly unread | FIXED |
 | [DEF-035](defects/DEF-035.md) | 2026-12-28 | 2125 MiB of K and V stayed in the VRAM, and a round reads 43 MiB of them | FIXED |
 | [DEF-036](defects/DEF-036.md) | 2026-12-28 | the full test-backend-ops aborted at a convolution, and failed at random when two experts had almost the same logit | FIXED |
 | [DEF-037](defects/DEF-037.md) | 2026-12-28 | the copies to the MoE cache slow down the CPU part, and a prefetch of the experts did not gain yet | OPEN |
 | [DEF-038](defects/DEF-038.md) | 2026-12-28 | each round sent the table of all the blocks of the sparse attention to the device, and asked the system for the number of CPUs 40 times | FIXED |
+| [DEF-039](defects/DEF-039.md) | 2026-12-28 | large prompt ubatches left the MoE cache cold for subsequent generation | FIXED |
+| [DEF-040](defects/DEF-040.md) | 2026-12-28 | host-mapped token_embd and raw indexer_k, compute-buffer borrowing with decode graphs, small DFlash2 reserve, and 16-graph cache cap | FIXED |

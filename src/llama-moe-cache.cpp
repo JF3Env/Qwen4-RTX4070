@@ -4,6 +4,7 @@
 #include "llama-graph.h"
 #include "llama-impl.h"
 #include "llama-memory.h"
+#include "llama-memory-hybrid-idx.h"
 #include "llama-mmap.h"
 #include "llama-model.h"
 
@@ -1038,9 +1039,10 @@ struct llama_moe_cache::impl {
         int32_t ig = -1; // -1 if none
 
         // where the banks were when last filled, no buffer if they must be filled again
-        ggml_backend_buffer_t buf      = nullptr;
-        const void *          data     = nullptr;
-        size_t                buf_size = 0;
+        ggml_backend_buffer_t      buf      = nullptr;
+        const void *               data     = nullptr;
+        size_t                     buf_size = 0;
+        std::vector<const void *>  bank_data;
 
         // size of the experts that the banks hold, without allocations: of those that a load would hold (see borrow)
         size_t n_bytes = 0;
@@ -1236,7 +1238,7 @@ struct llama_moe_cache::impl {
             std::vector<llama_moe_cache_scales> scale_banks;
         };
 
-        borrow_input(impl * cache) : cache(cache), devs(cache->devices.size()) {}
+        borrow_input(impl * cache, bool small, bool decoder) : cache(cache), small(small), decoder(decoder), devs(cache->devices.size()) {}
 
         // before the inputs of the lookups (see input), so that they upload the state of the banks filled again
         void set_input(const llama_ubatch * ubatch) override {
@@ -1244,13 +1246,14 @@ struct llama_moe_cache::impl {
             cache->borrow_prepare(*this);
         }
 
-        // the borrowed groups do not change after the first llama_context::sched_reserve
+        // a graph built with or without banks can only be reused when the next ubatch makes the same choice
         bool can_reuse(const llm_graph_params & params) override {
-            GGML_UNUSED(params);
-            return true;
+            return small == cache->borrow_keeps_banks(params.cparams, params.ubatch, params.mctx, decoder);
         }
 
         impl * cache;
+        bool small;
+        bool decoder;
         std::vector<device_banks> devs;
     };
 
@@ -1285,6 +1288,11 @@ struct llama_moe_cache::impl {
         borrow_n_tokens = (uint32_t) max_batch;
         while (borrow_n_tokens > 0 && offloads(borrow_n_tokens)) {
             borrow_n_tokens--;
+        }
+        // sparse k-pool attention only uses the in-place Q8_0 vector path up to max_in_graph tokens;
+        // larger ubatches allocate a large F16 K/V scratch in the compute buffer
+        if (model.hparams.indexer_kpool > 0) {
+            borrow_n_tokens = std::min<uint32_t>(borrow_n_tokens, (uint32_t) max_in_graph);
         }
 
         // Deduplicate physical expert weight tensors across looped virtual layers (e.g. inkling2_loop)
@@ -2962,6 +2970,24 @@ struct llama_moe_cache::impl {
         return std::any_of(devices.begin(), devices.end(), [](const device & d) { return d.borrow.ig >= 0; });
     }
 
+    bool borrow_keeps_banks(const llama_cparams & cparams, const llama_ubatch & ubatch, const llama_memory_context_i * mctx, bool decoder) const {
+        if (!decoder || cparams.training || ubatch.n_tokens == 0 || ubatch.n_tokens > borrow_n_tokens) {
+            return false;
+        }
+        // a full-cache k-pool regroup (after seq_rm/seq_add/seq_cp) needs the full compute buffer without borrowed banks
+        if (const auto * mctx_hyb = dynamic_cast<const llama_memory_hybrid_idx_context *>(mctx)) {
+            const uint32_t kpool = mctx_hyb->get_kpool();
+            if (kpool > 0) {
+                const uint32_t n_seqs = std::max<uint32_t>(1u, ubatch.n_seqs_unq);
+                const uint32_t bound  = ubatch.n_tokens/kpool + n_seqs;
+                if (mctx_hyb->get_n_kpool_new() > std::max(bound, 1u)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     // the banks are the first leafs of the graphs of small ubatches, so the graph allocator puts them at the start of the compute buffer
     // as outputs they are not overwritten within a graph, so they keep the experts from one small graph to the next
     void build_borrow(const llm_graph_context & g, bool decoder) {
@@ -2969,8 +2995,8 @@ struct llama_moe_cache::impl {
         if (!borrow_active()) {
             return;
         }
-        auto inp = std::make_unique<borrow_input>(this);
-        const bool small = decoder && !g.cparams.training && g.ubatch.n_tokens > 0 && g.ubatch.n_tokens <= borrow_n_tokens;
+        const bool small = borrow_keeps_banks(g.cparams, g.ubatch, g.mctx, decoder);
+        auto inp = std::make_unique<borrow_input>(this, small, decoder);
         for (size_t id = 0; id < devices.size() && small; ++id) {
             const int32_t ig = devices[id].borrow.ig;
             if (ig < 0) {
@@ -3026,7 +3052,17 @@ struct llama_moe_cache::impl {
             // copy() uploads the misses to the banks of this graph
             g.banks       = db.banks;
             g.scale_banks = db.scale_banks;
-            if (first->buffer == b.buf && first->data == b.data && ggml_backend_buffer_get_size(first->buffer) == b.buf_size) {
+            std::vector<const void *> cur_data;
+            cur_data.reserve(db.banks.size() * (1 + LLAMA_MOE_CACHE_SCALE_COUNT));
+            for (size_t ip = 0; ip < db.banks.size(); ++ip) {
+                cur_data.push_back(db.banks[ip]->data);
+                for (ggml_tensor * sb : db.scale_banks[ip]) {
+                    cur_data.push_back(sb ? sb->data : nullptr);
+                }
+            }
+            if (first->buffer == b.buf && first->data == b.data &&
+                    ggml_backend_buffer_get_size(first->buffer) == b.buf_size &&
+                    cur_data == b.bank_data) {
                 continue;
             }
             // no large graph ran since the last small one, yet the banks moved or the buffer was reallocated
@@ -3051,9 +3087,10 @@ struct llama_moe_cache::impl {
             // the next lookup within the graph uploads the empty slots (see upload)
             g.dev.host_newer = true;
 
-            b.buf      = first->buffer;
-            b.data     = first->data;
-            b.buf_size = ggml_backend_buffer_get_size(first->buffer);
+            b.buf       = first->buffer;
+            b.data      = first->data;
+            b.buf_size  = ggml_backend_buffer_get_size(first->buffer);
+            b.bank_data = std::move(cur_data);
             devices[id].n_fill++;
 
             const size_t offset = (const char *) first->data - (const char *) ggml_backend_buffer_get_base(first->buffer);
@@ -3499,6 +3536,9 @@ uint32_t llama_moe_cache::borrow_n_tokens(const llama_model & model, ggml_backen
     uint32_t n_tokens = (uint32_t) impl::max_batch;
     while (n_tokens > 0 && impl::offloads(dev, model.hparams.n_expert_used_max(), n_tokens)) {
         n_tokens--;
+    }
+    if (model.hparams.indexer_kpool > 0) {
+        n_tokens = std::min<uint32_t>(n_tokens, (uint32_t) impl::max_in_graph);
     }
     return n_tokens;
 }

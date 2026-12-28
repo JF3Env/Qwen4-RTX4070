@@ -2951,9 +2951,23 @@ common_speculative_init_result::common_speculative_init_result(
     //       the extra memory for small models is likely negligible?
     cparams.n_rs_seq  = 0;
     cparams.ctx_other = ctx_tgt;
-    if (has_draft && params.speculative.types.end() != std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2)) {
-        const uint32_t max_dft_out = std::max<uint32_t>(16u, (uint32_t) (std::max(1, params.speculative.draft.n_max) + 1) * std::max<uint32_t>(1u, cparams.n_seq_max));
-        cparams.n_outputs_max = std::min(cparams.n_batch, std::max<uint32_t>(max_dft_out, 32u));
+    const bool has_block_draft = has_draft && std::any_of(
+        params.speculative.types.begin(), params.speculative.types.end(),
+        [](common_speculative_type t) {
+            return t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH  ||
+                   t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK  ||
+                   t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2 ||
+                   t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR;
+        });
+    if (has_block_draft) {
+        const uint32_t max_dft_out = std::max<uint32_t>(16u, (uint32_t) (std::max(1, params.speculative.draft.n_max) + 1)) * std::max<uint32_t>(1u, cparams.n_seq_max);
+        if (params.speculative.draft.n_ubatch == 0) {
+            // block drafters only run token batches up to one draft block per seq; capping n_ubatch avoids reserving 512-token logits
+            cparams.n_ubatch = std::min<uint32_t>(cparams.n_ubatch, max_dft_out);
+        }
+        if (params.speculative.types.end() != std::find(params.speculative.types.begin(), params.speculative.types.end(), COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2)) {
+            cparams.n_outputs_max = std::min(cparams.n_batch, std::max<uint32_t>(max_dft_out, 32u));
+        }
     }
 
     std::string model_path;

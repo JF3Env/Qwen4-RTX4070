@@ -525,7 +525,7 @@ private:
         int64_t                last_used = 0;
     };
     static constexpr uint32_t MAX_DECODE_GRAPH_TOKENS = 8;
-    static constexpr size_t   MAX_DECODE_GRAPHS       = 32;
+    static constexpr size_t   MAX_DECODE_GRAPHS       = 12;
     std::vector<decode_graph> decode_graphs;
     int64_t                   n_decode_graph_uses = 0;
 

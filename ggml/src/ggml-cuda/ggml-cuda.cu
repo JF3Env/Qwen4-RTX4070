@@ -649,7 +649,7 @@ ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_
 
     auto it = cuda_graphs.find(first_node_ptr);
     if (it == cuda_graphs.end()) {
-        constexpr size_t max_cached_graphs = 32; // 8 batch sizes with their variants, and the drafter
+        constexpr size_t max_cached_graphs = 16; // 8 draft lengths with variants, and the drafter
         if (cuda_graphs.size() >= max_cached_graphs) {
             // the graphs without a capture go first: a prompt has many of them, and a new capture takes longer than a decode step
             auto oldest = std::min_element(cuda_graphs.begin(), cuda_graphs.end(), [](const auto & a, const auto & b) {
@@ -722,16 +722,19 @@ struct ggml_backend_cuda_buffer_context {
     int device;
     void * dev_ptr = nullptr;
     std::string name;
-    ggml_cuda_kv_window * window = nullptr; // dev_ptr is in pinned host memory
+    bool mapped; // dev_ptr is in pinned host memory
+    ggml_cuda_kv_window * window = nullptr;
 
-    ggml_backend_cuda_buffer_context(int device, void * dev_ptr) :
+    ggml_backend_cuda_buffer_context(int device, void * dev_ptr, bool mapped) :
         device(device), dev_ptr(dev_ptr),
-        name(GGML_CUDA_NAME + std::to_string(device)) {
+        name(GGML_CUDA_NAME + std::to_string(device)), mapped(mapped) {
     }
 
     ~ggml_backend_cuda_buffer_context() {
         if (window) {
             ggml_cuda_kv_window_free(window);
+        }
+        if (mapped) {
             CUDA_CHECK(cudaFreeHost(dev_ptr));
         } else {
             CUDA_CHECK(cudaFree(dev_ptr));
@@ -951,7 +954,8 @@ static const ggml_backend_buffer_i ggml_backend_cuda_buffer_interface = {
 struct ggml_backend_cuda_buffer_type_context {
     int device;
     std::string name;
-    bool kv_window = false; // see ggml_backend_cuda_kv_buffer_type
+    bool mapped    = false; // pinned host memory that the device reads directly
+    bool kv_window = false; // mapped, with a window in the device memory (see ggml_backend_cuda_kv_buffer_type)
 };
 
 static const char * ggml_backend_cuda_buffer_type_get_name(ggml_backend_buffer_type_t buft) {
@@ -970,7 +974,7 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
     ggml_cuda_set_device(buft_ctx->device);
 
     void * dev_ptr;
-    cudaError_t err = buft_ctx->kv_window ? cudaHostAlloc(&dev_ptr, size, cudaHostAllocMapped) : ggml_cuda_device_malloc(&dev_ptr, size, buft_ctx->device);
+    cudaError_t err = buft_ctx->mapped ? cudaHostAlloc(&dev_ptr, size, cudaHostAllocMapped) : ggml_cuda_device_malloc(&dev_ptr, size, buft_ctx->device);
     if (err != cudaSuccess) {
         // clear the error
         (void)cudaGetLastError();
@@ -978,7 +982,7 @@ static ggml_backend_buffer_t ggml_backend_cuda_buffer_type_alloc_buffer(ggml_bac
         return nullptr;
     }
 
-    ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr);
+    ggml_backend_cuda_buffer_context * ctx = new ggml_backend_cuda_buffer_context(buft_ctx->device, dev_ptr, buft_ctx->mapped);
     if (buft_ctx->kv_window) {
         ctx->window = ggml_cuda_kv_window_new(buft_ctx->device);
     }
@@ -1668,7 +1672,25 @@ static void ggml_cuda_graph_launch_chunk(ggml_backend_cuda_context * cuda_ctx, g
     } else {
         GGML_ASSERT(idx == graph->instances.size());
         graph->instances.emplace_back();
-        CUDA_CHECK(cudaGraphInstantiate(&graph->instances[idx].handle, cuda_graph, nullptr, nullptr, cudaGraphInstantiateFlagUseNodePriority));
+        cudaError_t err = cudaGraphInstantiate(&graph->instances[idx].handle, cuda_graph, nullptr, nullptr, cudaGraphInstantiateFlagUseNodePriority);
+        while (err == cudaErrorMemoryAllocation) {
+            (void) cudaGetLastError();
+            auto victim = cuda_ctx->cuda_graphs.end();
+            for (auto it = cuda_ctx->cuda_graphs.begin(); it != cuda_ctx->cuda_graphs.end(); ++it) {
+                if (it->second.get() == graph || it->second->instances.empty()) {
+                    continue;
+                }
+                if (victim == cuda_ctx->cuda_graphs.end() || it->second->last_used_time < victim->second->last_used_time) {
+                    victim = it;
+                }
+            }
+            if (victim == cuda_ctx->cuda_graphs.end()) {
+                break;
+            }
+            cuda_ctx->cuda_graphs.erase(victim);
+            err = cudaGraphInstantiate(&graph->instances[idx].handle, cuda_graph, nullptr, nullptr, cudaGraphInstantiateFlagUseNodePriority);
+        }
+        CUDA_CHECK(err);
     }
     CUDA_CHECK(cudaGraphDestroy(cuda_graph));
 
@@ -3093,6 +3115,24 @@ static ggml_backend_feature * ggml_backend_cuda_get_features(ggml_backend_reg_t 
     GGML_UNUSED(reg);
 }
 
+// a tensor of the device in pinned host memory, for a table of which the device reads few rows
+static ggml_backend_buffer_type_t ggml_backend_cuda_mapped_buffer_type(ggml_backend_dev_t dev) {
+    static std::mutex mutex;
+    std::lock_guard<std::mutex> lock(mutex);
+
+    static ggml_backend_buffer_type bufts[GGML_CUDA_MAX_DEVICES];
+
+    const int device = ((ggml_backend_cuda_device_context *) dev->context)->device;
+    if (bufts[device].device == nullptr) {
+        bufts[device] = {
+            /* .iface    = */ ggml_backend_cuda_buffer_type_interface,
+            /* .device   = */ dev,
+            /* .context  = */ new ggml_backend_cuda_buffer_type_context{device, GGML_CUDA_NAME + std::to_string(device) + "_Mapped", true, false},
+        };
+    }
+    return &bufts[device];
+}
+
 // K and V in pinned host memory, for an attention that reads only the cells of kv_rows (see kv-window.cuh)
 // nullptr if the cache is too small to gain VRAM
 static ggml_backend_buffer_type_t ggml_backend_cuda_kv_buffer_type(ggml_backend_dev_t dev, int64_t n_cells) {
@@ -3110,7 +3150,7 @@ static ggml_backend_buffer_type_t ggml_backend_cuda_kv_buffer_type(ggml_backend_
         bufts[device] = {
             /* .iface    = */ ggml_backend_cuda_buffer_type_interface,
             /* .device   = */ dev,
-            /* .context  = */ new ggml_backend_cuda_buffer_type_context{device, GGML_CUDA_NAME + std::to_string(device) + "_KV", true},
+            /* .context  = */ new ggml_backend_cuda_buffer_type_context{device, GGML_CUDA_NAME + std::to_string(device) + "_KV", true, true},
         };
     }
     return &bufts[device];
@@ -3126,6 +3166,9 @@ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, con
     }
     if (strcmp(name, "ggml_backend_get_features") == 0) {
         return (void *)ggml_backend_cuda_get_features;
+    }
+    if (strcmp(name, "ggml_backend_dev_mapped_buffer_type") == 0) {
+        return (void *)ggml_backend_cuda_mapped_buffer_type;
     }
     if (strcmp(name, "ggml_backend_dev_kv_buffer_type") == 0) {
         return (void *)ggml_backend_cuda_kv_buffer_type;

@@ -1427,6 +1427,15 @@ struct ggml_tensor * llama_model_loader::create_tensor(
             }
         }
 
+        // the device reads some rows of the token embeddings per batch: they do not need its memory
+        if (!buft && tn.tensor == LLM_TENSOR_TOKEN_EMBD && op == GGML_OP_GET_ROWS) {
+            if (auto * dev = ggml_backend_buft_get_device(buft_list->front().second)) {
+                using mapped_buft_t = ggml_backend_buffer_type_t (*)(ggml_backend_dev_t dev);
+                auto * mapped_buft_fn = (mapped_buft_t) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_mapped_buffer_type");
+                buft = mapped_buft_fn ? mapped_buft_fn(dev) : nullptr;
+            }
+        }
+
         if (!buft) {
             buft = select_weight_buft(hparams, t_meta, scale_meta, op, buft_list);
             if (!buft) {
