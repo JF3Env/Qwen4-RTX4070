@@ -461,6 +461,190 @@ static __global__ void lightning_indexer_kernel_gather_q8_0(
     }
 }
 
+// ============================================================================
+// Phase 2 PTX sm_89 Tensor Core kernel for lightning_indexer Q8_0 (N_EMBD=128, N_HEAD=4, n_batch<=8)
+// Two-phase optimization history (RTX 4070 sm_89, bench_li_ptx, n_kv=49152, N_EMBD=128, N_HEAD=4, Q8_0):
+//   Phase 1 (existing high-level CUDA C++ lightning_indexer_kernel_gather_q8_0 above, scalar FMA + sums_to_lanes, 80 regs):
+//     nb=1: 17.00 us | nb=2: 21.88 us | nb=4: 31.76 us | nb=6: 41.31 us | nb=8: 51.79 us (10 layers = 0.518 ms/r)
+//   Phase 2A (PTX sm_89 INT8 mma.m16n8k32, rejected: 256B stack frame + Q quant error 2.75e-01):
+//     nb=1: 11.45 us | nb=2: 11.79 us | nb=4: 18.66 us | nb=6: 25.49 us | nb=8: 31.77 us
+//   Phase 2B (active below, PTX sm_89 FP16 mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32, 128 regs, 0 spills, 4 blocks/SM):
+//     nb=1: 11.77 us (1.45x) | nb=2: 12.12 us (1.80x) | nb=4: 13.62 us (2.33x)
+//     nb=6: 15.34 us (2.69x) | nb=8: 16.67 us (3.11x, max_err=2.21e-02, 10 layers = 0.167 ms/r)
+// ============================================================================
+template <bool GATHER>
+__launch_bounds__(128, 4)
+static __global__ void lightning_indexer_kernel_gather_q8_0_ptx(
+        const float * __restrict__ Q, const char * __restrict__ K, const char * __restrict__ M,
+        float * __restrict__ dst, const int32_t * __restrict__ rows,
+        int64_t n_kv, int64_t n_batch, int64_t n_rows,
+        size_t nb1, size_t nbq1, size_t nbq2, size_t nbk1, size_t nbm1, float w, bool range) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    constexpr int N_HEAD        = 4;
+    constexpr int WARPS         = 4;
+    constexpr int KEYS_PER_WARP = 16;
+    constexpr int KEYS_PER_CTA  = WARPS * KEYS_PER_WARP; // 64
+
+    const int lane = threadIdx.x;
+    const int warp = threadIdx.y;
+    const int g    = lane >> 2; // 0..7
+    const int t    = lane & 3;  // 0..3
+
+    __shared__ __align__(16) half s_Q[32][128]; // 8 KiB
+    const int n_q_rows = (int) n_batch * N_HEAD;
+    for (int qr = warp; qr < n_q_rows; qr += WARPS) {
+        const int ibatch = qr >> 2;
+        const int ihead  = qr & 3;
+        const float4 v = *(const float4 *) ((const char *) Q + ibatch * nbq2 + ihead * nbq1 + lane * sizeof(float4));
+        half2 * dst_h2 = (half2 *) (&s_Q[qr][lane * 4]);
+        dst_h2[0] = __floats2half2_rn(v.x, v.y);
+        dst_h2[1] = __floats2half2_rn(v.z, v.w);
+    }
+    __syncthreads();
+
+    const int n_groups = ((int) n_batch + 1) >> 1; // 1..4 groups of 2 tokens (8 Q rows)
+    int Qb0[4][8], Qb1[4][8];
+#pragma unroll
+    for (int grp = 0; grp < 4; ++grp) {
+        if (grp < n_groups) {
+            const int qr = grp * 8 + g;
+#pragma unroll
+            for (int kt = 0; kt < 8; ++kt) {
+                if (qr < n_q_rows) {
+                    const half2 * qh = (const half2 *) (&s_Q[qr][kt * 16]);
+                    Qb0[grp][kt] = *((const int *) &qh[t]);
+                    Qb1[grp][kt] = *((const int *) &qh[4 + t]);
+                } else {
+                    Qb0[grp][kt] = 0;
+                    Qb1[grp][kt] = 0;
+                }
+            }
+        }
+    }
+
+    const int num_blocks = (int) ((n_kv + KEYS_PER_CTA - 1) / KEYS_PER_CTA);
+    for (int blk = blockIdx.x; blk < num_blocks; blk += gridDim.x) {
+        const int r_base = blk * KEYS_PER_CTA + warp * KEYS_PER_WARP;
+        const int idx_lo = r_base + g;
+        const int idx_hi = r_base + g + 8;
+
+        int row_lo = -1;
+        int row_hi = -1;
+        if (idx_lo < n_kv) {
+            const int r = GATHER ? rows[idx_lo] : idx_lo;
+            row_lo = (r >= 0 && r < n_rows) ? r : -1;
+        }
+        if (idx_hi < n_kv) {
+            const int r = GATHER ? rows[idx_hi] : idx_hi;
+            row_hi = (r >= 0 && r < n_rows) ? r : -1;
+        }
+
+        const block_q8_0 * K_lo = row_lo >= 0 ? (const block_q8_0 *) (K + (size_t) row_lo * nbk1) : nullptr;
+        const block_q8_0 * K_hi = row_hi >= 0 ? (const block_q8_0 *) (K + (size_t) row_hi * nbk1) : nullptr;
+
+        float acc[4][4];
+#pragma unroll
+        for (int grp = 0; grp < 4; ++grp) {
+            acc[grp][0] = 0.0f;
+            acc[grp][1] = 0.0f;
+            acc[grp][2] = 0.0f;
+            acc[grp][3] = 0.0f;
+        }
+
+#pragma unroll
+        for (int ib = 0; ib < 4; ++ib) {
+            int a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+            int b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+            if (K_lo != nullptr) {
+                const float dk_lo = __half2float(__ldg(&K_lo[ib].d));
+                const int16_t lo_p0 = __ldg((const int16_t *) (K_lo[ib].qs + 2 * t));
+                const int16_t lo_p1 = __ldg((const int16_t *) (K_lo[ib].qs + 8 + 2 * t));
+                const int16_t lo_p2 = __ldg((const int16_t *) (K_lo[ib].qs + 16 + 2 * t));
+                const int16_t lo_p3 = __ldg((const int16_t *) (K_lo[ib].qs + 24 + 2 * t));
+                const int8_t * s0 = (const int8_t *) &lo_p0;
+                const int8_t * s1 = (const int8_t *) &lo_p1;
+                const int8_t * s2 = (const int8_t *) &lo_p2;
+                const int8_t * s3 = (const int8_t *) &lo_p3;
+                const half2 h0 = __floats2half2_rn(dk_lo * s0[0], dk_lo * s0[1]);
+                const half2 h1 = __floats2half2_rn(dk_lo * s1[0], dk_lo * s1[1]);
+                const half2 h2 = __floats2half2_rn(dk_lo * s2[0], dk_lo * s2[1]);
+                const half2 h3 = __floats2half2_rn(dk_lo * s3[0], dk_lo * s3[1]);
+                a0 = *((const int *) &h0);
+                a2 = *((const int *) &h1);
+                b0 = *((const int *) &h2);
+                b2 = *((const int *) &h3);
+            }
+            if (K_hi != nullptr) {
+                const float dk_hi = __half2float(__ldg(&K_hi[ib].d));
+                const int16_t hi_p0 = __ldg((const int16_t *) (K_hi[ib].qs + 2 * t));
+                const int16_t hi_p1 = __ldg((const int16_t *) (K_hi[ib].qs + 8 + 2 * t));
+                const int16_t hi_p2 = __ldg((const int16_t *) (K_hi[ib].qs + 16 + 2 * t));
+                const int16_t hi_p3 = __ldg((const int16_t *) (K_hi[ib].qs + 24 + 2 * t));
+                const int8_t * s0 = (const int8_t *) &hi_p0;
+                const int8_t * s1 = (const int8_t *) &hi_p1;
+                const int8_t * s2 = (const int8_t *) &hi_p2;
+                const int8_t * s3 = (const int8_t *) &hi_p3;
+                const half2 h0 = __floats2half2_rn(dk_hi * s0[0], dk_hi * s0[1]);
+                const half2 h1 = __floats2half2_rn(dk_hi * s1[0], dk_hi * s1[1]);
+                const half2 h2 = __floats2half2_rn(dk_hi * s2[0], dk_hi * s2[1]);
+                const half2 h3 = __floats2half2_rn(dk_hi * s3[0], dk_hi * s3[1]);
+                a1 = *((const int *) &h0);
+                a3 = *((const int *) &h1);
+                b1 = *((const int *) &h2);
+                b3 = *((const int *) &h3);
+            }
+
+#pragma unroll
+            for (int grp = 0; grp < 4; ++grp) {
+                if (grp < n_groups) {
+                    asm volatile(
+                        "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                        "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+                        : "+f"(acc[grp][0]), "+f"(acc[grp][1]), "+f"(acc[grp][2]), "+f"(acc[grp][3])
+                        : "r"(a0), "r"(a1), "r"(a2), "r"(a3),
+                          "r"(Qb0[grp][2 * ib + 0]), "r"(Qb1[grp][2 * ib + 0])
+                    );
+                    asm volatile(
+                        "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                        "{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%0, %1, %2, %3};"
+                        : "+f"(acc[grp][0]), "+f"(acc[grp][1]), "+f"(acc[grp][2]), "+f"(acc[grp][3])
+                        : "r"(b0), "r"(b1), "r"(b2), "r"(b3),
+                          "r"(Qb0[grp][2 * ib + 1]), "r"(Qb1[grp][2 * ib + 1])
+                    );
+                }
+            }
+        }
+
+#pragma unroll
+        for (int grp = 0; grp < 4; ++grp) {
+            if (grp < n_groups) {
+                float r_lo = fmaxf(acc[grp][0], 0.0f) + fmaxf(acc[grp][1], 0.0f);
+                float r_hi = fmaxf(acc[grp][2], 0.0f) + fmaxf(acc[grp][3], 0.0f);
+                r_lo += __shfl_xor_sync(0xffffffff, r_lo, 1);
+                r_hi += __shfl_xor_sync(0xffffffff, r_hi, 1);
+
+                if ((t & 1) == 0) {
+                    const int tok = 2 * grp + (t >> 1);
+                    if (tok < n_batch) {
+                        const char * m_base   = M + tok * nbm1;
+                        float      * dst_base = (float *) ((char *) dst + tok * nb1);
+                        if (idx_lo < n_kv) {
+                            dst_base[idx_lo] = r_lo * w + lightning_indexer_mask(m_base, idx_lo, range);
+                        }
+                        if (idx_hi < n_kv) {
+                            dst_base[idx_hi] = r_hi * w + lightning_indexer_mask(m_base, idx_hi, range);
+                        }
+                    }
+                }
+            }
+        }
+    }
+#else
+    GGML_UNUSED_VARS(Q, K, M, dst, rows, n_kv, n_batch, n_rows, nb1, nbq1, nbq2, nbk1, nbm1, w, range);
+    NO_DEVICE_CODE;
+#endif
+}
+
 // tensor core tile kernel for 4 heads and F32 or Q8_0 keys: TOKENS_PER_BLOCK tokens x 4 heads give the rows of the Q tiles
 // the Q fragments and weights stay in registers while the block loops over tiles of 64 keys
 // Q is staged in the same shared memory as the two K tile slots
@@ -881,14 +1065,26 @@ static void ggml_cuda_lightning_indexer_impl(ggml_backend_cuda_context & ctx, gg
     const bool  range   = m->type == GGML_TYPE_I32;
 
     if (n_embd == 128 && n_head == 4 && k->type == GGML_TYPE_Q8_0 && use_const_w && ggml_cuda_lightning_indexer_get_rows_supported(dst)) {
-        constexpr int WARPS_PER_BLOCK  = 8;
-        constexpr int K_VECS_PER_BLOCK = 8 * WARPS_PER_BLOCK;
+        const auto & dev = ggml_cuda_info().devices[device];
+        if (dev.cc >= 800) {
+            constexpr int WARPS_PER_BLOCK  = 4;
+            constexpr int K_VECS_PER_BLOCK = 64;
+            const int num_blocks = (n_kv + K_VECS_PER_BLOCK - 1) / K_VECS_PER_BLOCK;
+            const dim3 block(WARP_SIZE, WARPS_PER_BLOCK);
+            const dim3 grid(std::min(num_blocks, 4 * dev.nsm));
 
-        const dim3 block(WARP_SIZE, WARPS_PER_BLOCK);
-        const dim3 grid((n_kv + K_VECS_PER_BLOCK - 1) / K_VECS_PER_BLOCK);
+            lightning_indexer_kernel_gather_q8_0_ptx<false><<<grid, block, 0, ctx.stream()>>>(
+                q_d, k_d, m_d, dst_d, nullptr, n_kv, n_batch, n_kv, nb1, nbq1, nbq2, nbk2, nbm1, const_w, range);
+        } else {
+            constexpr int WARPS_PER_BLOCK  = 8;
+            constexpr int K_VECS_PER_BLOCK = 8 * WARPS_PER_BLOCK;
 
-        lightning_indexer_kernel_gather_q8_0<WARPS_PER_BLOCK, false><<<grid, block, 0, ctx.stream()>>>(
-            q_d, k_d, m_d, dst_d, nullptr, n_kv, n_batch, n_kv, nb1, nbq1, nbq2, nbk2, nbm1, const_w, range);
+            const dim3 block(WARP_SIZE, WARPS_PER_BLOCK);
+            const dim3 grid((n_kv + K_VECS_PER_BLOCK - 1) / K_VECS_PER_BLOCK);
+
+            lightning_indexer_kernel_gather_q8_0<WARPS_PER_BLOCK, false><<<grid, block, 0, ctx.stream()>>>(
+                q_d, k_d, m_d, dst_d, nullptr, n_kv, n_batch, n_kv, nb1, nbq1, nbq2, nbk2, nbm1, const_w, range);
+        }
     } else if (n_embd == 128 && n_head == 64) {
         if (k->type != GGML_TYPE_F32 && k->type != GGML_TYPE_BF16) {
             constexpr int K_VECS_PER_BLOCK = 32;
@@ -1098,14 +1294,26 @@ void ggml_cuda_lightning_indexer_get_rows(ggml_backend_cuda_context & ctx, ggml_
         rows = (const int32_t *) get_rows->data;
     }
 
-    constexpr int warps = 8;
-    constexpr int keys  = 8;
-    const dim3 grid((ids->ne[0] + warps*keys - 1) / (warps*keys));
-    const dim3 block(WARP_SIZE, warps);
+    const auto & dev = ggml_cuda_info().devices[ggml_cuda_get_device()];
+    if (dev.cc >= 800) {
+        constexpr int warps = 4;
+        const int num_blocks = (int) ((ids->ne[0] + 63) / 64);
+        const dim3 grid(std::min(num_blocks, 4 * dev.nsm));
+        const dim3 block(WARP_SIZE, warps);
 
-    lightning_indexer_kernel_gather_q8_0<warps, true><<<grid, block, 0, ctx.stream()>>>(
-        (const float *) q->data, (const char *) k->data, (const char *) m->data, (float *) dst->data, rows,
-        ids->ne[0], q->ne[2], k->ne[1], dst->nb[1], q->nb[1], q->nb[2], k->nb[1], m->nb[1], w, false);
+        lightning_indexer_kernel_gather_q8_0_ptx<true><<<grid, block, 0, ctx.stream()>>>(
+            (const float *) q->data, (const char *) k->data, (const char *) m->data, (float *) dst->data, rows,
+            ids->ne[0], q->ne[2], k->ne[1], dst->nb[1], q->nb[1], q->nb[2], k->nb[1], m->nb[1], w, false);
+    } else {
+        constexpr int warps = 8;
+        constexpr int keys  = 8;
+        const dim3 grid((ids->ne[0] + warps*keys - 1) / (warps*keys));
+        const dim3 block(WARP_SIZE, warps);
+
+        lightning_indexer_kernel_gather_q8_0<warps, true><<<grid, block, 0, ctx.stream()>>>(
+            (const float *) q->data, (const char *) k->data, (const char *) m->data, (float *) dst->data, rows,
+            ids->ne[0], q->ne[2], k->ne[1], dst->nb[1], q->nb[1], q->nb[2], k->nb[1], m->nb[1], w, false);
+    }
 }
 
 bool ggml_cuda_lightning_indexer_get_rows_supported(const ggml_tensor * dst) {
