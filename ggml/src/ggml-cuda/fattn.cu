@@ -7,6 +7,7 @@
 #include "fattn-tile.cuh"
 #include "fattn-vec.cuh"
 #include "fattn.cuh"
+#include "kv-window.cuh"
 
 template <int ncols1>
 __launch_bounds__(FATTN_KQ_STRIDE/2, 1)
@@ -734,6 +735,22 @@ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_t
         vec_case = ggml_cuda_get_fattn_vec_case(Q->ne[0], GGML_TYPE_F16, GGML_TYPE_F16);
     }
     GGML_ASSERT(vec_case != nullptr);
+
+    ggml_cuda_kv_window * window = ggml_cuda_kv_window_of(K);
+    if (window && ggml_cuda_kv_window_supports(dst)) {
+        ggml_tensor attn  = *dst;
+        ggml_tensor K_win = *K;
+        ggml_tensor V_win = *V;
+        ggml_tensor rows  = *dst->src[5];
+        ggml_cuda_pool_alloc<int32_t> rows_buf(ctx.pool(), ggml_nelements(&rows));
+        rows.data = rows_buf.ptr;
+        ggml_cuda_kv_window_load(window, ctx, dst, &K_win, &V_win, &rows);
+        attn.src[1] = &K_win;
+        attn.src[2] = &V_win;
+        attn.src[5] = &rows;
+        vec_case(ctx, &attn);
+        return;
+    }
     vec_case(ctx, dst);
 }
 

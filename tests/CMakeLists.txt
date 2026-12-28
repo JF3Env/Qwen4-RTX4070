@@ -387,6 +387,9 @@ llama_build(test-backend-allreduce.cpp LINK ggml)
 # MoE cache internal ops and compute buffer borrowing
 llama_build_and_test(test-moe-cache-ops.cpp)
 
+# K and V of the sparse attention in host memory
+llama_build_and_test(test-kv-window.cpp LINK ggml)
+
 llama_build_and_test(test-sleep.cpp LINK ggml)
 llama_build_and_test(test-backend-sched.cpp LINK ggml)
 llama_build_and_test(test-graph-replay.cpp  LABEL "main behavior backend"  LINK ggml)

@@ -230,6 +230,14 @@ llama_kv_cache::llama_kv_cache(
             auto * dev = model.dev_layer(il);
             buft = ggml_backend_dev_buffer_type(dev);
 
+            // the sparse attention reads few cells of a long cache: K and V stay in host memory, the device keeps the cells that it reads
+            if (hparams.indexer_kpool > 0 && !is_indexer && name_tag[0] == '\0' && !v_trans && n_stream == 1 && !other) {
+                using kv_buft_t = ggml_backend_buffer_type_t (*)(ggml_backend_dev_t dev, int64_t n_cells);
+                auto * kv_buft_fn = (kv_buft_t) ggml_backend_reg_get_proc_address(ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_kv_buffer_type");
+                ggml_backend_buffer_type_t kv_buft = kv_buft_fn ? kv_buft_fn(dev, kv_size) : nullptr;
+                buft = kv_buft ? kv_buft : buft;
+            }
+
             dev_name = ggml_backend_dev_name(dev);
         }
 
