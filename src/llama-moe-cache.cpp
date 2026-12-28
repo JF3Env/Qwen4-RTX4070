@@ -1852,7 +1852,10 @@ struct llama_moe_cache::impl {
     // true if these threads leave CPUs to the device backend, which spins on one of its threads while it waits for serve():
     // with all the CPUs in use by the threads of the context, that thread would slow them down a lot
     static bool host_threads_spare(const llama_cparams & cparams, int64_t n_tokens) {
-        return host_threads(cparams, n_tokens) + 2 <= (int32_t) std::thread::hardware_concurrency();
+        // a system call, and can_reuse asks for each layer
+        static const int32_t n_cpus = std::thread::hardware_concurrency();
+
+        return host_threads(cparams, n_tokens) + 2 <= n_cpus;
     }
 
     // the CPU part of layer il for the tokens of selected: the chain that build gives for the experts of the host, copied once
