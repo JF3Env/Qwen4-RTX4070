@@ -4046,6 +4046,7 @@ bool llama_context::sched_copy_experts(ggml_backend_t backend, const ggml_tensor
 
     if (lctx->moe_cache) {
         lctx->moe_cache->flush_uploads(backend);
+        lctx->moe_cache->flush_copies(backend, src, dst);
         lctx->moe_cache->store_learned(backend, src, dst);
     }
 

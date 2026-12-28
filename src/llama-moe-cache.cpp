@@ -2556,6 +2556,7 @@ struct llama_moe_cache::impl {
 
     // a graph that stopped early, or that did not upload every tensor of the layer, leaves slots without their expert
     void drop_learned() {
+        queued_copies.clear();
         if (learned.il >= 0) {
             group & g = groups[layers[learned.il].ig];
             for (const auto & f : learned.fills) {
@@ -2577,7 +2578,15 @@ struct llama_moe_cache::impl {
         return ggml_nbytes(src_view);
     }
 
+    struct slot_copy {
+        int64_t i_src;
+        int64_t i_dst;
+        int64_t n;
+    };
+    std::vector<slot_copy> queued_copies;
+
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
+        GGML_UNUSED(dst);
         const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
         if (it_dev == devices.end()) {
             return 0;
@@ -2610,10 +2619,25 @@ struct llama_moe_cache::impl {
             n++;
         }
 
-        stats_copy.hits  += n;
-        stats_copy.bytes += copy_slots(backend, g.banks[b.ip], slots[e], dst, e, n);
-
+        // queue D2D copies so H2D uploads run without interleaving on the stream
+        queued_copies.push_back({ slots[e], e, n });
         return n;
+    }
+
+    void flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+        if (queued_copies.empty()) {
+            return;
+        }
+        const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+        const binding * pb = it_dev == devices.end() ? nullptr : find_binding_dev(w, (int32_t) (it_dev - devices.begin()));
+        if (pb != nullptr) {
+            ggml_tensor * bank = groups[layers[pb->il].ig].banks[pb->ip];
+            for (const slot_copy & c : queued_copies) {
+                stats_copy.hits  += c.n;
+                stats_copy.bytes += copy_slots(backend, bank, c.i_src, dst, c.i_dst, c.n);
+            }
+        }
+        queued_copies.clear();
     }
 
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
@@ -3431,6 +3455,10 @@ bool llama_moe_cache::copy(ggml_backend_t backend, const ggml_tensor * src, ggml
 
 int64_t llama_moe_cache::copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
     return pimpl->copy_experts(backend, w, dst, e, last);
+}
+
+void llama_moe_cache::flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+    pimpl->flush_copies(backend, w, dst);
 }
 
 void llama_moe_cache::learn(ggml_backend_t backend, const ggml_tensor * w, const std::vector<int32_t> & ids, int32_t n_used) {

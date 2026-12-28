@@ -96,9 +96,12 @@ public:
     // copy the chosen experts of w to the cache from dst, after their upload
     void store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
 
-    // for large batches: copy the experts of w that are in the cache, starting at expert e and up to expert last, to the copy dst of w
-    // returns the number of experts copied, 0 if expert e is not in the cache
+    // for large batches: queue the experts of w that are in the cache, starting at expert e and up to expert last, to copy into dst
+    // returns the number of experts queued, 0 if expert e is not in the cache
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
+
+    // run the device-to-device copies queued by copy_experts, after all host uploads of w
+    void flush_copies(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
 
     // for large batches: queue an upload of size bytes at offset of the host experts w to the copy dst of w with direct I/O
     // returns false if direct I/O is not used for w
