@@ -50,6 +50,7 @@ namespace {
 struct moe_cache_lru {
     static constexpr int   n_class  = 8; // floor(log2(1/(1 - 2^(-1/crf_half_life)))) = 7, class of CRF_max for half-life of 128
     static constexpr float crf_half_life = 128.0f; // tokens
+    static constexpr float crf_learn = 3.0f; // least CRF of an expert that a large ubatch puts in the cache
     static constexpr int   n_decay  = 8192; // the decay of a CRF is 0 for the device from this many tokens on
 
     int32_t n_expert = 0;
@@ -240,6 +241,74 @@ struct moe_cache_lru {
         int32_t slot;
     };
 
+    // count the experts that a large ubatch selects in layer il, token by token, and give a slot to the misses with a CRF of at least crf_learn
+    void learn(int32_t il, const std::vector<int32_t> & ids, int32_t n_used, std::vector<fill> & fills) {
+        fills.clear();
+        next_gen();
+        uniq.clear();
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const int32_t e = ids[i];
+            GGML_ASSERT(e >= 0 && e < n_expert);
+            if (seen[e] != seen_gen) {
+                seen[e] = seen_gen;
+                uniq.push_back(e);
+            }
+            use(il, make_key(il, e));
+            if ((i + 1) % n_used == 0) {
+                clock[il]++;
+            }
+        }
+
+        // the most used experts last, at the most recently used end of their list
+        auto crf_now = [&](int32_t e) {
+            const int32_t key = make_key(il, e);
+            return crf[key]*decay(clock[il] - last_use[key]);
+        };
+        std::sort(uniq.begin(), uniq.end(), [&](int32_t a, int32_t b) {
+            const float crf_a = crf_now(a);
+            const float crf_b = crf_now(b);
+            return crf_a != crf_b ? crf_a < crf_b : a < b;
+        });
+        for (int32_t e : uniq) {
+            const int32_t s = slot_map[il][e];
+            if (s < n_slots) {
+                move(s, class_of(make_key(il, e)));
+            } else if (crf_now(e) >= crf_learn) {
+                fills.push_back({ e, insert(il, e) });
+            }
+        }
+    }
+
+    // take back the slot of an expert that was not copied
+    void drop(int32_t il, const fill & f) {
+        slot_map[il][f.expert] = empty;
+        key_of[f.slot] = -1;
+        move(f.slot, 0);
+        n_filled--;
+    }
+
+    // put expert e of layer il in the slot of a victim
+    int32_t insert(int32_t il, int32_t e) {
+        const int32_t s = victim(il);
+        if (key_of[s] >= 0) {
+            slot_map[key_layer(key_of[s])][key_expert(key_of[s])] = empty;
+        } else {
+            n_filled++;
+        }
+        const int32_t key = make_key(il, e);
+        key_of[s] = key;
+        slot_map[il][e] = s;
+        move(s, class_of(key));
+        return s;
+    }
+
+    void next_gen() {
+        if (++seen_gen == 0) {
+            std::fill(seen.begin(), seen.end(), 0);
+            seen_gen = 1;
+        }
+    }
+
     // give a slot to each expert selected by ids (n_tokens tokens) in layer il
     // n_cpu(n) of the n misses are left to the CPU and read a zero slot on the device, they are not cached
     // a zero slot is used at most once per token, a miss that does not get one is cached instead
@@ -251,10 +320,7 @@ struct moe_cache_lru {
         cpu.clear();
         n_hit = 0;
 
-        if (++seen_gen == 0) {
-            std::fill(seen.begin(), seen.end(), 0);
-            seen_gen = 1;
-        }
+        next_gen();
         uniq.clear();
         for (size_t i = 0; i < n_ids; ++i) {
             GGML_ASSERT(ids[i] >= 0 && ids[i] < n_expert);
@@ -330,17 +396,7 @@ struct moe_cache_lru {
         // so consecutive experts often get consecutive slots and one upload
         std::sort(misses.begin(), misses.end());
         for (int32_t e : misses) {
-            const int32_t s = victim(il);
-            if (key_of[s] >= 0) {
-                slot_map[key_layer(key_of[s])][key_expert(key_of[s])] = empty;
-            } else {
-                n_filled++;
-            }
-            const int32_t key = make_key(il, e);
-            key_of[s] = key;
-            slots[e]  = s;
-            move(s, class_of(key));
-            fills.push_back({ e, s });
+            fills.push_back({ e, insert(il, e) });
         }
         clock[il] += n_tokens;
         return true;
@@ -2174,6 +2230,7 @@ struct llama_moe_cache::impl {
 
     // copy the state of the cache of group g from the host to the device, if the host changed it
     void upload(group & g) {
+        drop_learned();
         if (g.dev.host_newer) {
             ggml_backend_synchronize(devices[g.id].backend);
 
@@ -2435,6 +2492,91 @@ struct llama_moe_cache::impl {
         return b.scales[kind];
     }
 
+    // a large ubatch puts its most used experts in the cache: it uploads them anyway, so they are copied within the device
+    // each expert tensor of the layer has its own copy, the slots are valid after the last one
+    struct {
+        int32_t il = -1;
+        std::vector<moe_cache_lru::fill> fills;
+        std::vector<bool> filling; // [n_expert]
+        std::vector<bool> stored;  // [n_expert_tensors]
+    } learned;
+
+    void learn(ggml_backend_t backend, const ggml_tensor * w, const std::vector<int32_t> & ids, int32_t n_used) {
+        drop_learned();
+        const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+        const binding * b = it_dev == devices.end() ? nullptr : find_binding_dev(w, (int32_t) (it_dev - devices.begin()));
+        if (b == nullptr) {
+            return;
+        }
+        const int32_t il = layers[b->il].phys_il >= 0 ? layers[b->il].phys_il : b->il;
+        group & g = groups[layers[b->il].ig];
+        // scales are not copied to dst
+        const bool has_scales = std::any_of(g.scale_rows.begin(), g.scale_rows.end(), [](const auto & rows) { return rows[0] + rows[1] > 0; });
+        if (!g.host || is_borrowed(layers[b->il].ig) || has_scales || g.n_slots < g.lru.n_expert || g.lru.slot_map[il] == nullptr) {
+            return;
+        }
+        download(g);
+        g.lru.learn(il, ids, n_used, learned.fills);
+        g.dev.host_newer = true;
+        if (learned.fills.empty()) {
+            return;
+        }
+        std::sort(learned.fills.begin(), learned.fills.end(), [](const auto & x, const auto & y) { return x.expert < y.expert; });
+        learned.il = il;
+        learned.stored.assign(g.ref.size(), false);
+        learned.filling.assign(g.lru.n_expert, false);
+        for (const auto & f : learned.fills) {
+            learned.filling[f.expert] = true;
+        }
+    }
+
+    // dst has the experts of w that the ubatch uses
+    void store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+        if (learned.il < 0) {
+            return;
+        }
+        const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
+        const binding * b = it_dev == devices.end() ? nullptr : find_binding_dev(w, (int32_t) (it_dev - devices.begin()));
+        if (b == nullptr || (layers[b->il].phys_il >= 0 ? layers[b->il].phys_il : b->il) != learned.il) {
+            return;
+        }
+        ggml_tensor * bank = groups[layers[b->il].ig].banks[b->ip];
+        const auto & fills = learned.fills;
+        for (size_t i = 0, n; i < fills.size(); i += n) {
+            for (n = 1; i + n < fills.size() && fills[i + n].expert == fills[i].expert + (int32_t) n && fills[i + n].slot == fills[i].slot + (int32_t) n; ) {
+                n++;
+            }
+            copy_slots(backend, dst, fills[i].expert, bank, fills[i].slot, n);
+        }
+        learned.stored[b->ip] = true;
+        if (std::find(learned.stored.begin(), learned.stored.end(), false) == learned.stored.end()) {
+            learned.il = -1;
+        }
+    }
+
+    // a graph that stopped early, or that did not upload every tensor of the layer, leaves slots without their expert
+    void drop_learned() {
+        if (learned.il >= 0) {
+            group & g = groups[layers[learned.il].ig];
+            for (const auto & f : learned.fills) {
+                g.lru.drop(learned.il, f);
+            }
+            g.dev.host_newer = true;
+            learned.il = -1;
+        }
+    }
+
+    // copy n experts within the device, returns their size
+    size_t copy_slots(ggml_backend_t backend, ggml_tensor * src, int64_t i_src, ggml_tensor * dst, int64_t i_dst, int64_t n) {
+        ggml_reset(ctx_views.get());
+        ggml_tensor * src_view = ggml_view_3d(ctx_views.get(), src, src->ne[0], src->ne[1], n, src->nb[1], src->nb[2], i_src*src->nb[2]);
+        ggml_tensor * dst_view = ggml_view_3d(ctx_views.get(), dst, dst->ne[0], dst->ne[1], n, dst->nb[1], dst->nb[2], i_dst*dst->nb[2]);
+        ggml_backend_view_init(src_view);
+        ggml_backend_view_init(dst_view);
+        ggml_backend_tensor_copy_async(backend, backend, src_view, dst_view);
+        return ggml_nbytes(src_view);
+    }
+
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
         const auto it_dev = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
         if (it_dev == devices.end()) {
@@ -2455,27 +2597,21 @@ struct llama_moe_cache::impl {
             return 0;
         }
 
-        // large batches only read the cache, so the experts used in generation stay in it
         const int32_t pil = layers[b.il].phys_il >= 0 ? layers[b.il].phys_il : b.il;
         const int32_t * slots = g.lru.slot_map[pil];
-        if (slots == nullptr || slots[e] >= g.n_slots) {
+        auto cached = [&](int64_t i) {
+            return slots[i] < g.n_slots && !(learned.il == pil && learned.filling[i]);
+        };
+        if (slots == nullptr || !cached(e)) {
             return 0;
         }
         int64_t n = 1;
-        while (e + n <= last && slots[e + n] < g.n_slots && slots[e + n] == slots[e] + n) {
+        while (e + n <= last && cached(e + n) && slots[e + n] == slots[e] + n) {
             n++;
         }
 
-        ggml_tensor * bank = g.banks[b.ip];
-        ggml_reset(ctx_views.get());
-        ggml_tensor * src_view = ggml_view_3d(ctx_views.get(), bank, bank->ne[0], bank->ne[1], n, bank->nb[1], bank->nb[2], slots[e]*bank->nb[2]);
-        ggml_tensor * dst_view = ggml_view_3d(ctx_views.get(), dst,  dst->ne[0],  dst->ne[1],  n, dst->nb[1],  dst->nb[2],  e*dst->nb[2]);
-        ggml_backend_view_init(src_view);
-        ggml_backend_view_init(dst_view);
-        ggml_backend_tensor_copy_async(backend, backend, src_view, dst_view);
-
         stats_copy.hits  += n;
-        stats_copy.bytes += ggml_nbytes(src_view);
+        stats_copy.bytes += copy_slots(backend, g.banks[b.ip], slots[e], dst, e, n);
 
         return n;
     }
@@ -2490,6 +2626,8 @@ struct llama_moe_cache::impl {
         const bool    has_cpu = it->second.second;
         layer & l = layers[il];
         group & g = groups[l.ig];
+
+        drop_learned();
 
         GGML_ASSERT(backend == devices[g.id].backend);
         GGML_ASSERT(!is_borrowed(l.ig) || devices[g.id].borrow.buf != nullptr);
@@ -3293,6 +3431,14 @@ bool llama_moe_cache::copy(ggml_backend_t backend, const ggml_tensor * src, ggml
 
 int64_t llama_moe_cache::copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last) {
     return pimpl->copy_experts(backend, w, dst, e, last);
+}
+
+void llama_moe_cache::learn(ggml_backend_t backend, const ggml_tensor * w, const std::vector<int32_t> & ids, int32_t n_used) {
+    pimpl->learn(backend, w, ids, n_used);
+}
+
+void llama_moe_cache::store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst) {
+    pimpl->store_learned(backend, w, dst);
 }
 
 bool llama_moe_cache::upload_experts(const ggml_tensor * w, ggml_tensor * dst, size_t offset, size_t size) {

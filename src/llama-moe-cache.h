@@ -90,6 +90,12 @@ public:
     // ggml_backend_sched copy callback, returns false if src is not a slot map
     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph);
 
+    // a large ubatch selected ids in the layer of the host experts w, n_used per token: count them and choose the ones to cache
+    void learn(ggml_backend_t backend, const ggml_tensor * w, const std::vector<int32_t> & ids, int32_t n_used);
+
+    // copy the chosen experts of w to the cache from dst, after their upload
+    void store_learned(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst);
+
     // for large batches: copy the experts of w that are in the cache, starting at expert e and up to expert last, to the copy dst of w
     // returns the number of experts copied, 0 if expert e is not in the cache
     int64_t copy_experts(ggml_backend_t backend, const ggml_tensor * w, ggml_tensor * dst, int64_t e, int64_t last);
