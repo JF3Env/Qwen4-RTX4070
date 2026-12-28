@@ -72,3 +72,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-048](defects/DEF-048.md) | 2026-12-28 | ggml-cuda, PTX sm_89 3-launch 11-bit radix top-k kernel (top_k_fast11_ptx) for large ncols (> 8192) | FIXED |
 | [DEF-049](defects/DEF-049.md) | 2026-12-28 | ggml-cuda, PTX sm_89 multi-block vectorized argmax_f32 kernel (argmax_f32_split_stage1_ptx / stage2_ptx) | FIXED |
 | [DEF-050](defects/DEF-050.md) | 2026-12-28 | llama-kv-cells / llama-kv-cache, flat bitset, sorted seq_pos vector, and x86-64 AVX2 inline assembly for KV cell extraction and attention mask fill | FIXED |
+| [DEF-051](defects/DEF-051.md) | 2026-12-28 | ggml-cuda, PTX sm_89 cache_assign_ptx, host_call_store_ptx, and host_call_wait_ptx for MoE cache lookup and host-call synchronization | FIXED |

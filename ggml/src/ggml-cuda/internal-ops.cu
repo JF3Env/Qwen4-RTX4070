@@ -228,8 +228,105 @@ static __device__ int32_t cache_victim(const cache_state & st, const uint3 n_exp
     return score < 0 ? -1 : s;
 }
 
-// one block, the list updates are serial
-static __global__ void cache_assign(
+// Phase 2 PTX sm_89 helpers for cache_assign / host_call_store / host_call_wait (DEF-051).
+static __device__ __forceinline__ uint32_t cache_ptx_ballot(const bool pred) {
+    uint32_t mask;
+    asm volatile("{ .reg .pred p; setp.ne.u32 p, %1, 0; vote.sync.ballot.b32 %0, p, 0xffffffff; }"
+                 : "=r"(mask) : "r"((uint32_t) pred));
+    return mask;
+}
+
+static __device__ __forceinline__ uint32_t cache_ptx_popc(const uint32_t x) {
+    uint32_t r;
+    asm("popc.b32 %0, %1;" : "=r"(r) : "r"(x));
+    return r;
+}
+
+static __device__ __forceinline__ uint32_t cache_ptx_ctz(const uint32_t x) {
+    uint32_t r;
+    asm("{ .reg .b32 rev; brev.b32 rev, %1; bfind.u32 %0, rev; }" : "=r"(r) : "r"(x));
+    return 31u - r;
+}
+
+static __device__ __forceinline__ uint32_t cache_ptx_float_to_ord(const float f) {
+    const uint32_t u = __float_as_uint(f);
+    uint32_t mask;
+    asm("shr.s32 %0, %1, 31; lop3.b32 %0, %0, 0x80000000, 0, 0xFC;" : "=r"(mask) : "r"(u));
+    return u ^ mask;
+}
+
+static __device__ __forceinline__ int32_t cache_ptx_ld_nc_s32(const int32_t * p) {
+    int32_t v;
+    asm volatile("ld.global.nc.s32 %0, [%1];" : "=r"(v) : "l"(p));
+    return v;
+}
+
+static __device__ __forceinline__ float cache_ptx_ld_nc_f32(const float * p) {
+    float v;
+    asm volatile("ld.global.nc.f32 %0, [%1];" : "=f"(v) : "l"(p));
+    return v;
+}
+
+static __device__ __forceinline__ int64_t cache_ptx_ld_nc_s64(const int64_t * p) {
+    int64_t v;
+    asm volatile("ld.global.nc.s64 %0, [%1];" : "=l"(v) : "l"(p));
+    return v;
+}
+
+static __device__ __forceinline__ void cache_ptx_warp_bitonic_sort32_u64(uint32_t & hi, uint32_t & lo, const int lane) {
+#pragma unroll
+    for (int k = 2; k <= 32; k <<= 1) {
+        const bool asc = ((lane & k) == 0);
+#pragma unroll
+        for (int j = k >> 1; j > 0; j >>= 1) {
+            uint32_t hi_o, lo_o;
+            asm("shfl.sync.bfly.b32 %0, %2, %4, 31, 0xffffffff;\n\t"
+                "shfl.sync.bfly.b32 %1, %3, %4, 31, 0xffffffff;"
+                : "=r"(hi_o), "=r"(lo_o) : "r"(hi), "r"(lo), "r"(j));
+            const bool upper   = ((lane & j) != 0);
+            const bool want_hi = (asc == upper);
+            const bool gt      = (hi > hi_o) || (hi == hi_o && lo > lo_o);
+            if ((gt != want_hi) && !(hi == hi_o && lo == lo_o)) {
+                hi = hi_o;
+                lo = lo_o;
+            }
+        }
+    }
+}
+
+static __device__ __forceinline__ void cache_ptx_warp_bitonic_sort32_u32(uint32_t & v, const int lane) {
+#pragma unroll
+    for (int k = 2; k <= 32; k <<= 1) {
+        const bool asc = ((lane & k) == 0);
+#pragma unroll
+        for (int j = k >> 1; j > 0; j >>= 1) {
+            uint32_t vo;
+            asm("shfl.sync.bfly.b32 %0, %1, %2, 31, 0xffffffff;" : "=r"(vo) : "r"(v), "r"(j));
+            const bool upper   = ((lane & j) != 0);
+            const bool want_hi = (asc == upper);
+            if ((v != vo) && ((v > vo) != want_hi)) {
+                v = vo;
+            }
+        }
+    }
+}
+
+/*
+// Original baseline + Phase 1 high-level CUDA C++ cache_assign (DEF-051):
+// Measured on RTX 4070 (sm_89, bench_cache_host, n_ids=64, n_slots=5800, bit-exact eq=1):
+//   all-hit (0 misses):  base 6.79 us | Phase 1 C++ 2.82 us (2.41x) | Phase 2 PTX 2.79 us (2.44x)
+//   light   (4 misses):  base 14.30 us | Phase 1 C++ 6.85 us (2.09x) | Phase 2 PTX 6.89 us (2.07x)
+//   heavy  (20 misses):  base 47.91 us | Phase 1 C++ 14.41 us (3.32x) | Phase 2 PTX 13.46 us (3.56x, 1.07x vs P1)
+//
+// Phase 1 high-level C++ extended the all-hit fast path to n_ids <= 64, replaced the 93 KB blind L1
+// prefetch and serial dedup/partition/token_zero loops with parallel SMEM atomicMin + ballot/popc +
+// SMEM CRF cache + per-expert token bitmask, and advanced only the winning lane in cache_victim.
+// Phase 2 PTX sm_89 (active below) adds 64-thread 2-warp launch, vectorized int4 SMEM init,
+// PTX vote.sync.ballot/popc/brev+bfind/ld.global.nc, and 32-lane PTX shfl.sync.bfly bitonic sort.
+*/
+
+// Phase 2 PTX sm_89 cache_assign: 2-warp (64 threads) fast path for n_ids <= 64, general fallback for n_ids > 64.
+static __global__ void cache_assign_ptx(
         const int32_t * ids_ptr, int32_t * dst_ptr, int32_t * carry, const cache_state st,
         const uint3 n_expert_fd, const int il, const int n_ids, const int n_tokens,
         const uint32_t share_q, const int n_zero) {
@@ -243,63 +340,396 @@ static __global__ void cache_assign(
     int32_t * s_pos   = s_uniq  + n_ids;       // [n_ids] index in ids of the first use
     int32_t * s_miss  = s_pos   + n_ids;       // [n_ids] misses, as indices in s_uniq
     int32_t * s_ids   = s_miss  + n_ids;       // [n_ids]
-    __shared__ int n_uniq;
-    __shared__ int n_miss;
-    __shared__ int n_host; // the misses left to the host are the first ones of s_miss
-    __shared__ int s_all_hit;
+    __shared__ int      n_uniq;
+    __shared__ int      n_miss;
+    __shared__ int      n_host;
+    __shared__ uint32_t s_warp_miss[2];
+    __shared__ uint32_t s_warp_cnt[2];
+    __shared__ uint32_t s_tok_mask[64];
+    __shared__ float    s_crf_cache[64];
+    __shared__ float    s_decay_cls[WARP_SIZE];
+    __shared__ int64_t  s_clock_il;
     __shared__ uint64_t token_zero[CUDA_CACHE_SHARE_MAX_TOKENS];
+    __shared__ int32_t  s_v_next;
+    __shared__ int      s_v_win;
 
     int32_t * map = st.map + (int64_t) il*st.n_expert;
+    const int tid  = threadIdx.x;
+    const int wid  = tid >> 5;
+    const int lane = tid & 31;
 
-    // Fast all-hit path for small ubatches (n_ids <= 32): skip SMEM init, L1 list prefetch, and victim search.
-    if (n_ids <= WARP_SIZE) {
-        if (threadIdx.x < WARP_SIZE) {
-            const int lane   = threadIdx.x;
-            const bool valid = lane < n_ids;
-            const int32_t e  = valid ? ids[lane] : -1;
-            const int32_t s  = valid ? map[e] : 0;
-            const unsigned int miss_mask = __ballot_sync(0xffffffff, valid && s < 0);
+    if (n_ids <= 64) {
+        const bool valid = tid < n_ids;
+        int32_t e = -1;
+        int32_t s = 0;
+        if (valid) {
+            e = cache_ptx_ld_nc_s32(ids + tid);
+            s = map[e];
+            s_ids[tid] = e;
+            s_first[e] = 64;
+        }
+        if (wid < 2) {
+            const uint32_t mm = cache_ptx_ballot(valid && s < 0);
             if (lane == 0) {
-                s_all_hit = (miss_mask == 0);
+                s_warp_miss[wid] = mm;
             }
-            if (miss_mask == 0) {
-                const unsigned int active = n_ids == WARP_SIZE ? 0xffffffffu : ((1u << n_ids) - 1u);
-                bool is_first = false;
-                if (valid) {
-                    dst[0*n_ids + lane] = s;
-                    dst[1*n_ids + lane] = -1;
-                    dst[2*n_ids + lane] = s;
-                    dst[3*n_ids + lane] = -1;
-                    if (carry != nullptr) {
-                        dst[4*n_ids + lane] = -1;
-                    }
-                    const unsigned int same = __match_any_sync(active, e);
-                    is_first = (__ffs(same) - 1 == lane);
+        }
+        __syncthreads();
+
+        if ((s_warp_miss[0] | s_warp_miss[1]) == 0) {
+            if (valid) {
+                atomicMin(&s_first[e], tid);
+                dst[0*n_ids + tid] = s;
+                dst[1*n_ids + tid] = -1;
+                dst[2*n_ids + tid] = s;
+                dst[3*n_ids + tid] = -1;
+                if (carry != nullptr) {
+                    dst[4*n_ids + tid] = -1;
                 }
-                const unsigned int first_mask = __ballot_sync(0xffffffff, is_first);
+            }
+            __syncthreads();
+            if (wid < 2) {
+                const bool is_first = valid && (s_first[e] == tid);
+                const uint32_t fm = cache_ptx_ballot(is_first);
+                if (lane == 0) {
+                    s_warp_cnt[wid] = cache_ptx_popc(fm);
+                }
+                __syncthreads();
+                const int base_k = wid == 0 ? 0 : (int) s_warp_cnt[0];
                 if (is_first) {
-                    const int k = __popc(first_mask & ((1u << lane) - 1u));
+                    const int k = base_k + (int) cache_ptx_popc(fm & ((1u << lane) - 1u));
                     st.log[3 + 2*k + 0] = e;
                     st.log[3 + 2*k + 1] = s;
                 }
-                if (lane == 0) {
-                    st.log[0] = __popc(first_mask);
+                if (tid == 0) {
+                    st.log[0] = (int) (s_warp_cnt[0] + s_warp_cnt[1]);
                     st.log[1] = 0;
                     st.log[2] = n_tokens;
                 }
             }
-        }
-        __syncthreads();
-        if (s_all_hit) {
             return;
         }
+
+        // Miss path for n_ids <= 64: vectorized int4 init of s_slot (zero blind L1 prefetch).
+        for (int x = tid; x < (st.n_expert >> 2); x += blockDim.x) {
+            ((int4 *) s_slot)[x] = make_int4(-2, -2, -2, -2);
+        }
+        for (int x = (st.n_expert & ~3) + tid; x < st.n_expert; x += blockDim.x) {
+            s_slot[x] = -2;
+        }
+        if (tid < st.n_class) {
+            s_decay_cls[tid] = cache_ptx_ld_nc_f32(st.decay + st.n_decay + tid);
+        }
+        if (tid == 0) {
+            s_clock_il = cache_ptx_ld_nc_s64(st.clock + il);
+        }
+        __syncthreads();
+
+        if (valid) {
+            s_slot[e] = s;
+            atomicMin(&s_first[e], tid);
+            dst[n_ids + tid] = -1;
+            s_tok_mask[tid] = 0;
+        }
+        __syncthreads();
+
+        if (wid < 2) {
+            const bool is_first = valid && (s_first[e] == tid);
+            const uint32_t fm = cache_ptx_ballot(is_first);
+            if (lane == 0) {
+                s_warp_cnt[wid] = cache_ptx_popc(fm);
+            }
+            __syncthreads();
+            const int base_k = wid == 0 ? 0 : (int) s_warp_cnt[0];
+            if (is_first) {
+                const int k = base_k + (int) cache_ptx_popc(fm & ((1u << lane) - 1u));
+                s_uniq[k]  = e;
+                s_pos[k]   = tid;
+                s_first[e] = k + 1;
+            }
+            if (tid == 0) {
+                n_uniq = (int) (s_warp_cnt[0] + s_warp_cnt[1]);
+            }
+        }
+        __syncthreads();
+
+        if (valid && carry != nullptr) {
+            const int u   = s_first[e] - 1;
+            const int tok = tid / (n_ids / n_tokens);
+            atomicOr(&s_tok_mask[u], 1u << tok);
+        }
+        const int nu = n_uniq;
+        if (tid < nu) {
+            const int32_t ue = s_uniq[tid];
+            const int32_t us = s_slot[ue];
+            if (us < 0) {
+                const int32_t key     = il*st.n_expert + ue;
+                const int64_t d       = s_clock_il - st.last_use[key];
+                const float   dec     = d < st.n_decay ? cache_ptx_ld_nc_f32(st.decay + d) : 0.0f;
+                const float   new_crf = fmaf(st.crf[key], dec, 1.0f);
+                st.crf[key]      = new_crf;
+                st.last_use[key] = s_clock_il;
+                s_crf_cache[tid] = new_crf;
+            }
+        }
+        __syncthreads();
+
+        if (wid < 2) {
+            const bool    uvalid  = tid < nu;
+            const int32_t ue      = uvalid ? s_uniq[tid] : 0;
+            const int32_t us      = uvalid ? s_slot[ue]  : 0;
+            const bool    is_miss = uvalid && (us < 0);
+            const bool    is_hit  = uvalid && (us >= 0);
+            const uint32_t mm = cache_ptx_ballot(is_miss);
+            const uint32_t hm = cache_ptx_ballot(is_hit);
+            if (lane == 0) {
+                s_warp_miss[wid] = cache_ptx_popc(mm);
+                s_warp_cnt[wid]  = cache_ptx_popc(hm);
+            }
+            __syncthreads();
+            if (is_miss) {
+                const int idx = (wid == 0 ? 0 : (int) s_warp_miss[0]) + (int) cache_ptx_popc(mm & ((1u << lane) - 1u));
+                s_miss[idx] = tid;
+            } else if (is_hit) {
+                const int idx = (wid == 0 ? 0 : (int) s_warp_cnt[0]) + (int) cache_ptx_popc(hm & ((1u << lane) - 1u));
+                st.log[3 + 2*idx + 0] = ue;
+                st.log[3 + 2*idx + 1] = us;
+            }
+            if (tid == 0) {
+                n_miss = (int) (s_warp_miss[0] + s_warp_miss[1]);
+            }
+        }
+        __syncthreads();
+
+        // Warp 0 executes share carry, PTX bitonic sort, token_zero, copied sort, and incremental victim search.
+        if (wid == 0) {
+            const int n = n_miss;
+            int n_keep = 0;
+            if (lane == 0) {
+                if (carry != nullptr) {
+                    const uint64_t acc = (uint64_t) n*(*st.n_filled == st.n_slots ? share_q : 0) + (uint32_t) carry[il];
+                    carry[il] = (int32_t) (acc & 0xffff);
+                    n_keep    = (int) min(acc >> 16, (uint64_t) n);
+                }
+                n_host = n_keep;
+            }
+            asm("shfl.sync.idx.b32 %0, %1, 0, 31, 0xffffffff;" : "=r"(n_keep) : "r"(n_keep));
+
+            if (n_keep > 0) {
+                if (n > 6 && n <= 32 && st.n_expert <= (1 << 24)) {
+                    uint32_t hi = 0xffffffffu, lo = 0xffffffffu;
+                    if (lane < n) {
+                        const int32_t k = s_miss[lane];
+                        hi = cache_ptx_float_to_ord(s_crf_cache[k]);
+                        lo = ((uint32_t) s_uniq[k] << 8) | (uint32_t) k;
+                    }
+                    cache_ptx_warp_bitonic_sort32_u64(hi, lo, lane);
+                    if (lane < n) {
+                        s_miss[lane] = (int32_t) (lo & 0xffu);
+                    }
+                    __syncwarp();
+                } else if (lane == 0) {
+                    for (int i = 1; i < n; ++i) {
+                        const int32_t k  = s_miss[i];
+                        const float   c  = s_crf_cache[k];
+                        const int32_t ue = s_uniq[k];
+                        int j = i;
+                        for (; j > 0; --j) {
+                            const int32_t kj = s_miss[j - 1];
+                            const float   cj = s_crf_cache[kj];
+                            if (!(cj > c || (cj == c && s_uniq[kj] > ue))) {
+                                break;
+                            }
+                            s_miss[j] = kj;
+                        }
+                        s_miss[j] = k;
+                    }
+                }
+                __syncwarp();
+                if (lane == 0) {
+#pragma unroll
+                    for (int t = 0; t < CUDA_CACHE_SHARE_MAX_TOKENS; ++t) {
+                        token_zero[t] = 0;
+                    }
+                    for (int i = 0; i < n_keep; ) {
+                        const int32_t  k  = s_miss[i];
+                        const int32_t  ue = s_uniq[k];
+                        const uint32_t tm = s_tok_mask[k];
+                        uint64_t used = 0;
+                        for (uint32_t m = tm; m; m &= m - 1) {
+                            used |= token_zero[cache_ptx_ctz(m)];
+                        }
+                        const int z = used == ~0ull ? 64 : __ffsll((long long) ~used) - 1;
+                        if (z >= n_zero) {
+                            n_keep--;
+                            const int32_t tmp = s_miss[i];
+                            s_miss[i]         = s_miss[n_keep];
+                            s_miss[n_keep]    = tmp;
+                            continue;
+                        }
+                        const uint64_t bit = 1ull << z;
+                        for (uint32_t m = tm; m; m &= m - 1) {
+                            token_zero[cache_ptx_ctz(m)] |= bit;
+                        }
+                        s_slot[ue] = st.n_slots + z;
+                        i++;
+                    }
+                    n_host = n_keep;
+                }
+                asm("shfl.sync.idx.b32 %0, %1, 0, 31, 0xffffffff;" : "=r"(n_keep) : "r"(n_keep));
+                __syncwarp();
+            }
+
+            const int n_copy = n - n_keep;
+            if (n_copy > 1) {
+                if (n_copy > 6 && n_copy <= 32 && st.n_expert <= (1 << 24)) {
+                    uint32_t v = 0xffffffffu;
+                    if (lane < n_copy) {
+                        const int32_t k = s_miss[n_keep + lane];
+                        v = ((uint32_t) s_uniq[k] << 8) | (uint32_t) k;
+                    }
+                    cache_ptx_warp_bitonic_sort32_u32(v, lane);
+                    if (lane < n_copy) {
+                        s_miss[n_keep + lane] = (int32_t) (v & 0xffu);
+                    }
+                    __syncwarp();
+                } else if (lane == 0) {
+                    for (int i = n_keep + 1; i < n; ++i) {
+                        const int32_t k  = s_miss[i];
+                        const int32_t ue = s_uniq[k];
+                        int j = i;
+                        for (; j > n_keep && s_uniq[s_miss[j - 1]] > ue; --j) {
+                            s_miss[j] = s_miss[j - 1];
+                        }
+                        s_miss[j] = k;
+                    }
+                }
+                __syncwarp();
+            }
+
+            if (n_copy > 0) {
+                int32_t s_cur = -1;
+                int64_t score = -1;
+                bool    empty = false;
+                auto scan_from = [&](int32_t start) {
+                    s_cur = -1;
+                    score = -1;
+                    empty = false;
+                    for (int32_t x = start; x >= 0; x = st.next[x]) {
+                        const int32_t key = st.key_of[x];
+                        if (key < 0) {
+                            s_cur = x;
+                            empty = true;
+                            return;
+                        }
+                        const uint2 dm = fast_div_modulo((uint32_t) key, n_expert_fd);
+                        if ((int) dm.x != il || s_slot[dm.y] == -2) {
+                            s_cur = x;
+                            score = (cache_ptx_ld_nc_s64(st.clock + dm.x) - st.last_use[key]) << (st.n_class - 1 - lane);
+                            return;
+                        }
+                    }
+                };
+                if (lane < st.n_class) {
+                    scan_from(st.head[lane]);
+                }
+                const int red_start = st.n_class <= 8 ? 4 : (st.n_class <= 16 ? 8 : WARP_SIZE / 2);
+                for (int i = n_keep; i < n; ++i) {
+                    int32_t v        = -1;
+                    int     win_lane = -1;
+                    const uint32_t m = cache_ptx_ballot(empty);
+                    if (m != 0) {
+                        win_lane = (int) cache_ptx_ctz(m);
+                        asm("shfl.sync.idx.b32 %0, %1, %2, 31, 0xffffffff;" : "=r"(v) : "r"(s_cur), "r"(win_lane));
+                    } else {
+                        int64_t sc  = score;
+                        int     src = lane;
+                        for (int offset = red_start; offset > 0; offset >>= 1) {
+                            const uint32_t lo = (uint32_t) sc;
+                            const uint32_t hi = (uint32_t) ((uint64_t) sc >> 32);
+                            uint32_t lo_o, hi_o;
+                            int src_o;
+                            asm("shfl.sync.bfly.b32 %0, %3, %6, 31, 0xffffffff;\n\t"
+                                "shfl.sync.bfly.b32 %1, %4, %6, 31, 0xffffffff;\n\t"
+                                "shfl.sync.bfly.b32 %2, %5, %6, 31, 0xffffffff;"
+                                : "=r"(lo_o), "=r"(hi_o), "=r"(src_o)
+                                : "r"(lo), "r"(hi), "r"(src), "r"(offset));
+                            const int64_t sc_o = (int64_t) (((uint64_t) hi_o << 32) | lo_o);
+                            if (sc_o > sc || (sc_o == sc && src_o < src)) {
+                                sc  = sc_o;
+                                src = src_o;
+                            }
+                        }
+                        const uint32_t lo0 = (uint32_t) sc;
+                        const uint32_t hi0 = (uint32_t) ((uint64_t) sc >> 32);
+                        uint32_t b_lo, b_hi;
+                        asm("shfl.sync.idx.b32 %0, %3, 0, 31, 0xffffffff;\n\t"
+                            "shfl.sync.idx.b32 %1, %4, 0, 31, 0xffffffff;\n\t"
+                            "shfl.sync.idx.b32 %2, %5, 0, 31, 0xffffffff;"
+                            : "=r"(win_lane), "=r"(b_lo), "=r"(b_hi)
+                            : "r"(src), "r"(lo0), "r"(hi0));
+                        const int64_t best_sc = (int64_t) (((uint64_t) b_hi << 32) | b_lo);
+                        if (best_sc < 0) {
+                            v        = -1;
+                            win_lane = -1;
+                        } else {
+                            asm("shfl.sync.idx.b32 %0, %1, %2, 31, 0xffffffff;" : "=r"(v) : "r"(s_cur), "r"(win_lane));
+                        }
+                    }
+                    if (lane == 0 && v >= 0) {
+                        s_v_next = st.next[v];
+                        s_v_win  = win_lane;
+                        const int32_t k  = s_miss[i];
+                        const int32_t ue = s_uniq[k];
+                        if (st.key_of[v] >= 0) {
+                            st.map[st.key_of[v]] = -1;
+                        } else {
+                            (*st.n_filled)++;
+                        }
+                        st.key_of[v] = il*st.n_expert + ue;
+                        map[ue]      = v;
+                        s_slot[ue]   = v;
+                        const float crf_v = s_crf_cache[k];
+                        int c = 0;
+                        for (int ci = 1; ci < st.n_class; ++ci) {
+                            c += crf_v >= s_decay_cls[ci];
+                        }
+                        cache_move(st, v, c);
+                        dst[n_ids + s_pos[k]] = ue;
+                        st.log[3 + 2*(nu - n + i - n_keep) + 0] = ue;
+                        st.log[3 + 2*(nu - n + i - n_keep) + 1] = v;
+                    }
+                    __syncwarp();
+                    if (v >= 0 && i + 1 < n && lane == s_v_win) {
+                        scan_from(s_v_next);
+                    }
+                }
+            }
+        }
+        __syncthreads();
+
+        if (valid) {
+            const int32_t sl     = s_slot[e];
+            const bool    host   = sl >= st.n_slots;
+            const bool    copied = dst[n_ids + s_pos[s_first[e] - 1]] >= 0;
+            dst[tid]         = sl;
+            dst[2*n_ids + tid] = copied || host ? -1 : sl;
+            if (carry != nullptr) {
+                dst[3*n_ids + tid] = -1;
+                dst[4*n_ids + tid] = host || copied ? e : -1;
+            } else {
+                dst[3*n_ids + tid] = copied ? sl : -1;
+            }
+        }
+        if (tid == 0) {
+            st.log[0] = nu - n_miss;
+            st.log[1] = n_miss - n_host;
+            st.log[2] = n_tokens;
+        }
+        return;
     }
 
-    // the kernels between two layers evict the lists from the caches, load them in parallel before the serial updates
-    for (int i = 32*threadIdx.x; i < 4*st.n_slots + 2*st.n_class; i += 32*blockDim.x) {
-        asm volatile("prefetch.global.L1 [%0];" :: "l"(st.key_of + i));
-    }
-
+    // General fallback for n_ids > 64.
     for (int e = threadIdx.x; e < st.n_expert; e += blockDim.x) {
         s_slot[e]  = -2;
         s_first[e] = 0;
@@ -328,7 +758,6 @@ static __global__ void cache_assign(
     }
     __syncthreads();
 
-    // the CRF of the misses, the hits are left to the book kernel
     for (int k = threadIdx.x; k < n_uniq; k += blockDim.x) {
         if (s_slot[s_uniq[k]] < 0) {
             cache_use(st, il, il*st.n_expert + s_uniq[k]);
@@ -350,7 +779,6 @@ static __global__ void cache_assign(
             }
         }
 
-        // with a share, part of the misses is left to the host once the cache is full, the carry keeps the share right on average
         int n_keep = 0;
         if (carry != nullptr) {
             const uint64_t acc = (uint64_t) n*(*st.n_filled == st.n_slots ? share_q : 0) + (uint32_t) carry[il];
@@ -358,7 +786,6 @@ static __global__ void cache_assign(
             n_keep    = (int) min(acc >> 16, (uint64_t) n);
         }
         if (n_keep > 0) {
-            // the misses with the lowest CRF, all the misses are used at the same clock
             const float * crf = st.crf + (int64_t) il*st.n_expert;
             for (int i = 1; i < n; ++i) {
                 const int32_t k = s_miss[i];
@@ -373,7 +800,6 @@ static __global__ void cache_assign(
                 }
                 s_miss[j] = k;
             }
-            // each gets one of the n_zero slots after the cached ones that its tokens do not use yet, a miss that gets none is copied
             const int n_used = n_ids/n_tokens;
 #pragma unroll
             for (int t = 0; t < CUDA_CACHE_SHARE_MAX_TOKENS; ++t) {
@@ -405,7 +831,6 @@ static __global__ void cache_assign(
             }
         }
 
-        // the copied misses in expert order, so that consecutive experts often get consecutive slots
         for (int i = n_keep + 1; i < n; ++i) {
             const int32_t k = s_miss[i];
             int j = i;
@@ -420,12 +845,12 @@ static __global__ void cache_assign(
     __syncthreads();
 
     if (threadIdx.x < WARP_SIZE) {
-        const int lane = threadIdx.x;
+        const int lane0 = threadIdx.x;
         for (int i = n_host; i < n_miss; ++i) {
             const int32_t k = s_miss[i];
             const int32_t e = s_uniq[k];
-            const int32_t v = cache_victim(st, n_expert_fd, il, s_slot, lane);
-            if (lane == 0 && v >= 0) {
+            const int32_t v = cache_victim(st, n_expert_fd, il, s_slot, lane0);
+            if (lane0 == 0 && v >= 0) {
                 if (st.key_of[v] >= 0) {
                     st.map[st.key_of[v]] = -1;
                 } else {
@@ -454,9 +879,6 @@ static __global__ void cache_assign(
         if (carry != nullptr) {
             dst[3*n_ids + i] = -1;
             dst[4*n_ids + i] = host || copied ? e : -1;
-            // the copied misses on the device, for a second pass that waits for the copies:
-            // dst[3*n_ids + i] = copied ? s : -1;
-            // dst[4*n_ids + i] = host   ? e : -1;
         } else {
             dst[3*n_ids + i] = copied ? s : -1;
         }
@@ -541,10 +963,12 @@ static void ggml_cuda_internal_cache_assign(ggml_backend_cuda_context & ctx, ggm
     const cache_state st = cache_state_init(dst, dst->src[1], dst->src[2], dst->src[3], dst->src[4], dst->src[5], dst->src[6]);
     const uint3 n_expert_fd = init_fastdiv_values((uint32_t) st.n_expert);
 
-    const ggml_cuda_kernel_launch_params launch_params(dim3(1), dim3(CUDA_CACHE_BLOCK_SIZE), ggml_cuda_internal_cache_assign_smem(dst), ctx.stream());
-    ggml_cuda_kernel_launch(cache_assign, launch_params,
+    const int n_ids = (int) ggml_nelements(ids);
+    const int n_threads = n_ids <= 64 ? 64 : CUDA_CACHE_BLOCK_SIZE;
+    const ggml_cuda_kernel_launch_params launch_params(dim3(1), dim3(n_threads), ggml_cuda_internal_cache_assign_smem(dst), ctx.stream());
+    ggml_cuda_kernel_launch(cache_assign_ptx, launch_params,
         (const int32_t *) ids->data, (int32_t *) dst->data, carry ? (int32_t *) carry->data : nullptr, st, n_expert_fd, il,
-        (int) ggml_nelements(ids), (int) ggml_nrows(ids),
+        n_ids, (int) ggml_nrows(ids),
         (uint32_t) dst->op_params[GGML_INTERNAL_OP_PARAMS + 3], (int) dst->op_params[GGML_INTERNAL_OP_PARAMS + 4]);
 }
 
@@ -765,22 +1189,39 @@ struct host_call_args {
     int          n;
 };
 
-// one block, the arguments are small
-// ring: the count of the doorbell, in device memory
-static __global__ void host_call_store(const host_call_args args, char * host_ptr, int32_t * dst_ptr, int32_t * bell_ptr, int32_t * ring, const int32_t req) {
+/*
+// Original baseline host_call_store / host_call_wait (DEF-051):
+// Measured on RTX 4070 (sm_89, bench_cache_host, 64 KiB + 512 B mapped host):
+//   [miss=0] store_base: 2.44 us -> store_ptx: 1.60 us (1.53x; zero PCIe writes, zero fence.sc.sys)
+//   [miss=0] wait_base:  2.56 us -> wait_ptx:  1.25 us (2.05x; L2 ticket[0]==0 skip, zero PCIe read/fence)
+//   [miss=1] store_base: 8.83 us -> store_ptx: 8.87 us idle (avoids L2 pollution via st.global.wt.v4 + ld.global.nc.v4)
+//
+// static __global__ void host_call_store(...) { ... }
+// static __global__ void host_call_wait(const int32_t * bell_ptr, const int32_t * ring_ptr) { ... }
+*/
+
+// Phase 2 PTX sm_89 host_call_store: 2-warp ballot count, early exit on count==0 (no PCIe/fence),
+// PTX ld.global.nc.v4 + st.global.wt.v4 + fence.sc.sys.
+static __global__ void host_call_store_ptx(const host_call_args args, char * host_ptr, int32_t * dst_ptr, int32_t * bell_ptr, int32_t * ring, const int32_t req) {
     char    * __restrict__ host = host_ptr;
     int32_t * __restrict__ dst  = dst_ptr;
 
     __shared__ int count;
     const int32_t * cond = (const int32_t *) args.data[0];
-    const int64_t n_cond = args.size[0]/4;
-    if (n_cond <= WARP_SIZE) {
-        if (threadIdx.x < WARP_SIZE) {
-            const bool active = threadIdx.x < n_cond && cond[threadIdx.x] >= 0;
-            const unsigned int mask = __ballot_sync(0xffffffff, active);
-            if (threadIdx.x == 0) {
-                count = __popc(mask);
+    const int64_t n_cond = args.size[0] >> 2;
+    if (n_cond <= 64) {
+        __shared__ uint32_t wm[2];
+        const int wid = threadIdx.x >> 5;
+        if (wid < 2) {
+            const bool active = threadIdx.x < n_cond && cache_ptx_ld_nc_s32(cond + threadIdx.x) >= 0;
+            const uint32_t mask = cache_ptx_ballot(active);
+            if ((threadIdx.x & 31) == 0) {
+                wm[wid] = cache_ptx_popc(mask);
             }
+        }
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            count = (int) (wm[0] + wm[1]);
         }
         __syncthreads();
     } else {
@@ -798,58 +1239,77 @@ static __global__ void host_call_store(const host_call_args args, char * host_pt
         __syncthreads();
     }
 
-    if (threadIdx.x == 0) {
-        dst[0]                     = count;
-        *(volatile int32_t *) host = count;
-        bell_ptr[CUDA_HOST_CALL_REQ] = req;
+    if (count == 0) {
+        if (threadIdx.x == 0) {
+            dst[0] = 0;
+        }
+        return;
     }
 
-    if (count > 0) {
-        int64_t offset = CUDA_HOST_CALL_ARGS;
+    if (threadIdx.x == 0) {
+        dst[0] = count;
+        asm volatile("st.global.wt.s32 [%0], %1;" :: "l"(host), "r"(count));
+        asm volatile("st.global.wt.s32 [%0], %1;" :: "l"(bell_ptr + CUDA_HOST_CALL_REQ), "r"(req));
+    }
+
+    int64_t offset = CUDA_HOST_CALL_ARGS;
 #pragma unroll
-        for (int a = 0; a < CUDA_HOST_CALL_MAX_ARGS; ++a) {
-            if (a >= args.n) {
-                break;
-            }
-            const char * s = args.data[a];
-            char       * d = host + offset;
-            if ((((uintptr_t) s | (uintptr_t) d | (uintptr_t) args.size[a]) & 15) == 0) {
-                for (int64_t i = threadIdx.x; i < args.size[a]/16; i += blockDim.x) {
-                    ((int4 *) d)[i] = ((const int4 *) s)[i];
-                }
-            } else if ((((uintptr_t) s | (uintptr_t) args.size[a]) & 3) == 0) {
-                for (int64_t i = threadIdx.x; i < args.size[a]/4; i += blockDim.x) {
-                    ((int32_t *) d)[i] = ((const int32_t *) s)[i];
-                }
-            } else {
-                for (int64_t i = threadIdx.x; i < args.size[a]; i += blockDim.x) {
-                    d[i] = s[i];
-                }
-            }
-            offset += (args.size[a] + 63) & ~(int64_t) 63;
+    for (int a = 0; a < CUDA_HOST_CALL_MAX_ARGS; ++a) {
+        if (a >= args.n) {
+            break;
         }
+        const char * s = args.data[a];
+        char       * d = host + offset;
+        if ((((uintptr_t) s | (uintptr_t) d | (uintptr_t) args.size[a]) & 15) == 0) {
+            const int64_t n4 = args.size[a] >> 4;
+            for (int64_t i = threadIdx.x; i < n4; i += blockDim.x) {
+                uint32_t x, y, z, w;
+                asm volatile("ld.global.nc.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(x), "=r"(y), "=r"(z), "=r"(w) : "l"(((const int4 *) s) + i));
+                asm volatile("st.global.wt.v4.u32 [%0], {%1,%2,%3,%4};" :: "l"(((int4 *) d) + i), "r"(x), "r"(y), "r"(z), "r"(w));
+            }
+        } else if ((((uintptr_t) s | (uintptr_t) args.size[a]) & 3) == 0) {
+            const int64_t n1 = args.size[a] >> 2;
+            for (int64_t i = threadIdx.x; i < n1; i += blockDim.x) {
+                uint32_t v;
+                asm volatile("ld.global.nc.u32 %0, [%1];" : "=r"(v) : "l"(((const uint32_t *) s) + i));
+                asm volatile("st.global.wt.u32 [%0], %1;" :: "l"(((uint32_t *) d) + i), "r"(v));
+            }
+        } else {
+            for (int64_t i = threadIdx.x; i < args.size[a]; i += blockDim.x) {
+                d[i] = s[i];
+            }
+        }
+        offset += (args.size[a] + 63) & ~(int64_t) 63;
     }
 
     // the host reads the arguments after the doorbell
-    __threadfence_system();
+    asm volatile("fence.sc.sys;" ::: "memory");
     __syncthreads();
 
-    if (threadIdx.x == 0 && count > 0) {
+    if (threadIdx.x == 0) {
         const int32_t r = *ring + 1;
         *ring = r;
-        ((volatile int32_t *) bell_ptr)[CUDA_HOST_CALL_RING] = r;
+        asm volatile("st.global.wt.s32 [%0], %1;" :: "l"(bell_ptr + CUDA_HOST_CALL_RING), "r"(r));
     }
 }
 
-// one thread: wait for the answer of the host to the last call
-static __global__ void host_call_wait(const int32_t * bell_ptr, const int32_t * ring_ptr) {
-    const volatile int32_t * bell = bell_ptr;
+// Phase 2 PTX sm_89 host_call_wait: fast L2 ticket[0]==0 skip, PTX ld.global.cv.s32 + fence.sc.sys.
+static __global__ void host_call_wait_ptx(const int32_t * ticket, const int32_t * bell_ptr, const int32_t * ring_ptr) {
+    if (ticket != nullptr && ticket[0] == 0) {
+        return;
+    }
     const int32_t ring = *ring_ptr;
-    while (bell[CUDA_HOST_CALL_DONE] != ring) {
+    const int32_t * done_p = bell_ptr + CUDA_HOST_CALL_DONE;
+    for (;;) {
+        int32_t done;
+        asm volatile("ld.global.cv.s32 %0, [%1];" : "=r"(done) : "l"(done_p));
+        if (done == ring) {
+            break;
+        }
         __nanosleep(100);
     }
     // the nodes after this one read the results of the function
-    __threadfence_system();
+    asm volatile("fence.sc.sys;" ::: "memory");
 }
 
 static int64_t host_call_now_us() {
@@ -946,8 +1406,8 @@ static bool ggml_cuda_internal_host_call_supported(const ggml_tensor * op) {
 }
 
 // stream waits for the answer to the last call
-static void host_call_join(const ggml_cuda_internal_async & as, cudaStream_t stream) {
-    host_call_wait<<<1, 1, 0, stream>>>(as.bell, as.ring);
+static void host_call_join(const ggml_cuda_internal_async & as, cudaStream_t stream, const int32_t * ticket = nullptr) {
+    host_call_wait_ptx<<<1, 1, 0, stream>>>(ticket, as.bell, as.ring);
     CUDA_CHECK(cudaGetLastError());
 }
 
@@ -996,11 +1456,11 @@ static void ggml_cuda_internal_host_call(ggml_backend_cuda_context & ctx, ggml_t
 
     // one call is open at a time, and the function of an open call may read the memory that the copy overwrites
     if (!as.calls.empty()) {
-        host_call_join(as, side);
+        host_call_join(as, side, nullptr);
     }
     as.calls.push_back(dst);
 
-    host_call_store<<<1, CUDA_CACHE_BLOCK_SIZE, 0, side>>>(args, host, (int32_t *) dst->data, as.bell, as.ring, req);
+    host_call_store_ptx<<<1, CUDA_CACHE_BLOCK_SIZE, 0, side>>>(args, host, (int32_t *) dst->data, as.bell, as.ring, req);
     CUDA_CHECK(cudaGetLastError());
 
     // a node that writes to the arguments waits for the copy, not for the function
@@ -1176,7 +1636,8 @@ void ggml_cuda_internal_async_join(ggml_backend_cuda_context & ctx, const ggml_t
     if (!as.calls.empty()) {
         if (node == nullptr || host_reads_call(as, node)) {
             cache_stream_wait(as, ctx.stream(), as.streams[CUDA_CACHE_FILL_STREAMS + 1]);
-            host_call_join(as, ctx.stream());
+            const int32_t * ticket = as.calls.size() == 1 ? (const int32_t *) as.calls[0]->data : nullptr;
+            host_call_join(as, ctx.stream(), ticket);
             as.calls.clear();
         } else {
             bool wait = false;
