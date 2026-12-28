@@ -25,3 +25,8 @@ struct ggml_cuda_ssm_conv_state {
 
 template <typename T>
 void ggml_cuda_op_ssm_conv_state(ggml_backend_cuda_context & ctx, const ggml_cuda_ssm_conv_state<T> & args, const ggml_tensor * conv_w, ggml_tensor * silu_dst);
+
+// the widths with a kernel, see ssm_conv_cuda
+static inline bool ggml_cuda_ssm_conv_width_supported(int64_t nc) {
+    return (nc >= 2 && nc <= 5) || nc == 7 || nc == 9 || nc == 15;
+}

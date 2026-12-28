@@ -4634,6 +4634,7 @@ struct test_moe_ffn : public test_case {
         ggml_tensor * w_gate = ggml_new_tensor_3d(ctx, type, n_embd, n_ff, n_mats);
         ggml_tensor * w_down = ggml_new_tensor_3d(ctx, type_down, n_ff, n_embd, n_mats);
         ggml_tensor * rows   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n_embd, n);
+        ggml_set_name(rows, "rows");
         ggml_tensor * x      = ggml_reshape_3d(ctx, rows, n_embd, 1, n);
         ggml_tensor * ids    = nullptr;
         ggml_tensor * w_sum  = nullptr;
@@ -4680,11 +4681,31 @@ struct test_moe_ffn : public test_case {
         return out;
     }
 
+    // the smallest distance between two logits that are neighbors in the order of the chosen experts
+    double router_gap(ggml_context * ctx) {
+        const std::vector<float> w = tensor_to_float(ggml_get_tensor(ctx, "router"));
+        const std::vector<float> x = tensor_to_float(ggml_get_tensor(ctx, "rows"));
+        double gap = INFINITY;
+        for (int64_t i = 0; i < n; ++i) {
+            std::vector<double> logits(n_mats);
+            for (int e = 0; e < n_mats; ++e) {
+                logits[e] = std::inner_product(&w[e*n_embd], &w[e*n_embd] + n_embd, &x[i*n_embd], 0.0);
+            }
+            std::sort(logits.rbegin(), logits.rend());
+            for (int e = 0; e < std::min(n_used, n_mats - 1); ++e) {
+                gap = std::min(gap, logits[e] - logits[e + 1]);
+            }
+        }
+        return gap;
+    }
+
     void initialize_tensors(ggml_context * ctx) override {
         init_mul_mat_id_tensors(ctx, n_mats, skip);
-        // no expert has nearly all of the weight
         if (ggml_tensor * w_router = ggml_get_tensor(ctx, "router")) {
-            init_tensor_uniform(w_router, -0.1f, 0.1f);
+            // no expert has nearly all of the weight, and no near ties: a backend that computes F32 with less precision (TF32) would choose other experts
+            do {
+                init_tensor_uniform(w_router, -0.1f, 0.1f);
+            } while (router_gap(ctx) < 1e-3);
         }
         for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
             if (strcmp(t->name, "scale") == 0) {

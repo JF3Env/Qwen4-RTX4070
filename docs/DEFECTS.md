@@ -57,3 +57,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-033](defects/DEF-033.md) | 2026-12-28 | the sparse attention converted all its pooled keys to F32 in each layer | FIXED |
 | [DEF-034](defects/DEF-034.md) | 2026-12-28 | 540 MiB of the compute buffer are idle during generation, and the KV of the sparse attention is mostly unread | OPEN |
 | [DEF-035](defects/DEF-035.md) | 2026-12-28 | 2125 MiB of K and V stayed in the VRAM, and a round reads 43 MiB of them | FIXED |
+| [DEF-036](defects/DEF-036.md) | 2026-12-28 | the full test-backend-ops aborted at a convolution, and failed at random when two experts had almost the same logit | FIXED |
