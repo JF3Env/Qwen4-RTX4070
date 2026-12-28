@@ -68,3 +68,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-044](defects/DEF-044.md) | 2026-12-28 | negative experiment, PTX sm_89 streaming ld.global.cs/st.global.cs in cache_fill and kv_window_copy | WONTFIX |
 | [DEF-045](defects/DEF-045.md) | 2026-12-28 | ggml-cuda, PTX sm_89 Tensor Core GQA-8 Q8_0 FlashAttention kernel for D=256 (flash_attn_ext_vec_gqa8_q8_0_ptx) | FIXED |
 | [DEF-046](defects/DEF-046.md) | 2026-12-28 | ggml-cuda, PTX sm_89 Tensor Core lightning_indexer Q8_0 kernel for N_EMBD=128, N_HEAD=4, n_batch<=8 | FIXED |
+| [DEF-047](defects/DEF-047.md) | 2026-12-28 | ggml-cuda, PTX sm_89 Tensor Core small-K Q8_0 matmul (K=256, 512; ncols=5..8) with inline Q8_1 quantization | FIXED |
