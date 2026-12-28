@@ -58,3 +58,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-034](defects/DEF-034.md) | 2026-12-28 | 540 MiB of the compute buffer are idle during generation, and the KV of the sparse attention is mostly unread | OPEN |
 | [DEF-035](defects/DEF-035.md) | 2026-12-28 | 2125 MiB of K and V stayed in the VRAM, and a round reads 43 MiB of them | FIXED |
 | [DEF-036](defects/DEF-036.md) | 2026-12-28 | the full test-backend-ops aborted at a convolution, and failed at random when two experts had almost the same logit | FIXED |
+| [DEF-037](defects/DEF-037.md) | 2026-12-28 | the copies to the MoE cache slow down the CPU part, and a prefetch of the experts did not gain yet | OPEN |
