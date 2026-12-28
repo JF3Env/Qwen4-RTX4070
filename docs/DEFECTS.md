@@ -62,3 +62,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-038](defects/DEF-038.md) | 2026-12-28 | each round sent the table of all the blocks of the sparse attention to the device, and asked the system for the number of CPUs 40 times | FIXED |
 | [DEF-039](defects/DEF-039.md) | 2026-12-28 | large prompt ubatches left the MoE cache cold for subsequent generation | FIXED |
 | [DEF-040](defects/DEF-040.md) | 2026-12-28 | host-mapped token_embd and raw indexer_k, compute-buffer borrowing with decode graphs, small DFlash2 reserve, and 16-graph cache cap | FIXED |
+| [DEF-041](defects/DEF-041.md) | 2026-12-28 | ggml-cpu, x86-64 AVX2/AVX-VNNI inline assembly for MoE cache miss execution (Q4_K, Q5_K, Q6_K) | FIXED |

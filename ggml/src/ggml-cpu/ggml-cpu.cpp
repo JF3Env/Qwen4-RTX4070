@@ -19,6 +19,9 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #    include <immintrin.h>
 #endif
+#if defined(__x86_64__) && defined(__AVX2__)
+#    include "moe-fast-x86.h"
+#endif
 
 #if defined(__linux__)
 #    include <pthread.h>
@@ -911,6 +914,11 @@ struct ggml_cpu_moe_fast_job {
     int n_groups;
     int rows_ff;   // rows of a chunk of gate and up
     int rows_embd; // rows of a chunk of down
+    ggml_type gate_type;
+    ggml_type up_type;
+    ggml_type down_type;
+    ggml_from_float_t hid_from_float;
+    uint8_t * hid_vec_mut;
     ggml_vec_dot_t dot_gate;
     ggml_vec_dot_t dot_up;
     ggml_vec_dot_t dot_down;
@@ -952,6 +960,38 @@ static void moe_fast_phase1(int chunk, const void * ptr) {
     const int na = j->first[g + 1] - a0;
     const uint8_t * wg = j->w_gate + (size_t) e * j->gate_nb2 + (size_t) r * j->gate_nb1;
     const uint8_t * wu = j->w_up   + (size_t) e * j->up_nb2   + (size_t) r * j->up_nb1;
+#if defined(__x86_64__) && defined(__AVX2__)
+    if (moe_fast_is_k_quant(j->gate_type) && moe_fast_is_k_quant(j->up_type) && j->n_embd % QK_K == 0) {
+        const block_q8_K * ys[MOE_FAST_MAX_TOKENS];
+        for (int a = 0; a < na; ++a) {
+            ys[a] = (const block_q8_K *) (j->in_vec + (size_t) j->items[a0 + a].tok * j->in_vec_row);
+        }
+        const bool same_type = j->gate_type == j->up_type;
+        for (int k = 0; k < n; k += MOE_FAST_SWIGLU_N) {
+            const int n_k = std::min(MOE_FAST_SWIGLU_N, n - k);
+            float gv[MOE_FAST_MAX_TOKENS][MOE_FAST_SWIGLU_N], uv[MOE_FAST_MAX_TOKENS][MOE_FAST_SWIGLU_N];
+            if (na == 1 && same_type) {
+                for (int c = 0; c < n_k; ++c) {
+                    const uint8_t * rg = wg + (size_t) (k + c) * j->gate_nb1;
+                    const uint8_t * ru = wu + (size_t) (k + c) * j->up_nb1;
+                    moe_fast_dot2_row_k(j->gate_type, j->n_embd, rg, ru, ys[0], &gv[0][c], &uv[0][c]);
+                }
+            } else {
+                float * g_dsts[MOE_FAST_MAX_TOKENS], * u_dsts[MOE_FAST_MAX_TOKENS];
+                for (int a = 0; a < na; ++a) {
+                    g_dsts[a] = gv[a];
+                    u_dsts[a] = uv[a];
+                }
+                moe_fast_dot_rows_k(j->gate_type, j->n_embd, n_k, wg + (size_t) k * j->gate_nb1, j->gate_nb1, ys, na, g_dsts);
+                moe_fast_dot_rows_k(j->up_type,   j->n_embd, n_k, wu + (size_t) k * j->up_nb1,   j->up_nb1,   ys, na, u_dsts);
+            }
+            for (int a = 0; a < na; ++a) {
+                ggml_vec_swiglu_f32(n_k, j->hid_f32 + (size_t) (a0 + a) * j->n_ff + r + k, gv[a], uv[a]);
+            }
+        }
+        return;
+    }
+#endif
     for (int k = 0; k < n; k += MOE_FAST_SWIGLU_N) {
         const int n_k = std::min(MOE_FAST_SWIGLU_N, n - k);
         float gv[MOE_FAST_MAX_TOKENS][MOE_FAST_SWIGLU_N], uv[MOE_FAST_MAX_TOKENS][MOE_FAST_SWIGLU_N];
@@ -974,12 +1014,36 @@ static void moe_fast_phase2(int chunk, const void * ptr) {
     const int g = chunk / n_per_g;
     const int r = chunk % n_per_g * j->rows_embd;
     const int n = std::min(j->rows_embd, j->n_embd - r);
-    const uint8_t * wd = j->w_down + (size_t) j->items[j->first[g]].exp * j->down_nb2 + (size_t) r * j->down_nb1;
+    const int a0 = j->first[g];
+    const int na = j->first[g + 1] - a0;
+    const uint8_t * wd = j->w_down + (size_t) j->items[a0].exp * j->down_nb2 + (size_t) r * j->down_nb1;
+#if defined(__x86_64__) && defined(__AVX2__)
+    if (moe_fast_is_k_quant(j->down_type) && j->n_ff % QK_K == 0) {
+        const block_q8_K * ys[MOE_FAST_MAX_TOKENS];
+        float * dsts[MOE_FAST_MAX_TOKENS];
+        for (int a = 0; a < na; ++a) {
+            ys[a]   = (const block_q8_K *) (j->hid_vec + (size_t) (a0 + a) * j->hid_vec_row);
+            const int row = j->items[a0 + a].tok * j->n_used + j->items[a0 + a].slot;
+            dsts[a] = j->out + (size_t) row * j->n_embd + r;
+        }
+        moe_fast_dot_rows_k(j->down_type, j->n_ff, n, wd, j->down_nb1, ys, na, dsts);
+        return;
+    }
+#endif
     for (int k = 0; k < n; ++k) {
-        for (int a = j->first[g]; a < j->first[g + 1]; ++a) {
+        for (int a = a0; a < a0 + na; ++a) {
             const int row = j->items[a].tok * j->n_used + j->items[a].slot;
             j->dot_down(j->n_ff, j->out + (size_t) row * j->n_embd + r + k, 0, wd + (size_t) k * j->down_nb1, 0, j->hid_vec + (size_t) a * j->hid_vec_row, 0, 1);
         }
+    }
+}
+
+static void moe_fast_quant_hid(int chunk, const void * ptr) {
+    const auto * j = (const ggml_cpu_moe_fast_job *) ptr;
+    const int i0 = chunk * 4;
+    const int i1 = std::min(i0 + 4, j->n_active);
+    for (int i = i0; i < i1; ++i) {
+        j->hid_from_float(j->hid_f32 + (size_t) i * j->n_ff, j->hid_vec_mut + (size_t) i * j->hid_vec_row, j->n_ff);
     }
 }
 
@@ -1091,17 +1155,31 @@ static bool ggml_backend_cpu_moe_fast_run(
     job.hid_f32  = pool->hid_f32.data();
     job.out      = out;
     job.n_used   = n_used;
-    job.n_embd   = n_embd;
-    job.n_ff     = n_ff;
-    job.dot_gate = tr_gate->vec_dot;
-    job.dot_up   = tr_up->vec_dot;
-    job.dot_down = tr_down->vec_dot;
+    job.n_embd    = n_embd;
+    job.n_ff      = n_ff;
+    job.gate_type = w_gate->type;
+    job.up_type   = w_up->type;
+    job.down_type = w_down->type;
+    job.dot_gate  = tr_gate->vec_dot;
+    job.dot_up    = tr_up->vec_dot;
+    job.dot_down  = tr_down->vec_dot;
 
     job.rows_ff   = moe_fast_chunk_rows(job.gate_nb1 + job.up_nb1);
     job.rows_embd = moe_fast_chunk_rows(job.down_nb1);
 
     pool->run(moe_fast_phase1, job.n_groups*moe_fast_chunks(n_ff, job.rows_ff), &job);
-    job.hid_vec = moe_fast_vec_rows(hid_qtype, job.hid_f32, job.n_active, n_ff, nullptr, pool->hid_vec, job.hid_vec_row);
+    if (hid_qtype != GGML_TYPE_F32 && job.n_active >= 12) {
+        job.hid_vec_row = ggml_row_size(hid_qtype, n_ff);
+        if (pool->hid_vec.size() < (size_t) job.n_active * job.hid_vec_row) {
+            pool->hid_vec.resize((size_t) job.n_active * job.hid_vec_row);
+        }
+        job.hid_from_float = tr_hid->from_float;
+        job.hid_vec_mut    = pool->hid_vec.data();
+        job.hid_vec        = pool->hid_vec.data();
+        pool->run(moe_fast_quant_hid, (job.n_active + 3) / 4, &job);
+    } else {
+        job.hid_vec = moe_fast_vec_rows(hid_qtype, job.hid_f32, job.n_active, n_ff, nullptr, pool->hid_vec, job.hid_vec_row);
+    }
     pool->run(moe_fast_phase2, job.n_groups*moe_fast_chunks(n_embd, job.rows_embd), &job);
     return true;
 }
