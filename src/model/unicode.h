@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -63,33 +64,10 @@ uint32_t    unicode_cpt_from_utf8(const std::string & utf8, size_t & offset);
 
 std::vector<uint32_t> unicode_cpts_from_utf8(const std::string & utf8);
 
-std::vector<uint32_t> unicode_cpts_normalize_nfd(const std::vector<uint32_t> & cpts);
-std::vector<uint32_t> unicode_cpts_normalize_nfc(const std::vector<uint32_t> & cpts);
-
-unicode_cpt_flags unicode_cpt_flags_from_cpt (uint32_t cpt);
-unicode_cpt_flags unicode_cpt_flags_from_utf8(const std::string & utf8);
+unicode_cpt_flags unicode_cpt_flags_from_cpt(uint32_t cpt);
 
 const std::string & unicode_byte_to_utf8(uint8_t byte);
-uint8_t             unicode_utf8_to_byte(const std::string & utf8);
 uint8_t             unicode_cpt_to_byte (uint32_t cpt);
 
-uint32_t unicode_tolower(uint32_t cpt);
-
-bool unicode_cpt_is_han(uint32_t cpt);
-
-// hand-written splitters, used as fast paths of nano_vocab_regex
-std::vector<size_t> unicode_split_gpt2       (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_nano3     (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_nano3_nc  (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_k2_horizon (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_qwen2      (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_qwen35     (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_kimi_k2    (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_newlines   (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_raon       (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_digits     (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_digit      (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_digit_run  (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_cjk        (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_youtu      (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_flint_words(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
+// hand-written splitter for Qwen3.5 / Qwen4
+std::vector<size_t> unicode_split_qwen35(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);

@@ -15,7 +15,6 @@ set(NANO_CORE_SOURCES
     model/nano-mmap.cpp
     model/nano-model-loader.cpp
     model/nano-model.cpp
-    model/nano-vocab-regex.cpp
     model/nano-vocab.cpp
     model/unicode-data.cpp
     model/unicode.cpp

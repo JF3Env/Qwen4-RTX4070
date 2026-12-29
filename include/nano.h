@@ -56,14 +56,7 @@ extern "C" {
 
     enum nano_vocab_type {
         NANO_VOCAB_TYPE_NONE   = 0, // For models without vocab
-        NANO_VOCAB_TYPE_SPM    = 1, // Nano tokenizer based on byte-level BPE with byte fallback
         NANO_VOCAB_TYPE_BPE    = 2, // GPT-2 tokenizer based on byte-level BPE
-        NANO_VOCAB_TYPE_WPM    = 3, // BERT tokenizer based on WordPiece
-        NANO_VOCAB_TYPE_UGM    = 4, // T5 tokenizer based on Unigram
-        NANO_VOCAB_TYPE_RWKV   = 5, // RWKV tokenizer based on greedy tokenization
-        NANO_VOCAB_TYPE_PLAMO2 = 6, // PLaMo-2 tokenizer based on Aho-Corasick with dynamic programming
-        NANO_VOCAB_TYPE_TEST   = 7, // Dummy tokenizer for testing: rolling hash of fixed-size chunks -> tokens, tokens -> hex
-        NANO_VOCAB_TYPE_PLAMO3 = 8, // PLaMo-3 tokenizer with pre-segmentation and dynamic programming
     };
 
     enum nano_rope_type {

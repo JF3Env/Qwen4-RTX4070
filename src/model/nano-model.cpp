@@ -2212,14 +2212,6 @@ const char * nano_model_chat_template(const nano_model * model, const char * nam
         : LLM_KV(model->arch)(LLM_KV_TOKENIZER_CHAT_TEMPLATE);
     const auto & it = model->gguf_kv.find(key);
     if (it == model->gguf_kv.end()) {
-        // one-off fix for very popular models (so we are not flooded with issues)
-        // do not extend this list unless absolutely necessary
-        // Mistral-Small-2503 does not have built-in chat template
-        nano_vocab_pre_type pre_type = model->vocab.get_pre_type();
-        if (!name && pre_type == NANO_VOCAB_PRE_TYPE_TEKKEN && model->layers.size() == 40) {
-            return "mistral-v7-tekken";
-        }
-
         return nullptr;
     }
 
