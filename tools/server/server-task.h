@@ -8,9 +8,7 @@
 #include <list>
 #include <map>
 
-// TODO: prevent including the whole server-common.h as we only use server_tokens
 #include "server-common.h"
-#include "mtmd-helper.h"
 
 enum server_task_type {
     SERVER_TASK_TYPE_COMPLETION,
@@ -512,9 +510,6 @@ struct server_task_result_metrics : server_task_result {
     int n_tasks_deferred = 0;
 
     server_metrics metrics;
-
-    // all zeros when the disk prompt cache is disabled
-    server_prompt_cache_disk_stats cache_disk;
 
     virtual json to_json() override;
 

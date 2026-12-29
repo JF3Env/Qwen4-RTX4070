@@ -332,8 +332,6 @@ common_models_handler common_models_handler_init(const common_params & params, l
     opts.download_mtp    = spec_type_draft_mtp;
     opts.download_dflash = spec_type_draft_dflash || spec_type_draft_dflash2 || spec_type_draft_lilicorr;
     opts.download_dspark = spec_type_draft_dspark;
-    opts.download_mmproj = ex == LLAMA_EXAMPLE_SERVER && !params.no_mmproj
-                        && params.mmproj.path.empty() && params.mmproj.url.empty();
 
     if (!params.model.hf_repo.empty()) {
         plan = common_download_get_hf_plan(params.model, opts);
@@ -436,7 +434,6 @@ void common_models_handler_apply(common_models_handler & handler, common_params 
         }
     };
     handle_url(params.model);
-    handle_url(params.mmproj);
     handle_url(params.speculative.draft.mparams);
 
     // handle plain "url" tasks (non-hf)
@@ -450,13 +447,6 @@ void common_models_handler_apply(common_models_handler & handler, common_params 
         for (auto & task : url_tasks) {
             tasks.push_back(std::move(task));
         }
-    }
-    if (!params.mmproj.url.empty()) {
-        common_download_task task;
-        task.url        = params.mmproj.url;
-        task.local_path = params.mmproj.path;
-        task.opts       = download_opts_for_url(opts, task.url);
-        tasks.push_back(task);
     }
     bool had_spec_url = false;
     if (!params.speculative.draft.mparams.url.empty()) {
@@ -565,11 +555,6 @@ void common_models_handler_apply(common_models_handler & handler, common_params 
 
     if (!plan.model_files.empty()) {
         add_tasks(plan.model_files, plan.primary, params.model);
-    }
-    if (!plan.mmproj.local_path.empty()) {
-        tasks.emplace_back(plan.mmproj, opts, [&]() {
-            params.mmproj.path = finalize(plan.mmproj);
-        });
     }
     if (!plan.mtp.local_path.empty() && !had_spec_url) {
         tasks.emplace_back(plan.mtp, opts, [&]() {
@@ -751,12 +736,6 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
 
     postprocess_cpu_params(params.speculative.draft.cpuparams,       &params.cpuparams);
     postprocess_cpu_params(params.speculative.draft.cpuparams_batch, &params.cpuparams_batch);
-
-    // default the mmproj device to the global device selection if not set explicitly with -mmdev
-    if (params.mmproj_use_gpu && params.mmproj_device == nullptr && !params.devices.empty()) {
-        params.mmproj_device = params.devices.front();
-        params.mmproj_use_gpu = params.mmproj_device != nullptr;
-    }
 
     if (params.sampling.ignore_eos && !common_grammar_value(params.sampling.grammar).empty()) {
         throw std::invalid_argument("error: --ignore-eos is not supported with --grammar or --json-schema\n");
@@ -1422,39 +1401,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.cache_ram_explicit = true;
         }
     ).set_env("LLAMA_ARG_CACHE_RAM").set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"-cdisk", "--cache-disk"}, "PATH",
-        "experimental: directory of the disk prompt cache: the prompts that are dropped from the RAM cache are saved there and loaded back when needed, also after a restart (default: disabled, requires cache-ram)",
-        [](common_params & params, const std::string & value) {
-            if (!fs_is_directory(value)) {
-                throw std::invalid_argument("not a directory: " + value);
-            }
-            params.cache_disk_path = value;
-        }
-    ).set_env("LLAMA_ARG_CACHE_DISK").set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--cache-disk-max-size"}, "N",
-        string_format("set the maximum size of the disk prompt cache directory in MiB, the oldest files are removed first (default: %d, -1 - no limit)", params.cache_disk_max_size_mib),
-        [](common_params & params, int value) {
-            if (value == 0 || value < -1) {
-                throw std::invalid_argument("cache-disk-max-size must be positive or -1 (no limit)");
-            }
-            params.cache_disk_max_size_mib = value;
-        }
-    ).set_env("LLAMA_ARG_CACHE_DISK_MAX_SIZE").set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--cache-disk-min-tokens"}, "N",
-        string_format("minimum number of tokens for a prompt to be saved to the disk prompt cache, and to gain when one is loaded, fewer tokens are faster to process again than to load (default: %d)", params.cache_disk_min_tokens),
-        [](common_params & params, int value) {
-            if (value < 0) {
-                throw std::invalid_argument("cache-disk-min-tokens must be non-negative");
-            }
-            params.cache_disk_min_tokens = value;
-        }
-    ).set_env("LLAMA_ARG_CACHE_DISK_MIN_TOKENS").set_examples({LLAMA_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"-kvu", "--kv-unified"},
@@ -2268,109 +2214,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CONT_BATCHING"));
 
     add_opt(common_arg(
-        {"-mm", "--mmproj"}, "FILE",
-        "path to a multimodal projector file. see tools/mtmd/README.md\n"
-        "note: if -hf is used, this argument can be omitted",
-        [](common_params & params, const std::string & value) {
-            params.mmproj.path = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MMPROJ"));
-
-    add_opt(common_arg(
-        {"-mmu", "--mmproj-url"}, "URL",
-        "URL to a multimodal projector file. see tools/mtmd/README.md",
-        [](common_params & params, const std::string & value) {
-            params.mmproj.url = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MMPROJ_URL"));
-
-    add_opt(common_arg(
-        {"--mmproj-auto"},
-        {"--no-mmproj", "--no-mmproj-auto"},
-        string_format("whether to use multimodal projector file (if available), useful when using -hf (default: %s)", params.no_mmproj ? "disabled" : "enabled"),
-        [](common_params & params, bool value) {
-            params.no_mmproj = !value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MMPROJ_AUTO"));
-
-    add_opt(common_arg(
-        {"--mmproj-offload"},
-        {"--no-mmproj-offload"},
-        string_format("whether to enable GPU offloading for multimodal projector (default: %s)", params.mmproj_use_gpu ? "enabled" : "disabled"),
-        [](common_params & params, bool value) {
-            params.mmproj_use_gpu = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MMPROJ_OFFLOAD"));
-
-    add_opt(common_arg(
-        // note: "-mmdev" must sort after "--rpc" in the preset map, else RPC devices are not registered yet
-        {"-mmdev", "--mmproj-device"}, "DEVICE",
-        "device to use for multimodal projector (none = don't offload, default: follows --device)\n"
-        "use --list-devices to see a list of available devices",
-        [](common_params & params, const std::string & value) {
-            if (value == "none") {
-                params.mmproj_use_gpu = false;
-                params.mmproj_device  = nullptr;
-                return;
-            }
-            auto devices = parse_device_list(value);
-            // parse_device_list pushes nullptr at back so devices is length 2 for single device.
-            if (devices.size() > 2) {
-                throw std::invalid_argument("only one device may be specified for mmproj");
-            }
-            params.mmproj_use_gpu = true;
-            params.mmproj_device  = devices.front();
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("MTMD_BACKEND_DEVICE")); // no LLAMA_ARG_ prefix for backward compatibility reason
-    add_opt(common_arg(
-        {"--image-min-tokens"}, "N",
-        "minimum number of tokens each image can take, only used by vision models with dynamic resolution (default: read from model)",
-        [](common_params & params, int value) {
-            params.image_min_tokens = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_IMAGE_MIN_TOKENS"));
-
-    add_opt(common_arg(
-        {"--image-max-tokens"}, "N",
-        "maximum number of tokens each image can take, only used by vision models with dynamic resolution (default: read from model)",
-        [](common_params & params, int value) {
-            params.image_max_tokens = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_IMAGE_MAX_TOKENS"));
-
-    add_opt(common_arg(
-        {"--mtmd-batch-max-tokens"}, "N",
-        string_format("maximum number of image tokens per batch when encoding images (default: %d)", params.mtmd_batch_max_tokens),
-        [](common_params & params, int value) {
-            params.mtmd_batch_max_tokens = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MTMD_BATCH_MAX_TOKENS"));
-
-    add_opt(common_arg(
-        {"--video-fps"}, "N",
-        string_format("target video frame rate (default: %.1f)", params.video_fps),
-        [](common_params & params, const std::string & value) {
-            params.video_fps = std::stof(value);
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_VIDEO_FPS"));
-
-    add_opt(common_arg(
-        {"--video-timestamp-interval"}, "N",
-        string_format("interval in milliseconds between text timestamps (default: %" PRId64 ")", params.video_timestamp_interval_ms),
-        [](common_params & params, int value) {
-            params.video_timestamp_interval_ms = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_VIDEO_TIMESTAMP_INTERVAL"));
-
-    add_opt(common_arg(
-        {"--video-ffmpeg-dir"}, "DIR",
-        "path to the directory containing ffmpeg and ffprobe (default: search in PATH)",
-        [](common_params & params, const std::string & value) {
-            params.video_ffmpeg_bin_dir = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_VIDEO_FFMPEG_DIR"));
-
-    add_opt(common_arg(
         {"-lm", "--load-mode"}, "MODE",
         "model loading mode (default: auto)\n"
         "- auto: mmap, unless a device does not support it\n"
@@ -3102,29 +2945,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SLOT_SAVE_PATH"));
-
-    add_opt(common_arg(
-        {"--media-path"}, "PATH",
-        "directory for loading local media files; files can be accessed via file:// URLs using relative paths (default: disabled)",
-        [](common_params & params, const std::string & value) {
-            params.media_path = value;
-            if (!fs_is_directory(params.media_path)) {
-                throw std::invalid_argument("not a directory: " + value);
-            }
-            // if doesn't end with DIRECTORY_SEPARATOR, add it
-            if (!params.media_path.empty() && params.media_path[params.media_path.size() - 1] != DIRECTORY_SEPARATOR) {
-                params.media_path += DIRECTORY_SEPARATOR;
-            }
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--media-allow-private-urls"},
-        "allow http(s) media URLs (e.g. image_url) that point to local or private addresses (default: disabled, only public addresses)",
-        [](common_params & params) {
-            params.media_allow_private_urls = true;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_MEDIA_ALLOW_PRIVATE_URLS"));
 
     add_opt(common_arg(
         {"--jinja"},

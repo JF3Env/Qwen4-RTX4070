@@ -3,15 +3,10 @@
 #include "download.h"
 #include "log.h"
 #include "llama.h"
-#include "mtmd.h"
-#include "mtmd-helper.h"
 #include "chat.h"
 #include "base64.hpp"
-#include "hash/hash.h"
 
 #include "server-common.h"
-
-#include <cpp-httplib/httplib.h>
 
 #include <algorithm>
 #include <cctype>
@@ -172,34 +167,9 @@ std::string gen_tool_call_id() {
     return random_string();
 }
 
-std::string get_media_marker(bool use_global) {
-    if (!use_global) {
-        return std::string("<__media_") + random_string() + "__>";
-    }
-    static const std::string marker = []() {
-        // allow user to pin a reproducible marker via env var
-        const char * env = getenv("LLAMA_MEDIA_MARKER");
-        if (env && env[0] != '\0') {
-            return std::string(env);
-        }
-        return get_media_marker(false);
-    }();
-    return marker;
-}
-
-json server_model_architecture_json(
-        bool inp_image,
-        bool inp_video) {
-    std::vector<std::string> input_modalities = {"text"};
-    if (inp_image) {
-        input_modalities.push_back("image");
-    }
-    if (inp_video) {
-        input_modalities.push_back("video");
-    }
-
+json server_model_architecture_json() {
     return {
-        {"input_modalities",  input_modalities},
+        {"input_modalities",  json::array({"text"})},
         {"output_modalities", json::array({"text"})},
     };
 }
@@ -273,71 +243,6 @@ std::vector<size_t> lora_get_enabled_ids(const std::vector<common_adapter_lora_i
 }
 
 //
-// base64 utils (TODO: use the base64::decode from base64.hpp)
-//
-
-static const std::string base64_chars =
-             "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-             "abcdefghijklmnopqrstuvwxyz"
-             "0123456789+/";
-
-static inline bool is_base64(uint8_t c) {
-    return (isalnum(c) || (c == '+') || (c == '/'));
-}
-
-static inline raw_buffer base64_decode(const std::string & encoded_string) {
-    int i = 0;
-    int j = 0;
-    int in_ = 0;
-
-    int in_len = encoded_string.size();
-
-    uint8_t char_array_4[4];
-    uint8_t char_array_3[3];
-
-    raw_buffer ret;
-
-    while (in_len-- && (encoded_string[in_] != '=') && is_base64(encoded_string[in_])) {
-        char_array_4[i++] = encoded_string[in_]; in_++;
-        if (i == 4) {
-            for (i = 0; i < 4; i++) {
-                char_array_4[i] = base64_chars.find(char_array_4[i]);
-            }
-
-            char_array_3[0] = ((char_array_4[0]      ) << 2) + ((char_array_4[1] & 0x30) >> 4);
-            char_array_3[1] = ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-            char_array_3[2] = ((char_array_4[2] & 0x3) << 6) +   char_array_4[3];
-
-            for (i = 0; (i < 3); i++) {
-                ret.push_back(char_array_3[i]);
-            }
-
-            i = 0;
-        }
-    }
-
-    if (i) {
-        for (j = i; j < 4; j++) {
-            char_array_4[j] = 0;
-        }
-
-        for (j = 0; j < 4; j++) {
-            char_array_4[j] = base64_chars.find(char_array_4[j]);
-        }
-
-        char_array_3[0] = ((char_array_4[0]      ) << 2) + ((char_array_4[1] & 0x30) >> 4);
-        char_array_3[1] = ((char_array_4[1] & 0xf) << 4) + ((char_array_4[2] & 0x3c) >> 2);
-        char_array_3[2] = ((char_array_4[2] & 0x3) << 6) +   char_array_4[3];
-
-        for (j = 0; j < i - 1; j++) {
-            ret.push_back(char_array_3[j]);
-        }
-    }
-
-    return ret;
-}
-
-//
 // server_tokens implementation
 //
 
@@ -372,18 +277,6 @@ public:
         data.insert(data.end(), ptr, ptr + values.size() * sizeof(T));
     }
 
-    void write_media_chunk(const mtmd_input_chunk * chunk) {
-        size_t chunk_size = 0;
-        if (mtmd_input_chunk_save(chunk, nullptr, 0, &chunk_size) != 0 || chunk_size == 0) {
-            throw std::runtime_error("Cannot serialize media chunk in server tokens");
-        }
-        std::vector<char> chunk_data(server_tokens_state_u32(chunk_size));
-        if (mtmd_input_chunk_save(chunk, chunk_data.data(), chunk_data.size(), nullptr) != 0) {
-            throw std::runtime_error("Cannot serialize media chunk in server tokens");
-        }
-        write(chunk_data);
-    }
-
     std::vector<char> take() {
         data.resize((data.size() + sizeof(llama_token) - 1) / sizeof(llama_token) * sizeof(llama_token), 0);
         return std::move(data);
@@ -413,7 +306,6 @@ public:
     std::vector<T> read_vector() {
         static_assert(std::is_trivially_copyable<T>::value, "T must be trivially copyable");
         const uint32_t n_values = read<uint32_t>();
-        // reject before resizing, so that a small corrupted payload cannot request a huge allocation
         if (n_values > remaining() / sizeof(T)) {
             throw std::runtime_error("Unexpected end of server tokens state");
         }
@@ -437,122 +329,27 @@ private:
 
 } // namespace
 
-server_tokens::server_tokens(mtmd::input_chunks & mtmd_chunks, bool has_mtmd) : has_mtmd(has_mtmd) {
-    for (size_t i = 0; i < mtmd_chunks.size(); ++i) {
-        push_back(mtmd_chunks[i]);
-    }
-}
-
-server_tokens::server_tokens(const llama_tokens & tokens, bool has_mtmd) : has_mtmd(has_mtmd), tokens(tokens) {
+server_tokens::server_tokens(const llama_tokens & tokens) : tokens(tokens) {
 }
 
 llama_pos server_tokens::pos_next(int64_t n_tokens) const {
-    if (!has_mtmd) {
-        if (n_tokens < 0) {
-            return tokens.size();
-        }
-
-        return n_tokens;
-    }
-
     if (n_tokens < 0) {
-        llama_pos res = tokens.size();
-
-        for (auto it = map_idx_to_media.begin(); it != map_idx_to_media.end(); ++it) {
-            const auto & chunk = it->second;
-            res += mtmd_input_chunk_get_n_pos(chunk.get()) - mtmd_input_chunk_get_n_tokens(chunk.get());
-        }
-
-        return res;
+        return tokens.size();
     }
-
-    int64_t idx = 0;
-    llama_pos pos = 0;
-
-    GGML_ASSERT(n_tokens <= (int64_t)tokens.size());
-
-    while (idx < n_tokens) {
-        const auto media_it = map_idx_to_media.find(idx);
-        if (media_it != map_idx_to_media.end()) {
-            const auto & chunk = media_it->second;
-            const llama_pos n_pos = mtmd_input_chunk_get_n_pos(chunk.get());
-            const size_t n_tok = mtmd_input_chunk_get_n_tokens(chunk.get());
-
-            pos += n_pos;
-            idx += n_tok;
-        } else {
-            pos++;
-            idx++;
-        }
-    }
-
-    return pos;
+    return n_tokens;
 }
 
 size_t server_tokens::size_up_to_pos(llama_pos max_pos) const {
-    if (!has_mtmd) {
-        return std::min((size_t)max_pos, tokens.size());
-    }
-
-    size_t idx = 0;
-    llama_pos pos = 0;
-
-    while (idx < tokens.size()) {
-        const auto media_it = map_idx_to_media.find(idx);
-        if (media_it != map_idx_to_media.end()) {
-            const auto & chunk = media_it->second;
-            const llama_pos n_pos = mtmd_input_chunk_get_n_pos(chunk.get());
-            const size_t n_tok = mtmd_input_chunk_get_n_tokens(chunk.get());
-
-            pos += n_pos;
-            idx += n_tok;
-        } else {
-            pos++;
-            idx++;
-        }
-
-        if (pos >= max_pos) {
-            break;
-        }
-    }
-
-    return idx;
+    return std::min((size_t) max_pos, tokens.size());
 }
 
 std::string server_tokens::str() const {
     std::ostringstream oss;
     oss << "tokens: ";
     for (size_t idx = 0; idx < tokens.size(); ++idx) {
-        llama_token t = tokens[idx];
-        oss << "idx:" << idx << " ";
-        if (t == LLAMA_TOKEN_NULL) {
-            oss << "<embd> ";
-        } else {
-            oss << t << " ";
-        }
-    }
-    oss << "\n";
-    oss << "image idx: ";
-    for (const auto & it : map_idx_to_media) {
-        oss << it.first << ", ";
+        oss << "idx:" << idx << " " << tokens[idx] << " ";
     }
     return oss.str();
-}
-
-const mtmd::input_chunk_ptr & server_tokens::find_chunk(size_t idx) const {
-    auto it = map_idx_to_media.find(idx);
-    if (it != map_idx_to_media.end()) {
-        return it->second;
-    }
-    throw std::runtime_error("Chunk not found");
-}
-
-std::pair<const mtmd::input_chunk_ptr *, size_t> server_tokens::find_next_media_chunk(size_t idx) const {
-    auto it = map_idx_to_media.upper_bound(idx);
-    if (it != map_idx_to_media.end()) {
-        return { &it->second, it->first };
-    }
-    return { nullptr, 0 };
 }
 
 void server_tokens::push_back(llama_token tok) {
@@ -562,59 +359,9 @@ void server_tokens::push_back(llama_token tok) {
     tokens.emplace_back(tok);
 }
 
-void server_tokens::push_back(const mtmd_input_chunk * chunk) {
-    auto type = mtmd_input_chunk_get_type(chunk);
-    if (type == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
-        GGML_ASSERT(has_mtmd);
-        const size_t n_tokens = mtmd_input_chunk_get_n_tokens(chunk);
-        size_t start_idx = tokens.size();
-        for (size_t i = 0; i < n_tokens; ++i) {
-            tokens.emplace_back(LLAMA_TOKEN_NULL);
-        }
-        mtmd::input_chunk_ptr new_chunk(mtmd_input_chunk_copy(chunk));
-        map_idx_to_media[start_idx] = std::move(new_chunk);
-    } else if (type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
-        size_t n_tokens;
-        const auto * text_tokens = mtmd_input_chunk_get_tokens_text(chunk, &n_tokens);
-        for (size_t i = 0; i < n_tokens; ++i) {
-            push_back(text_tokens[i]);
-        }
-    } else {
-        GGML_ABORT("Invalid chunk type");
-    }
-}
-
-void server_tokens::push_back_placeholder(const mtmd_input_chunk * chunk) {
-    auto type = mtmd_input_chunk_get_type(chunk);
-    if (type == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
-        GGML_ASSERT(has_mtmd);
-        mtmd::input_chunk_ptr new_chunk(mtmd_input_chunk_get_placeholder(chunk));
-        GGML_ASSERT(new_chunk != nullptr && "failed to create placeholder chunk");
-        const size_t n_tokens = mtmd_input_chunk_get_n_tokens(chunk);
-        size_t start_idx = tokens.size();
-        for (size_t i = 0; i < n_tokens; ++i) {
-            tokens.emplace_back(LLAMA_TOKEN_NULL);
-        }
-        map_idx_to_media[start_idx] = std::move(new_chunk);
-    } else {
-        push_back(chunk);
-    }
-}
-
-void server_tokens::push_back(server_tokens & tokens) {
-    size_t start_idx = size();
-    for (size_t i = 0; i < tokens.size(); i++) {
-        push_back(tokens[i]);
-    }
-    if (tokens.has_mtmd) {
-        // Assert if we are copying MTMD chunks to a server_tokens that does not have mtmd.
-        // We could also just check, but this will prevent silently dropping MTMD data.
-        GGML_ASSERT(has_mtmd);
-        for (auto it = tokens.map_idx_to_media.begin(); it != tokens.map_idx_to_media.end(); ) {
-            auto * chunk = tokens.map_idx_to_media[it->first].get();
-            mtmd::input_chunk_ptr new_chunk(mtmd_input_chunk_copy(chunk));
-            map_idx_to_media[start_idx + it->first] = std::move(new_chunk);
-        }
+void server_tokens::push_back(const server_tokens & other) {
+    for (size_t i = 0; i < other.size(); i++) {
+        push_back(other[i]);
     }
 }
 
@@ -623,7 +370,6 @@ void server_tokens::insert(const llama_tokens & inp_tokens) {
 }
 
 const llama_tokens & server_tokens::get_tokens() const {
-    GGML_ASSERT(!has_mtmd);
     return tokens;
 }
 
@@ -634,27 +380,16 @@ std::vector<char> server_tokens::serialize() const {
     writer.write((llama_token) LLAMA_TOKEN_NULL);
     writer.write(SERVER_TOKENS_STATE_VERSION);
     writer.write(tokens);
-
-    std::vector<uint32_t> media_keys;
-    media_keys.reserve(map_idx_to_media.size());
-    for (const auto & item : map_idx_to_media) {
-        media_keys.push_back(server_tokens_state_u32(item.first));
-    }
-    writer.write(media_keys);
-
-    for (const auto & item : map_idx_to_media) {
-        writer.write_media_chunk(item.second.get());
-    }
+    writer.write(uint32_t(0)); // media_keys count = 0 for binary compatibility with saved slot files
 
     return writer.take();
 }
 
-server_tokens server_tokens::deserialize(const llama_tokens & packed, bool has_mtmd) {
+server_tokens server_tokens::deserialize(const llama_tokens & packed) {
     static_assert(sizeof(llama_token) == sizeof(uint32_t), "unexpected llama_token size");
 
     if (packed.empty() || packed[0] != LLAMA_TOKEN_NULL) {
-        // plain token list, as written by older versions
-        return server_tokens(packed, has_mtmd);
+        return server_tokens(packed);
     }
 
     server_tokens_state_reader reader(reinterpret_cast<const char *>(packed.data()), packed.size() * sizeof(llama_token));
@@ -664,221 +399,64 @@ server_tokens server_tokens::deserialize(const llama_tokens & packed, bool has_m
     }
 
     const llama_tokens tokens = reader.read_vector<llama_token>();
-
-    // the media start indices, followed by the media chunks in the same order
-    const std::vector<uint32_t> media_keys = reader.read_vector<uint32_t>();
-    if (!media_keys.empty() && !has_mtmd) {
-        throw std::runtime_error("Cannot restore media tokens without an mmproj");
-    }
-
-    server_tokens result(tokens, has_mtmd);
-
-    for (const uint32_t key : media_keys) {
-        const size_t start_idx = key;
-        const std::vector<char> chunk_data = reader.read_vector<char>();
-        if (chunk_data.empty()) {
-            throw std::runtime_error("Cannot load media chunk from server tokens state");
-        }
-
-        mtmd::input_chunk_ptr chunk(mtmd_input_chunk_load(chunk_data.data(), chunk_data.size()));
-        if (!chunk) {
-            throw std::runtime_error("Cannot load media chunk from server tokens state");
-        }
-        result.map_idx_to_media[start_idx] = std::move(chunk);
+    const uint32_t n_media = reader.read<uint32_t>();
+    if (n_media != 0) {
+        throw std::runtime_error("Multimodal tokens are not supported");
     }
 
     if (reader.remaining() >= sizeof(llama_token)) {
         throw std::runtime_error("Trailing data in server tokens state");
     }
 
-    return result;
+    return server_tokens(tokens);
 }
 
 llama_tokens server_tokens::get_text_tokens() const {
-    llama_tokens res;
-    res.reserve(tokens.size());
-    for (llama_token t : tokens) {
-        if (t != LLAMA_TOKEN_NULL) {
-            res.push_back(t);
-        }
-    }
-    return res;
+    return tokens;
 }
 
 void server_tokens::set_token(llama_pos pos, llama_token id) {
-    GGML_ASSERT(!has_mtmd); // only allow this if mtmd is disabled
     tokens[pos] = id;
 }
 
 void server_tokens::keep_first(size_t n) {
     GGML_ASSERT(n <= tokens.size());
-    if (has_mtmd) {
-        if (n == tokens.size()) {
-            return; // nothing to do
-        }
-        // we throw an error if we try to remove a token in the middle of an image
-        // for ex. with input of 5 text tokens and 2 images:
-        //    [0] [1] [2] [3] [4] [img0] [img0] [img0] [img1] [img1]
-        // n  1   2   3   4   5   6      7      8      9      10
-        // allowed to resize      ^                    ^
-        // disallowed to resize          ^      ^             ^
-        if (n > 0) {
-            // make sure we never remove tokens in the middle of an image
-            // note that the case where we keep a full image at the end is allowed:
-            //   tokens[n - 1] == LLAMA_TOKEN_NULL && tokens[n] != LLAMA_TOKEN_NULL
-            if (tokens[n - 1] == LLAMA_TOKEN_NULL && tokens[n] == LLAMA_TOKEN_NULL) {
-                find_chunk(n); // will throw an error if the cut is not at a chunk boundary
-            }
-        }
-        // remove all image chunks that are not used anymore
-        for (auto it = map_idx_to_media.begin(); it != map_idx_to_media.end(); ) {
-            size_t idx = it->first;
-            if (idx >= n) {
-                it = map_idx_to_media.erase(it);
-            } else {
-                ++it;
-            }
-        }
-    }
     tokens.resize(n);
 }
 
 std::string server_tokens::detokenize(const llama_context * ctx, bool special) const {
-    llama_tokens text_tokens;
-    text_tokens.reserve(tokens.size());
-    for (const auto & t : tokens) {
-        if (t != LLAMA_TOKEN_NULL) {
-            text_tokens.push_back(t);
-        }
-    }
-    return common_detokenize(ctx, text_tokens, special);
+    return common_detokenize(ctx, tokens, special);
 }
 
 size_t server_tokens::get_common_prefix(const server_tokens & b) const {
     const size_t max_idx = std::min(tokens.size(), b.tokens.size());
-
-    if (!has_mtmd) {
-        for (size_t i = 0; i < max_idx; ++i) {
-            if (tokens[i] == b.tokens[i]) {
-                continue;
-            }
-
-            return i;
-        }
-
-        return max_idx;
-    }
-
     for (size_t i = 0; i < max_idx; ++i) {
-        const llama_token ai =   tokens[i];
-        const llama_token bi = b.tokens[i];
-
-        if (ai == LLAMA_TOKEN_NULL && bi == LLAMA_TOKEN_NULL) {
-            const auto & a_chunk =   find_chunk(i);
-            const auto & b_chunk = b.find_chunk(i);
-
-            GGML_ASSERT(a_chunk && b_chunk);
-
-            const std::string id_ai = mtmd_input_chunk_get_id(a_chunk.get());
-            const std::string id_bi = mtmd_input_chunk_get_id(b_chunk.get());
-
-            const size_t n_tok_a = mtmd_input_chunk_get_n_tokens(a_chunk.get());
-            const size_t n_tok_b = mtmd_input_chunk_get_n_tokens(b_chunk.get());
-
-            if (id_ai == id_bi && n_tok_a == n_tok_b) {
-                GGML_ASSERT(n_tok_a > 0 && "Invalid media chunk"); // should never happen
-                i += n_tok_a - 1; // will be +1 by the for loop
-                continue;
-            }
-
+        if (tokens[i] != b.tokens[i]) {
             return i;
         }
-
-        if (ai == bi) {
-            continue;
-        }
-
-        return i;
     }
-
-    return max_idx; // all tokens are equal
-}
-
-server_tokens::prompt_hash server_tokens::get_hash() const {
-    std::string buf;
-    const auto append = [&buf](const void * data, size_t len) {
-        buf.append((const char *) data, len);
-    };
-
-    // the size first, so the media fields cannot pass for tokens
-    const uint64_t n_tokens = tokens.size();
-    append(&n_tokens, sizeof(n_tokens));
-    append(tokens.data(), tokens.size() * sizeof(llama_token));
-
-    for (const auto & [idx, chunk] : map_idx_to_media) {
-        const std::string_view id = mtmd_input_chunk_get_id(chunk.get());
-        const uint64_t fields[]   = { idx, mtmd_input_chunk_get_n_tokens(chunk.get()), id.size() };
-        append(fields, sizeof(fields));
-        append(id.data(), id.size());
-    }
-
-    return hash_sha256(buf.data(), buf.size());
+    return max_idx;
 }
 
 common_chat_msg_spans server_tokens::find_message_spans(const common_chat_msg_delimiters & delims) const {
-    std::map<size_t, size_t> skips;
-    for (const auto & it : map_idx_to_media) {
-        skips[it.first] = mtmd_input_chunk_get_n_tokens(it.second.get());
-    }
-    return delims.split(tokens, skips);
+    return delims.split(tokens, {});
 }
 
 bool server_tokens::validate(const struct llama_context * ctx) const {
     const llama_model * model = llama_get_model(ctx);
     const llama_vocab * vocab = llama_model_get_vocab(model);
     const int32_t n_vocab = llama_vocab_n_tokens(vocab);
-    size_t n_media = 0;
 
-    for (size_t i = 0; i < tokens.size(); ++i) {
-        const auto & t = tokens[i];
-        if (t == LLAMA_TOKEN_NULL) {
-            try {
-                const auto & chunk = find_chunk(i);
-                if (mtmd_input_chunk_get_type(chunk.get()) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
-                    return false;
-                }
-                const size_t n_tokens = mtmd_input_chunk_get_n_tokens(chunk.get());
-                const llama_pos n_pos = mtmd_input_chunk_get_n_pos(chunk.get());
-                if (n_tokens == 0 || n_pos <= 0 || n_tokens > tokens.size() - i) {
-                    return false;
-                }
-                for (size_t j = i; j < i + n_tokens; ++j) {
-                    if (tokens[j] != LLAMA_TOKEN_NULL) {
-                        return false;
-                    }
-                }
-                ++n_media;
-                i += n_tokens - 1;
-            } catch (const std::exception & e) {
-                return false;
-            }
-        } else if (t < 0 || t >= n_vocab) {
+    for (llama_token t : tokens) {
+        if (t < 0 || t >= n_vocab) {
             return false;
         }
     }
-    return n_media == map_idx_to_media.size();
+    return true;
 }
 
 server_tokens server_tokens::clone() const {
-    server_tokens res;
-    res.has_mtmd = has_mtmd;
-    res.tokens   = tokens;
-    for (auto it = map_idx_to_media.begin(); it != map_idx_to_media.end(); ++it) {
-        size_t idx = it->first;
-        const mtmd::input_chunk_ptr & chunk = it->second;
-        res.map_idx_to_media[idx] = mtmd::input_chunk_ptr(mtmd_input_chunk_copy(chunk.get()));
-    }
-    return res;
+    return server_tokens(tokens);
 }
 
 //
@@ -1008,194 +586,56 @@ size_t validate_utf8(const std::string& text) {
     return len;
 }
 
-static void load_mtmd_bitmaps(
-        mtmd_context * mctx,
-        const std::vector<raw_buffer> & files,
-        const mtmd_helper_init_opt & init_opt,
-        bool is_placeholder,
-        mtmd::bitmaps & bitmaps,
-        std::vector<mtmd_helper::video_ptr> & videos) {
-    for (auto & file : files) {
-        auto out = mtmd_helper_bitmap_init_from_buf(mctx, file.data(), file.size(), is_placeholder, init_opt);
-        if (!out.bitmap) {
-            throw std::runtime_error("Failed to load image file");
-        }
-        bitmaps.entries.emplace_back(out.bitmap);
-        if (out.video_ctx) {
-            videos.emplace_back(out.video_ctx);
-        }
-    }
-}
-
-server_tokens process_mtmd_prompt(
-        mtmd_context * mctx,
-        const std::string & prompt,
-        const std::vector<raw_buffer> & files,
-        const mtmd_helper_init_opt & init_opt,
-        bool is_placeholder) {
-    // these will be freed upon going out of scope
-    mtmd::bitmaps bitmaps;
-    std::vector<mtmd_helper::video_ptr> videos;
-    load_mtmd_bitmaps(mctx, files, init_opt, is_placeholder, bitmaps, videos);
-    // process prompt
-    std::vector<server_tokens> inputs;
-    // multimodal
-    mtmd_input_text inp_txt = {
-        prompt.data(),
-        prompt.size(),
-        /* add_special */   true,
-        /* parse_special */ true,
-    };
-    mtmd::input_chunks chunks(mtmd_input_chunks_init());
-    auto bitmaps_c_ptr = bitmaps.c_ptr();
-    int32_t tokenized = mtmd_tokenize(mctx,
-                                      chunks.ptr.get(),
-                                      &inp_txt,
-                                      bitmaps_c_ptr.data(),
-                                      bitmaps_c_ptr.size());
-    if (tokenized != 0) {
-        throw std::runtime_error("Failed to tokenize prompt");
-    }
-    auto result = server_tokens(chunks, true);
-    return result;
-}
-
 server_tokens tokenize_chat_prompt(
         const llama_vocab * vocab,
-        mtmd_context * mctx,
         const common_chat_session & session,
-        const std::vector<raw_buffer> & files,
-        bool chat_input_special,
-        const mtmd_helper_init_opt & init_opt,
-        bool is_placeholder) {
+        bool chat_input_special) {
     // with chat_input_special, the whole prompt is one template part
     const common_chat_prompt prompt = chat_input_special ? common_chat_prompt(session.prompt().str()) : session.prompt().split_at_special(vocab);
 
-    if (mctx == nullptr) {
-        // BOS and EOS go around the whole sequence, not around each part (same as mtmd_tokenize)
-        llama_tokens tokens;
-        if (llama_vocab_get_add_bos(vocab)) {
-            tokens.push_back(llama_vocab_bos(vocab));
-        }
-        for (const auto & part : prompt.parts) {
-            auto tmp = common_tokenize(vocab, part.text, /* add_special */ false, /* parse_special */ !part.is_input());
-            tokens.insert(tokens.end(), tmp.begin(), tmp.end());
-        }
-        if (llama_vocab_get_add_eos(vocab)) {
-            tokens.push_back(llama_vocab_eos(vocab));
-        }
-        return server_tokens(tokens, false);
+    llama_tokens tokens;
+    if (llama_vocab_get_add_bos(vocab)) {
+        tokens.push_back(llama_vocab_bos(vocab));
     }
-
-    // the marker is new for each request, so user text cannot contain it
-    // search the text of every part: jinja ops like replace() or join() can drop COMMON_CHAT_MARK_MEDIA but keep the marker text
-    struct segment {
-        std::string text;
-        bool        is_input;
-        bool        is_media;
-    };
-    std::vector<segment> segs;
-    const std::string & marker = session.media_marker();
     for (const auto & part : prompt.parts) {
-        size_t start = 0;
-        if (!marker.empty()) {
-            size_t pos;
-            while ((pos = part.text.find(marker, start)) != std::string::npos) {
-                if (pos > start) {
-                    segs.push_back({ part.text.substr(start, pos - start), part.is_input(), false });
-                }
-                segs.push_back({ "", false, true });
-                start = pos + marker.size();
-            }
-        }
-        if (start < part.text.size()) {
-            segs.push_back({ part.text.substr(start), part.is_input(), false });
-        }
+        auto tmp = common_tokenize(vocab, part.text, /* add_special */ false, /* parse_special */ !part.is_input());
+        tokens.insert(tokens.end(), tmp.begin(), tmp.end());
     }
-
-    const size_t n_media = std::count_if(segs.begin(), segs.end(), [](const segment & s) { return s.is_media; });
-    if (n_media != files.size()) {
-        throw std::invalid_argument(string_format("number of media markers in the prompt (%zu) does not match number of media files (%zu)", n_media, files.size()));
+    if (llama_vocab_get_add_eos(vocab)) {
+        tokens.push_back(llama_vocab_eos(vocab));
     }
-
-    // these will be freed upon going out of scope
-    mtmd::bitmaps bitmaps;
-    std::vector<mtmd_helper::video_ptr> videos;
-    load_mtmd_bitmaps(mctx, files, init_opt, is_placeholder, bitmaps, videos);
-
-    std::vector<mtmd_input_text> texts(segs.size());
-    std::vector<mtmd_input_part> parts(segs.size());
-    std::vector<const mtmd_input_part *> parts_ptr(segs.size());
-    size_t i_bm = 0;
-    for (size_t i = 0; i < segs.size(); i++) {
-        if (segs[i].is_media) {
-            parts[i] = { nullptr, bitmaps.entries[i_bm++].ptr.get() };
-        } else {
-            texts[i] = { segs[i].text.data(), segs[i].text.size(), /* add_special */ false, /* parse_special */ !segs[i].is_input };
-            parts[i] = { &texts[i], nullptr };
-        }
-        parts_ptr[i] = &parts[i];
-    }
-
-    mtmd::input_chunks chunks(mtmd_input_chunks_init());
-    if (mtmd_tokenize_from_parts(mctx, chunks.ptr.get(), parts_ptr.data(), parts_ptr.size(), /* add_special */ true) != 0) {
-        throw std::runtime_error("Failed to tokenize prompt");
-    }
-    return server_tokens(chunks, true);
+    return server_tokens(tokens);
 }
 
-/**
- * tokenize a single input "prompt" object
- * use tokenize_input_prompts() if the input could be an array.
- * this supports these cases:
- * - "prompt": "string"
- * - "prompt": [12, 34, 56]
- * - "prompt": [12, 34, "string", 56, 78]
- * - "prompt": { "prompt_string": "string", "multimodal_data": [ "base64" ] }
- */
-server_tokens tokenize_input_subprompt(const llama_vocab * vocab, mtmd_context * mctx, const json & json_prompt, bool add_special, bool parse_special, const mtmd_helper_init_opt & init_opt) {
+server_tokens tokenize_input_subprompt(const llama_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
     constexpr char JSON_STRING_PROMPT_KEY[] = "prompt_string";
     constexpr char JSON_MTMD_DATA_KEY[] = "multimodal_data";
-    const bool has_mtmd = mctx != nullptr;
     if (json_prompt.is_string() || json_is_array_of_mixed_numbers_strings(json_prompt)) {
-        // string or mixed
         llama_tokens tmp = tokenize_mixed(vocab, json_prompt, add_special, parse_special);
-        return server_tokens(tmp, false);
+        return server_tokens(tmp);
     } else if (json_is_array_of_numbers(json_prompt)) {
-        // array of tokens
         llama_tokens tmp = json_prompt.get<llama_tokens>();
-        return server_tokens(tmp, false);
+        return server_tokens(tmp);
     } else if (json_prompt.contains(JSON_STRING_PROMPT_KEY)) {
-        // JSON object with prompt key.
         if (json_prompt.contains(JSON_MTMD_DATA_KEY)) {
-            if (!has_mtmd)
-                throw std::runtime_error("Multimodal data provided, but model does not support multimodal requests.");
-
-            // JSON object with prompt and multimodal key.
-            std::vector<raw_buffer> files;
-            for (const auto & entry : json_prompt.at(JSON_MTMD_DATA_KEY)) {
-                files.push_back(base64_decode(entry));
-            }
-            return process_mtmd_prompt(mctx, json_prompt.at(JSON_STRING_PROMPT_KEY), files, init_opt);
-        } else {
-            // Not multimodal, but contains a subobject.
-            llama_tokens tmp = tokenize_mixed(vocab, json_prompt.at(JSON_STRING_PROMPT_KEY), add_special, parse_special);
-            return server_tokens(tmp, false);
+            throw std::runtime_error("Multimodal input is not supported.");
         }
-   } else {
-       throw std::invalid_argument("\"prompt\" elements must be a string, a list of tokens, a JSON object containing a prompt string, or a list of mixed strings & tokens.");
-   }
+        llama_tokens tmp = tokenize_mixed(vocab, json_prompt.at(JSON_STRING_PROMPT_KEY), add_special, parse_special);
+        return server_tokens(tmp);
+    } else {
+        throw std::invalid_argument("\"prompt\" elements must be a string, a list of tokens, a JSON object containing a prompt string, or a list of mixed strings & tokens.");
+    }
 }
 
-std::vector<server_tokens> tokenize_input_prompts(const llama_vocab * vocab, mtmd_context * mctx, const json & json_prompt, bool add_special, bool parse_special, const mtmd_helper_init_opt & init_opt) {
+std::vector<server_tokens> tokenize_input_prompts(const llama_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
     std::vector<server_tokens> result;
     if (json_prompt.is_array() && !json_is_array_and_contains_numbers(json_prompt)) {
         result.reserve(json_prompt.size());
         for (const auto & p : json_prompt) {
-            result.push_back(tokenize_input_subprompt(vocab, mctx, p, add_special, parse_special, init_opt));
+            result.push_back(tokenize_input_subprompt(vocab, p, add_special, parse_special));
         }
     } else {
-        result.push_back(tokenize_input_subprompt(vocab, mctx, json_prompt, add_special, parse_special, init_opt));
+        result.push_back(tokenize_input_subprompt(vocab, json_prompt, add_special, parse_special));
     }
     if (result.empty()) {
         throw std::invalid_argument("\"prompt\" must not be empty");
@@ -1246,190 +686,31 @@ json oaicompat_completion_params_parse(const json & body) {
     return llama_params;
 }
 
-// url can be
-// - http(s):// for remote files
-// - file:// for local files (only allowed if media_path is set)
-// - data: for base64 encoded data with uri scheme (e.g. data:image/png;base64,...)
-// - raw base64 encoded data
-static bool ipv4_is_public(const unsigned char * b) {
-    return !(b[0] == 0 || b[0] == 10 || b[0] == 127 || b[0] >= 224 // this network, private, loopback, multicast, reserved
-        || (b[0] == 100 && (b[1] & 0xc0) == 64)                    // 100.64.0.0/10 CGNAT
-        || (b[0] == 169 && b[1] == 254)                            // link-local, cloud metadata
-        || (b[0] == 172 && (b[1] & 0xf0) == 16)                    // 172.16.0.0/12
-        || (b[0] == 192 && b[1] == 168)                            // 192.168.0.0/16
-        || (b[0] == 192 && b[1] == 0 && b[2] == 0)                 // 192.0.0.0/24
-        || (b[0] == 198 && (b[1] & 0xfe) == 18));                  // 198.18.0.0/15
-}
-
-bool server_addr_is_public(const std::string & addr) {
-    unsigned char b[16];
-    if (inet_pton(AF_INET, addr.c_str(), b) == 1) {
-        return ipv4_is_public(b);
-    }
-    if (inet_pton(AF_INET6, addr.c_str(), b) != 1) {
-        return false; // e.g. scoped address "fe80::1%eth0"
-    }
-    static const unsigned char v4_mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
-    static const unsigned char nat64[12]     = {0, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0};
-    static const unsigned char zero[12]      = {};
-    if (memcmp(b, v4_mapped, 12) == 0 || memcmp(b, nat64, 12) == 0) {
-        return ipv4_is_public(b + 12);
-    }
-    return memcmp(b, zero, 12) != 0                 // ::/96: unspecified, loopback, IPv4-compatible
-        && (b[0] & 0xfe) != 0xfc                    // fc00::/7 unique local
-        && !(b[0] == 0xfe && (b[1] & 0x80) == 0x80) // fe80::/10 link-local, fec0::/10 site-local
-        && b[0] != 0xff;                            // multicast
-}
-
-std::string server_resolve_public_addr(const std::string & host, bool allow_private) {
-    std::vector<std::string> addrs;
-    httplib::hosted_at(host, addrs);
-    if (addrs.empty()) {
-        throw std::invalid_argument("cannot resolve host: " + host);
-    }
-    for (const auto & addr : addrs) {
-        if (!allow_private && !server_addr_is_public(addr)) {
-            throw std::invalid_argument("host is not a public address: " + host);
-        }
-    }
-    return addrs[0];
-}
-
-void handle_media(
-        std::vector<raw_buffer> & out_files,
-        const std::string & url,
-        const std::string & media_path,
-        bool allow_private_urls) {
-    if (!media_path.empty()) {
-        // should already be enforced by arg.cpp, but checking just in case
-        GGML_ASSERT(media_path.back() == DIRECTORY_SEPARATOR);
-    }
-
-    if (string_starts_with(url, "http")) {
-        // download remote image
-        // TODO @ngxson : maybe make these params configurable
-        common_remote_params params;
-        params.max_size = 1024 * 1024 * 10; // 10MB
-        params.timeout  = 10; // seconds
-        params.resolve_host = [allow_private_urls](const std::string & host) {
-            return server_resolve_public_addr(host, allow_private_urls);
-        };
-        SRV_INF("downloading image from '%s'\n", url.c_str());
-        auto res = common_remote_get_content(url, params);
-        if (200 <= res.first && res.first < 300) {
-            SRV_INF("downloaded %zu bytes\n", res.second.size());
-            raw_buffer data;
-            data.insert(data.end(), res.second.begin(), res.second.end());
-            out_files.push_back(data);
-        } else {
-            throw std::runtime_error("Failed to download image");
-        }
-
-    } else if (string_starts_with(url, "file://")) {
-        if (media_path.empty()) {
-            throw std::invalid_argument("file:// URLs are not allowed unless --media-path is specified");
-        }
-        // load local image file
-        std::string file_path = url.substr(7); // remove "file://"
-        raw_buffer data;
-        if (!fs_validate_filename(file_path, true)) {
-            throw std::invalid_argument("file path is not allowed: " + file_path);
-        }
-        SRV_INF("loading image from local file '%s'\n", (media_path + file_path).c_str());
-        std::ifstream file(media_path + file_path, std::ios::binary);
-        if (!file) {
-            throw std::invalid_argument("file does not exist or cannot be opened: " + file_path);
-        }
-        data.assign((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        out_files.push_back(data);
-
-    } else if (string_starts_with(url, "data:")) {
-        // try to decode base64 image or video
-        std::vector<std::string> parts = string_split<std::string>(url, /*separator*/ ',');
-        if (parts.size() != 2) {
-            throw std::invalid_argument("Invalid uri-encoded base64 value");
-        } else if (!string_starts_with(parts[0], "data:image/")
-                && !string_starts_with(parts[0], "data:video/")
-                && !string_starts_with(parts[0], "data:audio/")) {
-            throw std::invalid_argument("Invalid uri format: " + parts[0]);
-        } else if (!string_ends_with(parts[0], "base64")) {
-            throw std::invalid_argument("uri must be base64 encoded");
-        } else {
-            auto base64_data = parts[1];
-            auto decoded_data = base64_decode(base64_data);
-            out_files.push_back(decoded_data);
-        }
-
-    } else {
-        // try as raw base64 string
-        auto decoded_data = base64_decode(url);
-        if (decoded_data.empty()) {
-            throw std::runtime_error("Invalid base64 value");
-        }
-        out_files.push_back(decoded_data);
-    }
-}
-// load media files from an OAI content array, then replace each media part with a media marker text part
-static void oaicompat_content_load_media(json & content, const server_chat_params & opt, std::vector<raw_buffer> & out_files, const std::string & marker, bool allow_media_marker_parts = false) {
-    for (auto & p : content) {
+static void oaicompat_content_validate_text(const json & content) {
+    for (const auto & p : content) {
         std::string type = json_value(p, "type", std::string());
-        if (type == "media_marker" && allow_media_marker_parts) {
-            // the caller already put the file in out_files
-            p["text"] = marker;
-
-        } else if (type == "image_url") {
-            if (!opt.allow_image) {
-                throw std::runtime_error("image input is not supported - hint: if this is unexpected, you may need to provide the mmproj");
-            }
-
-            json image_url = json_value(p, "image_url", json::object());
-            std::string url = json_value(image_url, "url", std::string());
-            handle_media(out_files, url, opt.media_path, opt.media_allow_private_urls);
-
-            p["type"] = "media_marker";
-            p["text"] = marker;
-            p.erase("image_url");
-
-        } else if (type == "input_video" || type == "video_url") {
-            if (!opt.allow_video) {
-                throw std::runtime_error("video input is not supported - hint: if this is unexpected, you may need to provide the mmproj");
-            }
-
-            // accept the OpenAI-style "video_url" key as an alias of "input_video"
-            json input_video = json_value(p, type, json::object());
-            std::string url  = json_value(input_video, "data",
-                                    json_value(input_video, "url", std::string()));
-            handle_media(out_files, url, opt.media_path, opt.media_allow_private_urls);
-
-            p["type"] = "media_marker";
-            p["text"] = marker;
-            p.erase("input_video");
-            p.erase("video_url");
-
-        } else if (type != "text" && type != "tool_reference") {
+        if (type == "image_url" || type == "input_video" || type == "video_url") {
+            throw std::runtime_error("multimodal input is not supported");
+        }
+        if (type != "text" && type != "tool_reference") {
             throw std::invalid_argument("unsupported content[].type");
         }
     }
 }
 
-server_tokens tokenize_oai_content_array(const llama_vocab * vocab, mtmd_context * mctx, const server_chat_params & opt, json content, bool add_special, bool parse_special, const mtmd_helper_init_opt & init_opt) {
+server_tokens tokenize_oai_content_array(const llama_vocab * vocab, json content, bool add_special, bool parse_special) {
     if (!content.is_array()) {
         throw std::invalid_argument("\"content\" must be an array");
     }
 
-    std::vector<raw_buffer> files;
-    oaicompat_content_load_media(content, opt, files, get_media_marker());
+    oaicompat_content_validate_text(content);
 
     std::string prompt;
     for (const auto & p : content) {
         prompt += json_value(p, "text", std::string());
     }
 
-    if (files.empty()) {
-        return server_tokens(common_tokenize(vocab, prompt, add_special, parse_special), false);
-    }
-
-    return process_mtmd_prompt(mctx, prompt, files, init_opt);
+    return server_tokens(common_tokenize(vocab, prompt, add_special, parse_special));
 }
 
 // used by /chat/completions endpoint
@@ -1437,9 +718,7 @@ json oaicompat_chat_params_parse(
     const llama_vocab * vocab,
     json & body, /* openai api json semantics */
     const server_chat_params & opt,
-    std::vector<raw_buffer> & out_files,
-    common_chat_session & out_session,
-    bool allow_media_marker_parts)
+    common_chat_session & out_session)
 {
     json llama_params;
 
@@ -1501,7 +780,7 @@ json oaicompat_chat_params_parse(
         json_schema["type"] = "object";
     }
 
-    // get input files
+    // validate messages
     if (!body.contains("messages")) {
         throw std::invalid_argument("'messages' is required");
     }
@@ -1509,8 +788,6 @@ json oaicompat_chat_params_parse(
     if (!messages.is_array()) {
         throw std::invalid_argument("Expected 'messages' to be an array");
     }
-    // new marker for each request, so the user cannot type it in the message text
-    const std::string media_marker = get_media_marker(false);
     for (auto & msg : messages) {
         std::string role = json_value(msg, "role", std::string());
         if (role != "assistant" && !msg.contains("content")) {
@@ -1533,7 +810,7 @@ json oaicompat_chat_params_parse(
             throw std::invalid_argument("Expected 'content' to be a string or an array");
         }
 
-        oaicompat_content_load_media(content, opt, out_files, media_marker, allow_media_marker_parts);
+        oaicompat_content_validate_text(content);
     }
 
     auto caps = common_chat_templates_get_caps(opt.tmpls.get());
@@ -1626,7 +903,6 @@ json oaicompat_chat_params_parse(
     // Apply chat template to the list of messages
     common_chat_session_params session_params;
     session_params.echo = json_value(body, "echo", false);
-    session_params.media_marker = media_marker;
     out_session = common_chat_session(opt.tmpls.get(), vocab, inputs, session_params);
 
     llama_params["prompt"] = out_session.prompt().str();
@@ -2217,53 +1493,19 @@ std::string format_rerank_template(
 server_tokens format_prompt_rerank(
         const struct llama_model * model,
         const struct llama_vocab * vocab,
-        mtmd_context * mctx,
         const std::string & query,
-        const std::string & doc,
-        const std::vector<raw_buffer> & query_files,
-        const std::vector<raw_buffer> & doc_files,
-        const mtmd_helper_init_opt & init_opt) {
+        const std::string & doc) {
     server_tokens result = {};
-
-    // media must be spliced through the mtmd pipeline
-    if ((!query_files.empty() || !doc_files.empty()) && mctx == nullptr) {
-        throw std::invalid_argument("multimodal rerank input requires --mmproj");
-    }
 
     const char * rerank_prompt = llama_model_chat_template(model, "rerank");
 
     if (rerank_prompt != nullptr) {
-        // multimodal: append one media marker per image (arrays already flattened by caller)
-        std::string q = query;
-        for (size_t i = 0; i < query_files.size(); i++) {
-            q += get_media_marker();
-        }
-        std::string d = doc;
-        for (size_t i = 0; i < doc_files.size(); i++) {
-            d += get_media_marker();
-        }
-
-        std::string prompt = format_rerank_template(rerank_prompt, q, d);
-
-        if (query_files.empty() && doc_files.empty()) {
-            server_tokens tokens = tokenize_input_subprompt(vocab, mctx, prompt, false, true, init_opt);
-            result.push_back(tokens);
-        } else {
-            // process_mtmd_prompt returns a complete mtmd server_tokens; return it directly
-            // (push_back into a non-mtmd result would hit the NULL placeholder tokens)
-            std::vector<raw_buffer> files;
-            files.insert(files.end(), query_files.begin(), query_files.end());
-            files.insert(files.end(), doc_files.begin(),   doc_files.end());
-            return process_mtmd_prompt(mctx, prompt, files, init_opt);
-        }
+        std::string prompt = format_rerank_template(rerank_prompt, query, doc);
+        server_tokens tokens = tokenize_input_subprompt(vocab, prompt, false, true);
+        result.push_back(tokens);
     } else {
-        if (!query_files.empty() || !doc_files.empty()) {
-            throw std::invalid_argument("multimodal rerank input requires a model with a rerank chat template");
-        }
-
-        // Get EOS token - use SEP token as fallback if EOS is not available
-        server_tokens query_tokens = tokenize_input_subprompt(vocab, mctx, query, false, false, init_opt);
-        server_tokens doc_tokens   = tokenize_input_subprompt(vocab, mctx, doc,   false, false, init_opt);
+        server_tokens query_tokens = tokenize_input_subprompt(vocab, query, false, false);
+        server_tokens doc_tokens   = tokenize_input_subprompt(vocab, doc,   false, false);
         llama_token eos_token = llama_vocab_eos(vocab);
         if (eos_token == LLAMA_TOKEN_NULL) {
             eos_token = llama_vocab_sep(vocab);

@@ -19,9 +19,6 @@ struct server_context_meta {
     std::set<std::string> model_aliases;
     std::set<std::string> model_tags;
     std::string model_path;
-    bool has_mtmd;
-    bool has_inp_image;
-    bool has_inp_video;
     int slot_n_ctx;
     int n_ubatch;
     enum llama_pooling_type pooling_type;
@@ -125,7 +122,6 @@ private:
             const server_http_req & req,
             server_task_type type,
             const json & data,
-            const std::vector<raw_buffer> & files,
             task_response_type res_type,
             const common_chat_session & chat_session = {});
     std::unique_ptr<server_res_generator> handle_slots_save(const server_http_req & req, int id_slot);

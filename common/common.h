@@ -629,21 +629,6 @@ struct common_params {
         bool cpu_share     = false;
     } moe_cache_fit_keep;
 
-    // multimodal models (see tools/mtmd)
-    struct common_params_model mmproj;
-    bool mmproj_use_gpu = true;                 // use GPU for multimodal model
-    ggml_backend_dev_t mmproj_device = nullptr; // GPU device to use for multimodal model
-    bool no_mmproj = false;                     // explicitly disable multimodal model
-    std::vector<std::string> image;             // path to image file(s) ; TODO: change the name to "media"
-    int image_min_tokens = -1;
-    int image_max_tokens = -1;
-    int mtmd_batch_max_tokens = 1024;
-
-    // for video input
-    float       video_fps                   = 4.0f;
-    int64_t     video_timestamp_interval_ms = 5000;
-    std::string video_ffmpeg_bin_dir        = "";
-
     // finetune
     struct lr_opt lr;
     enum ggml_opt_optimizer_type optimizer = GGML_OPT_OPTIMIZER_TYPE_ADAMW;
@@ -669,9 +654,6 @@ struct common_params {
     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
     bool    cache_ram_explicit  = false; // set by --cache-ram
-    std::string cache_disk_path;             // directory of the disk prompt cache, empty = disabled
-    int32_t cache_disk_max_size_mib = -1;       // -1 = no limit
-    int32_t cache_disk_min_tokens = 1024;          // shorter prompts are not saved to disk
 
     std::string api_prefix    = "";                                                                         // NOLINT
     std::string chat_template = "";                                                                         // NOLINT
@@ -707,8 +689,6 @@ struct common_params {
     bool endpoint_metrics = false;
 
     std::string slot_save_path;
-    std::string media_path; // path to directory for loading media files
-    bool media_allow_private_urls = false; // allow http(s) media URLs on local or private addresses
 
     float slot_prompt_similarity = 0.1f;
 

@@ -4,8 +4,6 @@
 #include "log.h"
 #include "llama.h"
 #include "chat.h"
-#include "mtmd.h"
-#include "mtmd-helper.h"
 #include "subproc.h"
 
 #include "json.h"
@@ -108,14 +106,7 @@ std::string random_string();
 std::string gen_chatcmplid();
 std::string gen_tool_call_id();
 
-// use_global = true: random marker shared by the whole process, it changes each time the server restarts
-// use_global = false: new random marker on each call, use it when user text must not be able to fake the marker
-std::string get_media_marker(bool use_global = true);
-
-//
-json server_model_architecture_json(
-        bool inp_image,
-        bool inp_video);
+json server_model_architecture_json();
 
 //
 // lora utils
@@ -144,52 +135,26 @@ std::vector<size_t> lora_get_enabled_ids(const std::vector<common_adapter_lora_i
 //
 
 /**
- * server_tokens is a helper to manage the input tokens and image for the server.
- * it is made this way to simplify the logic of KV cache management.
+ * server_tokens is a helper to manage the input tokens for the server.
  */
 struct server_tokens {
-    bool has_mtmd = false;
-
-    using prompt_hash = std::array<uint8_t, 32>; // SHA-256
-
-private: // disallow accessing these members directly, risking out-of-sync
-
-    // map a **start** index in tokens to the image chunk
-    // note: the order need to be in-sync with tokens
-    std::map<size_t, mtmd::input_chunk_ptr> map_idx_to_media;
-
-    // list of tokens
-    //   if the token is LLAMA_TOKEN_NULL, it indicates that this position is occupied by media chunk
-    //   otherwise, it is a normal text token
-    // note: a non-text chunk can occupy multiple tokens (aka memory cells) in the token list
-    // note(2): for M-RoPE, an image can occupy different number of pos; do not assume 1-to-1 mapping tokens <-> pos
+private:
     llama_tokens tokens;
-
-    // for ex. with input of 5 text tokens and 2 images (each image occupies 3 tokens and 2 pos):
-    //      [0] [1] [2] [3] [4] [img0] [img0] [img0] [img1] [img1] [img1]
-    // idx  0   1   2   3   4   5      6      7      8      9      10
-    // pos  0   1   2   3   4   5      5      5      7      7      7
-    // map_idx_to_media will contain: {5, img0}, {8, img1}
 
 public:
     server_tokens() = default;
     ~server_tokens() = default;
 
-    // Prevent copying
-    // TODO: server_tokens should be copyable - remove this:
     server_tokens(const server_tokens&) = delete;
     server_tokens& operator=(const server_tokens&) = delete;
 
-    // Allow moving (usually implicitly generated if members are movable)
     server_tokens(server_tokens&&) = default;
     server_tokens& operator=(server_tokens&&) = default;
 
-    // Allow accessing elements using [] operator
     llama_token operator[](size_t index) { return tokens[index]; }
     const llama_token& operator[](size_t index) const { return tokens[index]; }
 
-    server_tokens(mtmd::input_chunks & mtmd_chunks, bool has_mtmd);
-    server_tokens(const llama_tokens & tokens, bool has_mtmd);
+    explicit server_tokens(const llama_tokens & tokens);
 
     // for debugging
     std::string str() const;
@@ -200,25 +165,9 @@ public:
     // number of tokens with position < max_pos
     size_t size_up_to_pos(llama_pos max_pos) const;
 
-    const mtmd::input_chunk_ptr & find_chunk(size_t idx) const;
-
-    size_t n_media() const { return map_idx_to_media.size(); }
-
-    // find next media chunk after idx
-    // returns a pair of pointer to the chunk (nullptr if not found) and its start index in tokens
-    std::pair<const mtmd::input_chunk_ptr *, size_t> find_next_media_chunk(size_t idx) const;
-
     void push_back(llama_token tok);
 
-    // will create a copy of the chunk if it contains non-text data
-    void push_back(const mtmd_input_chunk * chunk);
-
-    // same as push_back, but media chunks are stored as placeholders (no image data)
-    // only use this if the chunk will never be encoded again (e.g. it is already in the KV cache)
-    void push_back_placeholder(const mtmd_input_chunk * chunk);
-
-    // appends server tokens, updates the media map. copies media chunks.
-    void push_back(server_tokens & tokens);
+    void push_back(const server_tokens & other);
 
     // for compatibility with context shift and prompt truncation
     void insert(const llama_tokens & inp_tokens);
@@ -229,7 +178,7 @@ public:
     llama_tokens get_text_tokens() const;
 
     std::vector<char> serialize() const;
-    static server_tokens deserialize(const llama_tokens & packed, bool has_mtmd);
+    static server_tokens deserialize(const llama_tokens & packed);
 
     // for compatibility with speculative decoding
     void set_token(llama_pos pos, llama_token id);
@@ -239,7 +188,6 @@ public:
     bool empty() const { return tokens.empty(); }
 
     void clear() {
-        map_idx_to_media.clear();
         tokens.clear();
     }
 
@@ -249,13 +197,8 @@ public:
 
     size_t get_common_prefix(const server_tokens & b) const;
 
-    // hash of the text tokens and the media ids
-    prompt_hash get_hash() const;
-
-    // split the tokens into message spans, skipping over media chunks
     common_chat_msg_spans find_message_spans(const common_chat_msg_delimiters & delims) const;
 
-    // check text token IDs and the mapping between media chunks and token ranges
     bool validate(const struct llama_context * ctx) const;
 
     server_tokens clone() const;
@@ -288,73 +231,27 @@ llama_tokens tokenize_mixed(const llama_vocab * vocab, const json & json_prompt,
 // if validate_utf8(text) == text.size(), then the whole text is valid utf8
 size_t validate_utf8(const std::string& text);
 
-// true if the address is publicly routable
-bool server_addr_is_public(const std::string & addr);
-
-// resolve host to an address to connect to; throws if not resolvable or not public (unless allow_private)
-std::string server_resolve_public_addr(const std::string & host, bool allow_private);
-
-// load a media file from an URL (http, file, data) or from raw base64 data
-// http(s) URLs must resolve to public addresses unless allow_private_urls
-void handle_media(
-        std::vector<raw_buffer> & out_files,
-        const std::string & url,
-        const std::string & media_path,
-        bool allow_private_urls = false);
-
-// process mtmd prompt, return the server_tokens containing both text tokens and media chunks
-// if is_placeholder is true, the media chunk will be treated as placeholder for counting tokens; the output tokens are not usable for actual inference (e.g. for submitting a task to server_queue)
-server_tokens process_mtmd_prompt(
-                                        mtmd_context * mctx,
-                                        const std::string & prompt,
-                                        const std::vector<raw_buffer> & files,
-                                         const mtmd_helper_init_opt & init_opt,
-                                          bool is_placeholder = false);
-
-// decode one media url (http/file/data-uri) into out_files; throws on failure
-void handle_media(std::vector<raw_buffer> & out_files, const std::string & url, const std::string & media_path, bool allow_private_urls);
-
 // tokenize a rendered chat prompt, user input parts are tokenized without special tokens unless chat_input_special is set
-// only the session's media marker is replaced by files, other markers are normal text
-// see process_mtmd_prompt() for is_placeholder
 server_tokens tokenize_chat_prompt(
-                                        const llama_vocab * vocab,
-                                        mtmd_context * mctx,
-                                        const common_chat_session & session,
-                                        const std::vector<raw_buffer> & files,
-                                        bool chat_input_special,
-                                        const mtmd_helper_init_opt & init_opt,
-                                        bool is_placeholder = false);
+        const llama_vocab * vocab,
+        const common_chat_session & session,
+        bool chat_input_special);
 
 /**
- * break the input "prompt" object into multiple prompt if needed, then tokenize them
- * this supports these cases:
- * - "prompt": "string"
- * - "prompt": [12, 34, 56]
- * - "prompt": [12, 34, "string", 56, 78]
- * - "prompt": { "prompt_string": "string", "multimodal_data": [ "base64" ] }
- * and multiple prompts (multi-tasks):
- * - "prompt": ["string1", "string2"]
- * - "prompt": ["string1", [12, 34, 56]]
- * - "prompt": [[12, 34, 56], [78, 90, 12]]
- * - "prompt": [[12, 34, "string", 56, 78], [12, 34, 56], { "prompt_string": "string", "multimodal_data": [ "base64" ]}]
+ * break the input "prompt" object into multiple prompts if needed, then tokenize them
  */
 std::vector<server_tokens> tokenize_input_prompts(
-                                        const llama_vocab * vocab,
-                                        mtmd_context * mctx,
-                                        const json & json_prompt,
-                                        bool add_special,
-                                        bool parse_special,
-                                        const mtmd_helper_init_opt & init_opt);
+        const llama_vocab * vocab,
+        const json & json_prompt,
+        bool add_special,
+        bool parse_special);
 
 // tokenize a single prompt, see tokenize_input_prompts() for the supported shapes
 server_tokens tokenize_input_subprompt(
-                                        const llama_vocab * vocab,
-                                        mtmd_context * mctx,
-                                        const json & json_prompt,
-                                        bool add_special,
-                                        bool parse_special,
-                                        const mtmd_helper_init_opt & init_opt);
+        const llama_vocab * vocab,
+        const json & json_prompt,
+        bool add_special,
+        bool parse_special);
 
 //
 // OAI utils
@@ -367,13 +264,9 @@ struct server_chat_params {
     common_reasoning_format reasoning_format;
     std::map<std::string, std::string> chat_template_kwargs; // mapping key --> json value
     common_chat_templates_ptr tmpls;
-    bool allow_image;
-    bool allow_video;
     bool enable_thinking = true;
     int  reasoning_budget = -1;
     std::string reasoning_budget_message;
-    std::string media_path;
-    bool media_allow_private_urls = false;
     bool force_pure_content = false;
     std::string json_schema;
     bool prompt_hints = true;
@@ -387,19 +280,14 @@ json oaicompat_chat_params_parse(
     const llama_vocab * vocab,
     json & body, /* openai api json semantics */
     const server_chat_params & opt,
-    std::vector<raw_buffer> & out_files,
-    common_chat_session & out_session,
-    bool allow_media_marker_parts = false); // only for messages built by the server, never from the request
+    common_chat_session & out_session);
 
 // used by /embeddings endpoint, content has the same format as a chat message content array
 server_tokens tokenize_oai_content_array(
     const llama_vocab * vocab,
-    mtmd_context * mctx,
-    const server_chat_params & opt,
     json content,
     bool add_special,
-    bool parse_special,
-    const mtmd_helper_init_opt & init_opt);
+    bool parse_special);
 
 // byte offset in text of the first byte of each token, plus text.size() at the end
 // tokens that are not in the text (BOS, EOS) have zero width
@@ -526,25 +414,6 @@ struct server_slot_stats {
     json to_json() const;
 };
 
-// for /metrics, the counters restart when the model is loaded again after sleeping
-struct server_prompt_cache_disk_stats {
-    uint64_t n_saves      = 0; // files written
-    uint64_t n_loads      = 0; // files read
-    uint64_t n_evictions  = 0; // files removed to stay under the size limit
-
-    uint64_t n_skips_lora       = 0;
-    uint64_t n_skips_min_tokens = 0;
-    uint64_t n_skips_quota      = 0;
-    uint64_t size_saved   = 0; // in bytes
-    uint64_t size_loaded  = 0; // in bytes
-    uint64_t t_save       = 0; // in microseconds
-    uint64_t t_load       = 0; // in microseconds
-
-    // current state of the directory, the files of other models included
-    uint64_t n_files = 0;
-    uint64_t size    = 0; // in bytes
-};
-
 // shared between server_context_impl and server_task_result_*
 // unlike server_slot_stats, server_metrics is server-global and cumulative, not tied to a slot
 struct server_metrics {
@@ -658,17 +527,11 @@ std::string format_rerank_template(
         const std::string & doc);
 
 // format rerank task: [BOS]query[EOS][SEP]doc[EOS].
-// query_files/doc_files carry decoded media for multimodal (Qwen) inputs; when non-empty the
-// prompt is built with get_media_marker() sentinels and spliced via process_mtmd_prompt.
 server_tokens format_prompt_rerank(
         const struct llama_model * model,
         const struct llama_vocab * vocab,
-        mtmd_context * mctx,
         const std::string & query,
-        const std::string & doc,
-        const std::vector<raw_buffer> & query_files,
-        const std::vector<raw_buffer> & doc_files,
-        const mtmd_helper_init_opt & init_opt);
+        const std::string & doc);
 
 // simple implementation of a pipe
 // used for streaming data between threads

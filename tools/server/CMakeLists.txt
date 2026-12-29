@@ -12,7 +12,7 @@ add_executable(llama-server
 )
 
 target_include_directories(llama-server PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR})
-target_link_libraries     (llama-server PRIVATE llama-common mtmd cpp-httplib vendor::hash ${CMAKE_THREAD_LIBS_INIT})
+target_link_libraries     (llama-server PRIVATE llama-common cpp-httplib vendor::hash ${CMAKE_THREAD_LIBS_INIT})
 target_compile_features   (llama-server PRIVATE cxx_std_17)
 
 install(TARGETS llama-server RUNTIME)
