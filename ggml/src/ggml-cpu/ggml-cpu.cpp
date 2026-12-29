@@ -1097,9 +1097,7 @@ static void moe_fast_quant_hid(int chunk, const void * ptr) {
     const auto * j = (const ggml_cpu_moe_fast_job *) ptr;
     const int i0 = chunk * 4;
     const int i1 = std::min(i0 + 4, j->n_active);
-    for (int i = i0; i < i1; ++i) {
-        j->hid_from_float(j->hid_f32 + (size_t) i * j->n_ff, j->hid_vec_mut + (size_t) i * j->hid_vec_row, j->n_ff);
-    }
+    j->hid_from_float(j->hid_f32 + (size_t) i0 * j->n_ff, j->hid_vec_mut + (size_t) i0 * j->hid_vec_row, (int64_t) (i1 - i0) * j->n_ff);
 }
 
 // the rows of src (n values each) in type: src itself for F32, else converted into buf; used selects the rows, nullptr for all
@@ -1114,8 +1112,12 @@ static const uint8_t * moe_fast_vec_rows(ggml_type type, const float * src, int 
         buf.resize((size_t) n_rows * row_size);
     }
     const auto from_float = ggml_get_type_traits_cpu(type)->from_float;
+    if (used == nullptr) {
+        from_float(src, buf.data(), (int64_t) n_rows * n);
+        return buf.data();
+    }
     for (int i = 0; i < n_rows; ++i) {
-        if (used == nullptr || used[i]) {
+        if (used[i]) {
             from_float(src + (size_t) i * n, buf.data() + (size_t) i * row_size, n);
         }
     }
@@ -1250,7 +1252,7 @@ static bool ggml_backend_cpu_moe_fast_run_impl(
     job.rows_embd = moe_fast_chunk_rows(job.down_nb1);
 
     pool->run(moe_fast_phase1, job.n_groups*moe_fast_chunks(n_ff, job.rows_ff), &job);
-    if (hid_qtype != GGML_TYPE_F32 && job.n_active >= 12) {
+    if (hid_qtype != GGML_TYPE_F32 && job.n_active >= 16) {
         job.hid_vec_row = ggml_row_size(hid_qtype, n_ff);
         if (pool->hid_vec.size() < (size_t) job.n_active * job.hid_vec_row) {
             pool->hid_vec.resize((size_t) job.n_active * job.hid_vec_row);
