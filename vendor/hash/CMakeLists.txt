@@ -21,12 +21,7 @@ add_library(vendor::hash ALIAS ${TARGET})
 target_compile_features(${TARGET} PRIVATE cxx_std_17)
 
 # disable warnings in 3rd party code, but keep them for hash.cpp
-if (CMAKE_C_COMPILER_ID STREQUAL "MSVC")
-    set(NO_WARN_FLAG /w)
-else()
-    set(NO_WARN_FLAG -w)
-endif()
-set_source_files_properties(${VENDOR_SRCS} PROPERTIES COMPILE_OPTIONS ${NO_WARN_FLAG})
+set_source_files_properties(${VENDOR_SRCS} PROPERTIES COMPILE_OPTIONS -w)
 
 # sha1 lives in a namespace to avoid a clash with boringssl, see scripts/sync_vendor.py
 set_source_files_properties(sha1/sha1.c PROPERTIES LANGUAGE CXX)

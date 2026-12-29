@@ -36,9 +36,6 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#include <sys/types.h>
-#include <pwd.h>
-
 common_time_meas::common_time_meas(int64_t & t_acc, bool disable) : t_start_us(disable ? -1 : ggml_time_us()), t_acc(t_acc) {}
 
 common_time_meas::~common_time_meas() {
@@ -766,46 +763,6 @@ void fs_write_atomic(const std::filesystem::path & path, const std::string & dat
 bool fs_is_directory(const std::string & path) {
     std::filesystem::path dir(path);
     return std::filesystem::exists(dir) && std::filesystem::is_directory(dir);
-}
-
-std::string common_get_env(const std::string & name) {
-    const char * value = std::getenv(name.c_str());
-    return value == nullptr ? "" : value;
-}
-
-static std::filesystem::path get_home_directory() {
-    std::filesystem::path home = common_get_env("HOME");
-    if (!home.empty()) {
-        return home;
-    }
-    const struct passwd * pw = getpwuid(getuid());
-    if (!pw || !pw->pw_dir || !*pw->pw_dir) {
-        throw std::runtime_error("Failed to find $HOME directory");
-    }
-    return pw->pw_dir;
-}
-
-static std::filesystem::path fs_get_cache_directory() {
-    std::filesystem::path cache_directory = common_get_env("NANO_CACHE");
-    if (!cache_directory.empty()) {
-        return cache_directory;
-    }
-    cache_directory = common_get_env("XDG_CACHE_HOME");
-    if (cache_directory.empty()) {
-        cache_directory = get_home_directory() / ".cache";
-    }
-    return cache_directory / "nano";
-}
-
-std::filesystem::path fs_get_cache_file(const std::string & filename) {
-    GGML_ASSERT(filename.find(DIRECTORY_SEPARATOR) == std::string::npos);
-    const std::filesystem::path cache_directory = fs_get_cache_directory();
-    std::error_code ec;
-    common_create_directories(cache_directory, ec);
-    if (ec) {
-        throw std::runtime_error("failed to create cache directory: " + cache_directory.string());
-    }
-    return cache_directory / filename;
 }
 
 //

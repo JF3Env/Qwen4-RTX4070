@@ -608,11 +608,7 @@ bool ggml_cuda_internal_async_reads(const ggml_backend_cuda_context & ctx, const
 }
 
 void ggml_cuda_internal_async_reorder(ggml_cgraph * cgraph) {
-    static const bool enabled = [] {
-        const char * env = getenv("GGML_CUDA_CACHE_OVERLAP");
-        return env == nullptr || atoi(env) != 0;
-    }();
-    if (!enabled || cgraph == nullptr || cgraph->n_nodes <= 1) {
+    if (cgraph == nullptr || cgraph->n_nodes <= 1) {
         return;
     }
 

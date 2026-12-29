@@ -183,17 +183,6 @@ static void tiled_unpack_src1_q8_K(const block_q8_K * const * rows, int n_rows, 
     }
 }
 
-// GGML_CPU_TILED_MM: master switch, on by default. If off, we fast return false and normal vec_dot mul_mat resumes
-static bool ggml_tiled_matmul_enabled(void) {
-    static bool enabled = true;
-    static std::once_flag flag;
-    std::call_once(flag, []() {
-        const char * env = getenv("GGML_CPU_TILED_MM");
-        enabled = env == NULL || atoi(env) != 0;
-    });
-    return enabled;
-}
-
 // GGML_CPU_TILED_MM_FORCE: test/bench only, take the tiled path even when unprofitable
 static bool ggml_tiled_matmul_forced(void) {
     static bool forced = false;
@@ -212,9 +201,6 @@ static bool ggml_tiled_supported(const ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
 
-    if (!ggml_tiled_matmul_enabled()) {
-        return false;
-    }
     // the tiles are written back as F32
     if (dst->type != GGML_TYPE_F32) {
         return false;
@@ -240,11 +226,8 @@ static bool ggml_tiled_supported(const ggml_tensor * dst) {
     return true;
 }
 
-// per-thread workspace slot size (0 when tiled is disabled or unsupported on this arch)
+// per-thread workspace slot size
 static size_t ggml_tiled_ws_size(void) {
-    if (!ggml_tiled_matmul_enabled()) {
-        return 0;
-    }
     return TILED_WS_SLOT; // clean 512KB slot, rounded up from sizeof(tiled_ws)
 }
 

@@ -1690,15 +1690,13 @@ struct ggml_cplan ggml_graph_plan(
 
 // Try to fuse the current node with subsequent nodes for better performance.
 // Returns the number of nodes skipped by fusion (>=1), or 0 if no fusion was applied.
-static bool ggml_cpu_disable_fusion = false;  // initialized once in ggml_cpu_init(), read-only afterwards
-
 static int ggml_cpu_try_fuse_ops(
         const struct ggml_cgraph * cgraph,
         const int node_n,
         const struct ggml_compute_params * params,
         const struct ggml_cplan * cplan) {
 
-    if (ggml_cpu_disable_fusion || cplan->use_ref) {
+    if (cplan->use_ref) {
         return 0;
     }
 
@@ -2032,22 +2030,6 @@ void ggml_cpu_init(void) {
             const uint64_t t_end = ggml_time_us(); UNUSED(t_end);
 
             GGML_PRINT_DEBUG("%s: GELU, Quick GELU, SILU and EXP tables initialized in %f ms\n", __func__, (t_end - t_start)/1000.0);
-
-            //if (!getenv("OMP_WAIT_POLICY")) {
-            //    // set the wait policy to active, so that OpenMP threads don't sleep
-            //    setenv("OMP_WAIT_POLICY", "active", 0)
-            //}
-
-            if (!getenv("KMP_BLOCKTIME")) {
-                // set the time to wait before sleeping a thread
-                // this is less aggressive than setting the wait policy to active, but should achieve similar results in most cases
-                setenv("KMP_BLOCKTIME", "200", 0); // 200ms
-            }
-        }
-
-        {
-            const char * env = getenv("GGML_CPU_DISABLE_FUSION");
-            ggml_cpu_disable_fusion = (env != NULL && atoi(env) == 1);
         }
 
         is_first_call = false;

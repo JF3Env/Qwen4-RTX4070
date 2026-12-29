@@ -50,7 +50,6 @@ add_library(nano
 set_target_properties(nano PROPERTIES
     VERSION ${NANO_VERSION_BASE}
     SOVERSION ${NANO_VERSION_MAJOR}
-    MACHO_CURRENT_VERSION 0 # keep macOS linker from seeing oversized version number
     UNITY_BUILD ON
     UNITY_BUILD_BATCH_SIZE 16
 )

@@ -124,11 +124,8 @@ struct ggml_tensor_extra_gpu {
     cudaEvent_t events[GGML_CUDA_MAX_DEVICES][GGML_CUDA_MAX_STREAMS]; // events for synchronizing multiple GPUs
 };
 
-#define USE_CUDA_GRAPH
-
 // defined in graph.cuh
 struct ggml_cuda_graph;
-struct ggml_cuda_stream_context;
 
 // defined in internal-ops.cuh
 struct ggml_cuda_internal_async;
@@ -359,14 +356,6 @@ struct ggml_cuda_q8_1_cache {
     bool     capturing            = false;
     bool     stream_safe          = false;
 
-    static bool is_disabled() {
-        static const bool disabled = [] {
-            const char * env = std::getenv("GGML_CUDA_DISABLE_Q8_1_CACHE");
-            return env != nullptr && std::atoi(env) != 0;
-        }();
-        return disabled;
-    }
-
     static size_t slot_cap(int slot_idx) {
         return slot_idx == SLOT_MMQ_FEW_D4 || slot_idx == SLOT_MMQ_FEW_DS4 ? 2 * 1024 * 1024 : 20 * 1024 * 1024;
     }
@@ -432,7 +421,7 @@ struct ggml_cuda_q8_1_cache {
     }
 
     bool usable(int device) const {
-        return graph_active && stream_safe && !is_disabled() && ggml_cuda_get_device() == device;
+        return graph_active && stream_safe && ggml_cuda_get_device() == device;
     }
 
     void invalidate_all() {
@@ -679,7 +668,6 @@ struct ggml_backend_cuda_context {
 
     explicit ggml_backend_cuda_context(int device);
 
-    std::unique_ptr<ggml_cuda_stream_context> concurrent_stream_context;
     std::unique_ptr<ggml_cuda_internal_async> internal_async;
     ggml_cuda_q8_1_cache q8_1_cache;
     // the down projection that reads the q8_1 output of a fused gate/up/GLU MMQ in place of its unwritten F32 output
@@ -696,8 +684,6 @@ struct ggml_backend_cuda_context {
     }
 
     cudaStream_t stream() { return stream(device, curr_stream_no); }
-
-    ggml_cuda_stream_context & stream_context() { return *concurrent_stream_context; }
 
     cublasHandle_t cublas_handle() {
         if (cublas_handles[device][curr_stream_no] == nullptr) {

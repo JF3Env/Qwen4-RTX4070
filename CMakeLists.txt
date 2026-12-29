@@ -27,7 +27,7 @@ set(CMAKE_WARN_UNUSED_CLI YES)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-if (NOT XCODE AND NOT MSVC AND NOT CMAKE_BUILD_TYPE)
+if (NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
     set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS "Debug" "Release" "MinSizeRel" "RelWithDebInfo")
 endif()
@@ -42,25 +42,20 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(NANO_STANDALONE ON)
-
-    include(git-vars)
 else()
     set(NANO_STANDALONE OFF)
 endif()
 
-option(NANO_USE_SYSTEM_GGML "Use system libggml" OFF)
 option(BUILD_SHARED_LIBS "build shared libraries" ON)
 
 set(NANO_TOOLS_INSTALL_DEFAULT ${NANO_STANDALONE})
-set(NANO_SUBPROCESS_DEFAULT ON)
 
 #
 # option list
 #
 
 # debug
-option(NANO_ALL_WARNINGS           "nano: enable all compiler warnings"                   ON)
-option(NANO_ALL_WARNINGS_3RD_PARTY "nano: enable all compiler warnings in 3rd party libs" OFF)
+option(NANO_ALL_WARNINGS "nano: enable all compiler warnings" ON)
 
 # build
 option(NANO_FATAL_WARNINGS "nano: enable -Werror flag" OFF)
@@ -76,14 +71,9 @@ option(NANO_BUILD_COMMON "nano: build common utils library" ${NANO_STANDALONE})
 # extra artifacts
 option(NANO_BUILD_TESTS     "nano: build tests"                                                                ${NANO_STANDALONE})
 option(NANO_BUILD_TOOLS     "nano: build tools"                                                                ${NANO_STANDALONE})
-option(NANO_BUILD_SERVER    "nano: build server example"                                                       ${NANO_STANDALONE})
 
 option(NANO_TOOLS_INSTALL "nano: install tools" ${NANO_TOOLS_INSTALL_DEFAULT})
 option(NANO_TESTS_INSTALL "nano: install tests" ON)
-
-# 3rd party libs
-option(NANO_OPENSSL    "nano: use openssl to support HTTPS" ON)
-option(NANO_SUBPROCESS "nano-common: use subprocess, required by server tools and server router mode" ${NANO_SUBPROCESS_DEFAULT})
 
 
 # Required for relocatable CMake package
@@ -106,34 +96,14 @@ if (NOT DEFINED GGML_CUDA_GRAPHS)
     set(GGML_CUDA_GRAPHS_DEFAULT ON)
 endif()
 
-include("cmake/license.cmake")
-license_add_file("nano-inference" "LICENSE")
-
-#
-# compile options
-#
-
-# clang stores the modification time of the precompiled header sources inside the
-# header and rejects it when they differ, so the timestamp is left out of it
-add_compile_options(
-    "$<$<COMPILE_LANG_AND_ID:C,Clang,IntelLLVM>:SHELL:-Xclang -fno-pch-timestamp>"
-    "$<$<COMPILE_LANG_AND_ID:CXX,Clang,IntelLLVM>:SHELL:-Xclang -fno-pch-timestamp>")
-
 #
 # 3rd-party
 #
 
-if (NANO_USE_SYSTEM_GGML)
-    message(STATUS "Using system-provided libggml, skipping ggml build")
-    find_package(ggml REQUIRED)
-    add_library(ggml ALIAS ggml::ggml)
-endif()
-
-if (NOT TARGET ggml AND NOT NANO_USE_SYSTEM_GGML)
+if (NOT TARGET ggml)
     set(GGML_BUILD_NUMBER ${NANO_BUILD_NUMBER})
     set(GGML_BUILD_COMMIT ${NANO_BUILD_COMMIT})
     add_subdirectory(ggml)
-    # ... otherwise assume ggml is added by a parent CMakeLists.txt
 endif()
 
 #
@@ -152,7 +122,7 @@ if (NANO_BUILD_COMMON)
     add_subdirectory(common)
 endif()
 
-if (NANO_BUILD_COMMON AND NANO_BUILD_TESTS AND NOT CMAKE_JS_VERSION)
+if (NANO_BUILD_COMMON AND NANO_BUILD_TESTS)
     include(CTest)
     add_subdirectory(tests)
 endif()

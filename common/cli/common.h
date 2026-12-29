@@ -589,14 +589,6 @@ bool glob_match(const std::string & pattern, const std::string & str);
 //
 
 //
-// Environment utils
-//
-
-// portable environment access, an unset variable reads as an empty string
-// and setting an empty value unsets the variable
-std::string common_get_env(const std::string & name);
-
-//
 // Filesystem utils
 //
 
@@ -608,12 +600,7 @@ inline bool common_create_directories(const std::filesystem::path & path, std::e
     return std::filesystem::create_directories(path / "", ec);
 }
 
-std::filesystem::path fs_get_cache_file(const std::string & filename);
-// what the user edits: ${XDG_CONFIG_HOME:-~/.config}/nano (%APPDATA%\nano on windows)
-// the config directory of older builds, to migrate from: ${XDG_CONFIG_HOME:-~/.config}/Nano Inference (%APPDATA%\Nano Inference on windows)
-// what nano writes on its own: $NANO_HOME, else ~/.nano (%LOCALAPPDATA%\nano on windows)
-
-// owner_only: other users cannot read the file (no effect on windows)
+// owner_only: other users cannot read the file
 void fs_write_atomic(const std::filesystem::path & path, const std::string & data, bool owner_only = false);
 
 //

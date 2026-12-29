@@ -2214,7 +2214,7 @@ static ggml_cuda_q8_1_targets ggml_cuda_q8_1_acquire(
 static void ggml_cuda_mmq_glu_q_out_plan(
         ggml_backend_cuda_context * ctx, const ggml_cgraph * cgraph, const int glu_idx, const ggml_tensor * ids,
         ggml_cuda_mm_fusion_args_host & fusion) {
-    if (!ctx->q8_1_cache.usable(ctx->device) || !ctx->stream_context().concurrent_events.empty() || ctx->mmq_glu_pending != nullptr) {
+    if (!ctx->q8_1_cache.usable(ctx->device) || ctx->mmq_glu_pending != nullptr) {
         return;
     }
 
@@ -3176,9 +3176,7 @@ static int ggml_cuda_try_fuse_mul_mat_vec_q_group(ggml_backend_cuda_context * cu
 
     ggml_tensor * const * nodes = cgraph->nodes + i;
     const ggml_tensor *   src1  = nodes[0]->src[1];
-    // no group with concurrent events: their nodes run on other streams
-    if (!cuda_ctx->stream_context().concurrent_events.empty() ||
-            !ggml_is_contiguous(src1) || src1->ne[1] > MMVQ_MAX_GROUP_BATCH_SIZE || src1->ne[2] != 1 || src1->ne[3] != 1) {
+    if (!ggml_is_contiguous(src1) || src1->ne[1] > MMVQ_MAX_GROUP_BATCH_SIZE || src1->ne[2] != 1 || src1->ne[3] != 1) {
         return 0;
     }
 
@@ -3238,7 +3236,7 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
         }
     }
 
-    if (node->op == GGML_OP_MUL_MAT_ID && cuda_ctx->stream_context().concurrent_events.empty() &&
+    if (node->op == GGML_OP_MUL_MAT_ID &&
             ggml_cuda_match_shared_expert(cgraph, i, i + 3) &&
             ggml_cuda_should_fuse_mul_mat_vec_q(cgraph->nodes[i + 2]->src[1])) {
         const int outputs[] = { i + 2, i + 5 };
@@ -4061,11 +4059,6 @@ static int ggml_cuda_convert_chain_end(const ggml_cgraph * cgraph, int j) {
 }
 
 void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_optimize_params * params) {
-    static const bool enabled = [] {
-        const char * env = getenv("GGML_CUDA_CONVERT_SCRATCH");
-        return env == nullptr || atoi(env) != 0;
-    }();
-
     // producers: the MUL of a fused RMS_NORM -> MUL, it writes q8_1 rows for MMVQ
     struct producer_info {
         int norm; // the RMS_NORM, the MUL is norm + 1
@@ -4084,7 +4077,7 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
 
         // only checks that do not depend on the batch size, the norm kernel checks the rest
         const int64_t ne0 = mul->ne[0];
-        if (!enabled || (mul->type != GGML_TYPE_F32 && mul->type != GGML_TYPE_BF16) || ne0 % QK8_1 != 0 || ne0 > 4*4096) {
+        if ((mul->type != GGML_TYPE_F32 && mul->type != GGML_TYPE_BF16) || ne0 % QK8_1 != 0 || ne0 > 4*4096) {
             continue;
         }
         producers[mul] = { i, -1 };

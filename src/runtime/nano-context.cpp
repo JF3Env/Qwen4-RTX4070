@@ -395,28 +395,10 @@ nano_context::nano_context(
     // resolved after flash attention, see resolve_fused_ops()
     {
         cparams.fused_kv_rows = false;
-
-        const char * NANO_KV_ROWS_DISABLE = getenv("NANO_KV_ROWS_DISABLE");
-        if (!NANO_KV_ROWS_DISABLE) {
-            // a unified cache attends to the cells of each sequence only
-            // the k-pool (QSA) selection attends through row lists whenever the cache has a single stream
-            cparams.auto_fkvr = cparams.kv_unified ||
-                                (hparams.indexer_kpool > 0 && cparams.n_seq_max == 1);
-        } else {
-            NANO_LOG_INFO("%s: NANO_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
-            cparams.auto_fkvr = false;
-        }
-    }
-
-    // initialized later
-
-    {
-        const char * NANO_GRAPH_REUSE_DISABLE = getenv("NANO_GRAPH_REUSE_DISABLE");
-        graph_reuse_disable = NANO_GRAPH_REUSE_DISABLE ? (atoi(NANO_GRAPH_REUSE_DISABLE) != 0) : graph_reuse_disable;
-
-        if (graph_reuse_disable) {
-            NANO_LOG_WARN("%s: graph reuse disabled\n", __func__);
-        }
+        // a unified cache attends to the cells of each sequence only
+        // the k-pool (QSA) selection attends through row lists whenever the cache has a single stream
+        cparams.auto_fkvr = cparams.kv_unified ||
+                            (hparams.indexer_kpool > 0 && cparams.n_seq_max == 1);
     }
 
     {
@@ -2245,7 +2227,7 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
         ggml_backend_sched_synchronize(sched_active);
     }
 
-    const bool reuse_ok = !graph_reuse_disable &&
+    const bool reuse_ok =
                (dgraph ? dgraph->active : gf_res_prev_active == res) &&
                res->can_reuse(gparams) &&
                ggml_backend_sched_can_reuse(cur_sched);
