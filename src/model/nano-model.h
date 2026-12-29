@@ -166,17 +166,10 @@ enum llm_type {
 std::string nano_rope_scaling_type_name(nano_rope_scaling_type rope_scaling_type);
 std::string nano_rope_section_order_name(nano_rope_section_order rope_section_order);
 
-// Map a GGUF activation-name string to llm_ffn_op_type. Returns `fallback` if
-// the string is empty or not recognized.
-llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op_type fallback, bool force_gated = true);
-
 struct nano_layer_nextn {
     struct ggml_tensor * eh_proj               = nullptr;
-    struct ggml_tensor * embed_tokens          = nullptr;
     struct ggml_tensor * enorm                 = nullptr;
     struct ggml_tensor * hnorm                 = nullptr;
-    struct ggml_tensor * shared_head_head      = nullptr;
-    struct ggml_tensor * shared_head_norm      = nullptr;
 
     // qwen4exp: the MTP block collapses its hyper-connection streams with its own mixer
     struct ggml_tensor * hc_head_norm          = nullptr;
@@ -267,9 +260,7 @@ struct nano_layer {
 
     // rwkv7
 
-    // long rope factors
-    struct ggml_tensor * rope_long  = nullptr;
-    struct ggml_tensor * rope_short = nullptr;
+    // rope factors
     struct ggml_tensor * rope_freqs = nullptr;
 
     // altup & laurel
@@ -371,30 +362,6 @@ struct nano_prec_policy {
     void load(nano_model_loader & ml, const nano_model & model);
 };
 
-// transform of a folded weight, applied to the matmul input: optional sign flip, then the normalized block Hadamard rotation
-struct nano_hadamard_transform {
-    ggml_tensor * rot;
-    ggml_tensor * signs; // nullptr for identity sign mode
-
-    // if perm_rep > 1, permute the input from tiled head order [hd, nk, rep] to grouped order [hd, rep, nk] before signs and rotation
-    int64_t perm_hd  = 0;
-    int64_t perm_nk  = 0;
-    int64_t perm_rep = 0;
-
-    // ssm_out of a gated delta net gets its value heads in tiled order, but the fold used grouped order
-    // record the head geometry for that permutation, return false if it does not match the input width
-    bool set_gdn_v_perm(int64_t n_in, int64_t n_v, int64_t n_k) {
-        if (n_k <= 0 || n_v <= 0 || n_v % n_k != 0 || n_in % n_v != 0) {
-            return false;
-        }
-        perm_hd  = n_in / n_v;
-        perm_nk  = n_k;
-        perm_rep = n_v / n_k;
-        return true;
-    }
-};
-using nano_hadamard_rotations = std::unordered_map<const ggml_tensor *, nano_hadamard_transform>;
-
 // ".scale" / ".input_scale" tensors of the matmul weights, keyed by weight
 struct nano_weight_scales {
     std::unordered_map<const ggml_tensor *, ggml_tensor *> scale;
@@ -419,20 +386,6 @@ struct nano_weight_scales {
         }
         return it == input_scale.end() ? nullptr : it->second;
     }
-};
-
-struct nano_hadamard {
-    // names and sign data come from the GGUF metadata in load_hparams, the transforms are made in load_tensors
-    std::unordered_map<std::string, uint32_t> weight_blocks;
-    std::unordered_map<std::string, uint32_t> inverse_blocks;
-
-    std::map<uint32_t, std::vector<int32_t>> sign_data;
-
-    bool gdn_v_grouped = false;
-    bool tied_output = false;
-
-    nano_hadamard_rotations rot; // folded weight -> activation transform
-    nano_hadamard_rotations inv; // latent lookup table -> inverse transform
 };
 
 struct nano_rope_params {
@@ -464,46 +417,17 @@ struct nano_model {
     // per-tensor activation precision policy
     nano_prec_policy prec_policy;
 
-    nano_hadamard hdmd;
-
     nano_weight_scales w_scales;
 
     // see nano_model_set_attn_rot
     bool attn_rot = true;
-
-    // for classifier models
-    std::vector<std::string> classifier_labels;
-    std::vector<std::string> decision_labels;
-
-    // "<arch>.decision.calibration.<name>" -> raw, calibrated, raw, calibrated, ...
-    std::map<std::string, std::vector<float>> decision_calibration;
-
-    // deepseek41 Engram: token id -> id of its normalized form, hashed into the n-grams
-    std::vector<int32_t> engram_token_map;
-    // hy_v4_flash Engram: n_modules*ngram_size hash multipliers, more than hparams.ple_layer_multipliers holds
 
     struct ggml_tensor * tok_embd   = nullptr;
 
     struct ggml_tensor * output_norm     = nullptr;
     struct ggml_tensor * output_norm_b   = nullptr;
     struct ggml_tensor * output          = nullptr;
-    struct ggml_tensor * output_b        = nullptr;
     struct ggml_tensor * output_norm_enc = nullptr;
-
-    // NextN/MTP model-level projections
-
-    // hrm-text initial low-cycle state
-
-    // metis16 hyper-connection stream embeddings, depth memory and continuation head
-
-    // DeepSeek-V4
-
-    // classifier
-    struct ggml_tensor * cls       = nullptr;
-    struct ggml_tensor * cls_b     = nullptr;
-    struct ggml_tensor * cls_out   = nullptr;
-    struct ggml_tensor * cls_out_b = nullptr;
-    struct ggml_tensor * cls_norm  = nullptr;
 
     // gemma3n altup
     struct ggml_tensor * per_layer_tok_embd   = nullptr;
@@ -533,13 +457,6 @@ struct nano_model {
 
     // Trailing KV slots share the weights and device of these layers.
     std::vector<uint32_t> layer_reuse;
-
-    //Dense linear projections for SentenceTransformers models like embeddinggemma
-    // For Sentence Transformers models structure see
-    // https://sbert.net/docs/sentence_transformer/usage/custom_models.html#structure-of-sentence-transformer-models
-    struct ggml_tensor * dense_2_out_layers   = nullptr;
-    struct ggml_tensor * dense_2_out_layers_b = nullptr;
-    struct ggml_tensor * dense_3_out_layers   = nullptr;
 
     // gguf metadata
     std::unordered_map<std::string, std::string> gguf_kv;
@@ -716,12 +633,6 @@ struct nano_model_base : public nano_model {
         int mtp;   // TENSOR_NOT_REQUIRED when the file holds only the trunk, TENSOR_SKIP when MTP is not loaded
     };
     nextn_flags_t nextn_flags(nano_model_loader & ml, llm_tensor trunk_probe = LLM_TENSOR_ATTN_NORM) const;
-
-    // helper: read the prism.hadamard metadata and record which weights are folded
-    void load_hparams_hadamard(nano_model_loader & ml);
-
-    // helper: make the prism.hadamard rotation and sign tensors for the folded weights
-    void load_tensors_hadamard();
 
     // helper: read the SWA pattern as one flag per layer, or as a period expanded by set_swa_pattern
     void load_stats  (nano_model_loader & ml) override;

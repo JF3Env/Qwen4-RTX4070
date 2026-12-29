@@ -173,11 +173,11 @@ nano_moe_cache::impl::impl(const nano_model & model, bool no_alloc, const std::v
         }
         write_trace_header(split_sum);
     }
-    // small ubatches look up and fill the cache within the graph (see build_lookup), but not with Hadamard-folded experts,
-    // and the trace needs the selected experts on the host
+    // small ubatches look up and fill the cache within the graph (see build_lookup),
+    // but the trace needs the selected experts on the host
     // NANO_MOE_CACHE_IN_GRAPH=0 keeps the lookup of the host for all ubatches
     const char * env_in_graph = getenv("NANO_MOE_CACHE_IN_GRAPH");
-    bool in_graph = trace == nullptr && model.hdmd.rot.empty() && (env_in_graph == nullptr || atoi(env_in_graph) != 0);
+    bool in_graph = trace == nullptr && (env_in_graph == nullptr || atoi(env_in_graph) != 0);
 
     std::vector<size_t> n_tensors(devices.size(), 0);
     size_t n_tensors_host = 0;
@@ -543,13 +543,8 @@ nano_moe_cache_lookup nano_moe_cache::build_lookup(const llm_graph_context & g, 
         g.res->add_input(std::move(input));
     }
 
-    // part of the misses may be computed from the host experts, but not with rotated experts
-    bool cpu_part = true;
-    for (ggml_tensor * w : { layer.up_exps, layer.gate_exps, layer.down_exps, layer.gate_up_exps }) {
-        cpu_part = cpu_part && !(w != nullptr && g.hdmd != nullptr && g.hdmd->rot.count(w) > 0);
-    }
-
-    ggml_tensor * cpu_map  = cpu_part ? pimpl->get_cpu_map(il, selected_experts->ne[1]) : nullptr;
+    // part of the misses may be computed from the host experts
+    ggml_tensor * cpu_map  = pimpl->get_cpu_map(il, selected_experts->ne[1]);
     ggml_tensor * slot_map = pimpl->get_slot_map(il, selected_experts->ne[1], selected_experts->ne[0], cpu_map != nullptr);
     if (slot_map == nullptr) {
         return skip();

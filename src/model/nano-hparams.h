@@ -99,7 +99,6 @@ struct nano_hparams {
 
     float    expert_weights_scale = 0.0f;
     bool     router_bias_on_logits = false;
-    float    relu_clamp = 0.0f;
     float    expert_weights_norm_eps = 0.0f; // > 0: weights / (sum + eps), else the sum is clamped
     bool     expert_router_f32    = false;   // compute the router logits in F32
     uint32_t expert_gating_func   = NANO_EXPERT_GATING_FUNC_TYPE_NONE;
@@ -172,10 +171,6 @@ struct nano_hparams {
 
     // for ZAYA1: width of the router MLP
 
-    // kimi-k3
-    float    situ_beta            = 1.0f;
-    float    situ_linear_beta     = 0.0f;   // 0 = no linear-beta transform on the up branch
-
     // hrm-text (looped H/L stacks)
 
     // metis16 (passes over shared layers, depth memory)
@@ -199,9 +194,6 @@ struct nano_hparams {
     bool causal_attn   = true;
     bool use_alibi     = false;
     bool attn_soft_cap = false;
-
-    // for Classifiers
-    uint32_t n_cls_out = 1;
 
     // input embedding dimension (0 = use n_embd)
 
@@ -311,14 +303,8 @@ struct nano_hparams {
     enum nano_rope_type         rope_type               = NANO_ROPE_TYPE_NONE;
     enum nano_rope_scaling_type rope_scaling_type_train = NANO_ROPE_SCALING_TYPE_NONE;
 
-    // Resolved FFN gated activation flavor for archs that read
-    // `<arch>.hidden_activation` from the GGUF (e.g. ModernBert derivatives).
-    // Defaults to LLM_FFN_NONE (sentinel = 0); the mapping from the GGUF
-    // string to a real op is done at hparam-load time via
-    // llm_ffn_op_type_from_string() in nano-model.cpp, mirroring how
-    // rope_scaling_type_train is handled.
+    // Resolved FFN activation flavor. Defaults to LLM_FFN_NONE (sentinel = 0).
     enum llm_ffn_op_type llm_ffn_op;
-    enum ggml_unary_op   act_cls = GGML_UNARY_OP_TANH; // activation of the classifier head (RANK)
 
     // Step35: optional per-layer clamps for (Swi)GLU
 

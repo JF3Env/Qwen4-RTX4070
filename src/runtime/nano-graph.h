@@ -21,7 +21,6 @@ struct nano_cparams;
 struct nano_layer;
 struct nano_model;
 struct nano_prec_policy;
-struct nano_hadamard;
 
 class nano_moe_cache;
 struct nano_weight_scales;
@@ -56,25 +55,13 @@ enum llm_fused_op {
 enum llm_ffn_op_type : int {
     LLM_FFN_NONE = 0,           // sentinel: unset; archs must assign before use
     LLM_FFN_SILU,
-    LLM_FFN_GELU,
-    LLM_FFN_GELU_ERF,
-    LLM_FFN_RELU,
-    LLM_FFN_RELU_SQR,
-    LLM_FFN_SWIGLU,
-    LLM_FFN_GEGLU,
-    LLM_FFN_GEGLU_ERF,
-    LLM_FFN_REGLU,
-    LLM_FFN_SWIGLU_OAI_MOE,
-    LLM_FFN_SITU,           // kimi-k3
 };
 
 enum llm_ffn_gate_type {
-    LLM_FFN_SEQ,
     LLM_FFN_PAR, // ffn_gate is parallel to ffn_up
 };
 
 enum llm_norm_type {
-    LLM_NORM,
     LLM_NORM_RMS,
 };
 
@@ -147,25 +134,6 @@ public:
     float scale_tok = 1.0f;
 
     const int64_t n_embd = 0;
-};
-
-// similar to llm_graph_input_embd but with an additional hidden state input, fed from ubatch.embd_state
-class llm_graph_input_embd_h : public llm_graph_input_i {
-public:
-    llm_graph_input_embd_h(int64_t n_embd, int64_t n_embd_state) : n_embd(n_embd), n_embd_state(n_embd_state) {}
-    virtual ~llm_graph_input_embd_h() = default;
-
-    void set_input(const nano_ubatch * ubatch) override;
-
-    bool can_reuse(const llm_graph_params & params) override;
-
-    ggml_tensor * tokens = nullptr; // I32 [n_batch]
-    ggml_tensor * embd   = nullptr; // F32 [n_embd, n_batch]
-    ggml_tensor * h      = nullptr; // F32 [n_embd_state, n_batch], the host input or the rows gathered with h_rows
-    ggml_tensor * h_rows = nullptr; // I32 [n_batch], rows of the h_nextn device buffer of ctx_state_src, nullptr on the host path
-
-    const int64_t n_embd       = 0;
-    const int64_t n_embd_state = 0;
 };
 
 // original batch index of each ubatch token, used as set_rows destination rows
@@ -274,19 +242,6 @@ public:
     ggml_tensor * mean; // F32 [n_batch, n_batch]
 
     const nano_cparams cparams;
-};
-
-class llm_graph_input_cls : public llm_graph_input_i {
-public:
-    llm_graph_input_cls(const nano_cparams & cparams, const llm_arch arch) : cparams(cparams), arch(arch) {}
-    virtual ~llm_graph_input_cls() = default;
-
-    void set_input(const nano_ubatch * ubatch) override;
-
-    ggml_tensor * cls; // I32 [n_batch]
-
-    const nano_cparams cparams;
-    const llm_arch arch;
 };
 
 class llm_graph_input_rs : public llm_graph_input_i {
@@ -650,7 +605,6 @@ public:
     ggml_tensor * get_inp_tokens()  const { return t_inp_tokens; }
     ggml_tensor * get_logits()      const { return t_logits; }
     ggml_tensor * get_embd()        const { return t_embd; }
-    ggml_tensor * get_embd_pooled() const { return t_embd_pooled; }
     ggml_tensor * get_embd_span()   const { return t_embd_span; }
     ggml_tensor * get_h_nextn()     const { return t_h_nextn; }
 
@@ -679,10 +633,6 @@ public:
 
     void add_fused_node(llm_graph_fused_node result);
 
-    // Hadamard-transformed activations, keyed by (input, rotation): folded weights that read the same activation share one transform
-    ggml_tensor * get_hdmd_input(const ggml_tensor * cur, const ggml_tensor * rot) const;
-    void          set_hdmd_input(const ggml_tensor * cur, const ggml_tensor * rot, ggml_tensor * res);
-
     const std::vector<llm_graph_fused_node> & get_fused_nodes() const { return fused_nodes; }
 
     void set_params(const llm_graph_params & params);
@@ -692,7 +642,6 @@ public:
     ggml_tensor * t_inp_embd    = nullptr; // [n_embd_inp, n_tokens]
     ggml_tensor * t_logits      = nullptr;
     ggml_tensor * t_embd        = nullptr;
-    ggml_tensor * t_embd_pooled = nullptr;
     ggml_tensor * t_embd_span   = nullptr; // [n_embd_out or 1, n_pooled], one row per span
     ggml_tensor * t_h_nextn     = nullptr; // [n_embd, n_outputs] hidden state before final output norm
 
@@ -716,8 +665,6 @@ public:
 
     std::vector<llm_graph_input_ptr> inputs;
     std::vector<llm_graph_fused_node> fused_nodes;
-
-    std::map<std::pair<const ggml_tensor *, const ggml_tensor *>, ggml_tensor *> hdmd_inputs;
 
     // F32 copies of BF16 activations, see llm_graph_context::build_f32_input()
     std::map<const ggml_tensor *, ggml_tensor *> f32_inputs;
@@ -808,8 +755,6 @@ struct llm_graph_context {
     const nano_cross            * cross;
     const nano_moe_cache        * moe_cache;
 
-    const nano_hadamard * hdmd;
-
     ggml_tensor * layer_inp_dev;
     ggml_tensor * layer_inp_src;
     ggml_tensor * h_nextn_dev;
@@ -843,11 +788,6 @@ struct llm_graph_context {
     //
     // common
     //
-
-    // apply the activation-side transform of a Hadamard-folded weight, if any
-    ggml_tensor * build_hadamard_input(
-              ggml_tensor * w,
-              ggml_tensor * cur) const;
 
     // scale tensor of a weight, nullptr if it has none
     ggml_tensor * get_weight_scale(const ggml_tensor * w) const;
@@ -979,7 +919,6 @@ struct llm_graph_context {
 
     // the state input of an MTP graph: rows of the h_nextn device buffer of ctx_state_src (see nano_set_ctx_state_src()),
     // or uploaded from ubatch.embd_state
-    ggml_tensor * build_inp_embd_state(llm_graph_input_embd_h * inp, int64_t n_embd_state) const;
 
     ggml_tensor * build_inp_pos() const;
 
@@ -1122,17 +1061,6 @@ struct llm_graph_context {
     void build_out_f32() const;
 
     //
-    // pooling
-    //
-
-    void build_pooling(
-            ggml_tensor * cls,
-            ggml_tensor * cls_b,
-            ggml_tensor * cls_out,
-            ggml_tensor * cls_out_b,
-            ggml_tensor * cls_norm) const;
-
-    //
     // logits
     //
 
@@ -1149,15 +1077,6 @@ struct llm_graph_context {
 
     // write the unmasked h_nextn rows into h_nextn_dev at their batch rows
     void build_h_nextn_dev() const;
-
-    //
-    // dense (out)
-    //
-
-    void build_dense_out(
-            ggml_tensor * dense_2,
-            ggml_tensor * dense_2_b,
-            ggml_tensor * dense_3) const;
 };
 
 // TODO: better name

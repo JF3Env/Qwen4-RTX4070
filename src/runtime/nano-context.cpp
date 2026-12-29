@@ -29,91 +29,6 @@
 // nano_context
 //
 
-// check that each folded weight in the graph gets its Hadamard transform, and each latent lookup gets the inverse
-// without this check, an arch that skips the transform helpers loads and computes wrong results
-static void nano_verify_hadamard_graph(
-        ggml_cgraph * gf,
-        const nano_hadamard_rotations & rotations,
-        const nano_hadamard_rotations & inverses,
-        const nano_moe_cache * moe_cache) {
-    // the MoE cache gives the matmul a copy of the expert weights, so the copy also needs the transform of its source
-    nano_hadamard_rotations forward = rotations;
-    for (const auto & [w, t] : rotations) {
-        if (moe_cache != nullptr) {
-            for (const ggml_tensor * cached : moe_cache->get_experts_all(w)) {
-                forward.emplace(cached, t);
-            }
-        }
-    }
-
-    auto unwrap = [](const ggml_tensor * t) {
-        while (t && (t->op == GGML_OP_RESHAPE || t->op == GGML_OP_VIEW)) {
-            t = t->src[0];
-        }
-        return t;
-    };
-
-    std::map<const ggml_tensor *, bool> lookups; // get_rows results of latent tables
-
-    for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
-        const ggml_tensor * node = ggml_graph_node(gf, i);
-
-        if (node->op == GGML_OP_GET_ROWS && inverses.count(node->src[0])) {
-            lookups.emplace(node, false);
-            continue;
-        }
-
-        if (node->op != GGML_OP_MUL_MAT && node->op != GGML_OP_MUL_MAT_ID) {
-            continue;
-        }
-
-        if (node->op == GGML_OP_MUL_MAT && ((const int32_t *) node->op_params)[1] == GGML_HINT_SRC0_IS_HADAMARD) {
-            const auto lk = lookups.find(unwrap(node->src[1]));
-            if (lk != lookups.end()) {
-                lk->second = true;
-            }
-            continue;
-        }
-
-        const auto it = forward.find(node->src[0]);
-        if (it == forward.end()) {
-            if (inverses.count(node->src[0])) {
-                throw std::runtime_error(format(
-                    "Hadamard-latent table '%s' is used as a head without a forward transform", node->src[0]->name));
-            }
-            continue;
-        }
-        const ggml_tensor * src = unwrap(node->src[1]);
-        const bool transformed = src && src->op == GGML_OP_MUL_MAT &&
-            ((const int32_t *) src->op_params)[1] == GGML_HINT_SRC0_IS_HADAMARD &&
-            src->src[0] == it->second.rot;
-        if (!transformed) {
-            throw std::runtime_error(format(
-                "Hadamard-folded weight '%s' is consumed without its activation transform; "
-                "this graph's matmul path does not support prism.hadamard folding",
-                node->src[0]->name));
-        }
-    }
-
-    for (const auto & [node, ok] : lookups) {
-        if (!ok) {
-            for (int i = 0; i < ggml_graph_n_nodes(gf); ++i) {
-                const ggml_tensor * n2 = ggml_graph_node(gf, i);
-                for (int s = 0; s < GGML_MAX_SRC && n2->src[s]; ++s) {
-                    if (unwrap(n2->src[s]) == node) {
-                        NANO_LOG_WARN("%s: latent lookup '%s' consumed by op=%s name='%s' src%d hint=%d\n",
-                                __func__, node->name, ggml_op_name(n2->op), n2->name, s,
-                                ((const int32_t *) n2->op_params)[1]);
-                    }
-                }
-            }
-            throw std::runtime_error(format(
-                "Hadamard-latent table '%s' is read without the inverse transform",
-                node->src[0]->name));
-        }
-    }
-}
-
 struct llm_fused_op_probe {
     llm_fused_op op;
     const char * name;
@@ -2653,10 +2568,6 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
         auto * t_embd    = cparams.embeddings       ? res->get_embd()     : nullptr;
         auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn()  : nullptr;
 
-        if (t_embd && res->get_embd_pooled()) {
-            t_embd = res->get_embd_pooled();
-        }
-
         auto * t_embd_span = cparams.embeddings && ubatch.span ? res->get_embd_span() : nullptr;
 
         // extract logits
@@ -3267,12 +3178,6 @@ ggml_cgraph * nano_context::graph_reserve(
     sched_active = nullptr;
 
     auto * gf = graph_build_reserve(n_tokens, n_seqs, n_outputs, mctx);
-
-    // check the graph before scheduling: cross-backend copies break the producer chain that the check follows
-    if (!hadamard_verified && gf && (!model.hdmd.rot.empty() || !model.hdmd.inv.empty())) {
-        nano_verify_hadamard_graph(gf, model.hdmd.rot, model.hdmd.inv, moe_cache.get());
-        hadamard_verified = true;
-    }
 
     this->n_input_tensors = nano_graph_n_input_tensors(gf);
 

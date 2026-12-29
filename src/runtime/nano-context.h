@@ -518,9 +518,6 @@ private:
 
     bool has_evaluated_once = false;
 
-    // true after the prism.hadamard coverage check passes on a reserved graph
-    bool hadamard_verified = false;
-
     // perf
     mutable int64_t t_start_us  = 0;
     mutable int64_t t_load_us   = 0;
