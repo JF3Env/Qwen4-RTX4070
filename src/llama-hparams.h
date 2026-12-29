@@ -317,13 +317,6 @@ struct llama_hparams {
     uint32_t dflash_selector_rank    = 0;
     uint32_t dflash_selector_top_k   = 0;
     bool     dflash_softcap_post     = false; // DFlash2 softcaps the selector scores instead of the logits
-    bool     dspark_f_rnn            = false; // rnn markov head reads f_rnn from embd_state
-    uint32_t lilicorr_hidden_size    = 0;
-    uint32_t lilicorr_candidate_topk = 0;
-    uint32_t lilicorr_num_heads      = 0;
-    uint32_t lilicorr_layers         = 0;
-    float    lilicorr_vector_eps     = 0.0f;
-    float    lilicorr_logit_scale    = 0.0f;
 
     // llama4 smallthinker
     uint32_t n_moe_layer_step        = 0;

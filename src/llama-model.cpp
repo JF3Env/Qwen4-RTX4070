@@ -11,7 +11,6 @@
 #include "llama-kv-cache.h"
 #include "llama-kv-cache-iswa.h"
 #include "llama-memory-hybrid.h"
-#include "llama-memory-hybrid-iswa.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
 
@@ -2071,28 +2070,6 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
         }
     }
 
-    if (hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
-        // Use hybrid-iswa for hybrid models with SWA
-        return new llama_memory_hybrid_iswa(
-            /* model             */ *this,
-            /* no_alloc          */ params.no_alloc,
-            /* attn_type_k       */ params.type_k,
-            /* attn_type_v       */ params.type_v,
-            /* attn_v_trans      */ !cparams.flash_attn,
-            /* attn_swa_full     */ params.swa_full,
-            /* attn_kv_size      */ cparams.n_ctx_seq,
-            /* attn_n_ubatch     */ cparams.n_ubatch,
-            /* recurrent_type_r  */ GGML_TYPE_F32,
-            /* recurrent_type_s  */ gdn_state_type,
-            /* recurrent_rs_size */ std::max((uint32_t) 1, cparams.n_seq_max),
-            /* n_seq_max         */ cparams.n_seq_max,
-            /* n_rs_seq          */ cparams.n_rs_seq,
-            /* offload           */ cparams.offload_kqv,
-            /* unified           */ cparams.kv_unified,
-            /* filter_attn       */ std::move(layers.attn),
-            /* filter_recr       */ std::move(layers.recr));
-    }
-
     if (layers.use_idx) {
         llama_memory_i::layer_filter_cb filter_attn_mmap = nullptr;
         if (arch == LLM_ARCH_QWEN4EXP) {
@@ -2321,19 +2298,9 @@ int32_t llama_model_n_layer_swa(const llama_model * model) {
 }
 
 llama_dflash_variant llama_model_dflash_variant(const llama_model * model) {
-    const auto * dflash = dynamic_cast<const llama_model_dflash *>(model);
-    if (dflash == nullptr) {
-        return LLAMA_DFLASH_VARIANT_NONE;
-    }
-
-    switch (dflash->variant) {
-        case llama_model_dflash::VARIANT_DFLASH:   return LLAMA_DFLASH_VARIANT_DFLASH;
-        case llama_model_dflash::VARIANT_DFLASH2:  return LLAMA_DFLASH_VARIANT_DFLASH2;
-        case llama_model_dflash::VARIANT_DSPARK:   return LLAMA_DFLASH_VARIANT_DSPARK;
-        case llama_model_dflash::VARIANT_LILICORR: return LLAMA_DFLASH_VARIANT_LILICORR;
-    }
-
-    return LLAMA_DFLASH_VARIANT_NONE;
+    return dynamic_cast<const llama_model_dflash *>(model) != nullptr
+        ? LLAMA_DFLASH_VARIANT_DFLASH2
+        : LLAMA_DFLASH_VARIANT_NONE;
 }
 
 int32_t llama_model_dflash_selector_top_k(const llama_model * model) {
@@ -2743,13 +2710,4 @@ uint32_t llama_model_get_tok_embd_rows(const struct llama_model * model, const l
     }
 
     return n_tokens * (uint32_t) tensor->ne[0];
-}
-
-std::vector<ggml_tensor *> llama_quant_get_tensors(const llama_model * model, const char * name) {
-    std::vector<ggml_tensor *> res;
-    for (const auto & [tname, tensor] : model->tensors_by_name) {
-        if (tname == name) { res.push_back(tensor); }
-    }
-
-    return res;
 }

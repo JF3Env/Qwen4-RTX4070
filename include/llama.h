@@ -459,35 +459,6 @@ extern "C" {
         double         dkl;
     };
 
-    // model quantization parameters
-    typedef struct llama_model_quantize_params {
-        int32_t nthread;                                            // number of threads to use for quantizing, if <=0 will use std::thread::hardware_concurrency()
-        enum llama_ftype ftype;                                     // quantize to this llama_ftype
-        enum ggml_type output_tensor_type;                          // output tensor type
-        enum ggml_type token_embedding_type;                        // token embeddings tensor type
-        bool allow_requantize;                                      // allow quantizing non-f32/f16 tensors
-        bool quantize_output_tensor;                                // quantize output.weight
-        bool only_copy;                                             // only copy tensors - ftype, allow_requantize and quantize_output_tensor are ignored
-        bool pure;                                                  // quantize all tensors to the default type
-        bool keep_split;                                            // quantize to the same number of shards
-        bool dry_run;                                               // calculate and show the final quantization size without performing quantization
-        const struct llama_model_imatrix_data * imatrix;            // pointer to importance matrix data
-        const struct llama_model_kv_override * kv_overrides;        // pointer to kv overrides
-        const struct llama_model_tensor_override * tt_overrides;    // pointer to tensor overrides
-        const int32_t * prune_layers;                               // pointer to layer indices to prune
-        size_t max_buf_size;                                        // max bytes of tensor rows kept in memory at once, 0 = default (8 GiB)
-        const struct llama_model_imatrix_data * activations;        // pointer to activations data
-        const struct llama_model_imatrix_data * statistics;         // pointer to statistics data
-        const char * const * stats_schema;                          // pointer to statistics schema names
-        float target_bpw;                                           // target bits per weight (bpw)
-        int64_t target_size;                                        // target file size in bytes
-        const char * state_file;                                    // pointer to bpw state file
-        const enum ggml_type * target_exclude;                      // pointer to excluded GGML_TYPEs
-        ggml_abort_callback abort_callback;                         // callback to abort quantization
-        void * abort_callback_data;                                 // pointer to user data for abort_callback
-        const struct llama_model_probe_data * dkl_probes;           // pointer to delta-KL
-    } llama_model_quantize_params;
-
     typedef struct llama_logit_bias {
         llama_token token;
         float bias;
@@ -513,7 +484,6 @@ extern "C" {
     LLAMA_API struct llama_model_params          llama_model_default_params(void);
     LLAMA_API struct llama_context_params        llama_context_default_params(void);
     LLAMA_API struct llama_sampler_chain_params  llama_sampler_chain_default_params(void);
-    LLAMA_API struct llama_model_quantize_params llama_model_quantize_default_params(void);
 
     // Initialize the llama + ggml backend
     // Call once at the start of the program
@@ -565,10 +535,6 @@ extern "C" {
                              const char ** paths,
                                  size_t    n_paths,
               struct llama_model_params    params);
-
-    LLAMA_API void llama_model_save_to_file(
-            const struct llama_model * model,
-                        const char * path_model);
 
     LLAMA_API void llama_model_free(struct llama_model * model);
 
@@ -700,12 +666,6 @@ extern "C" {
 
     // Returns true if the model is diffusion-based (like LLaDA, Dream, etc.)
     LLAMA_API bool llama_model_is_diffusion(const struct llama_model * model);
-
-    // Returns 0 on success
-    LLAMA_API uint32_t llama_model_quantize(
-            const char * fname_inp,
-            const char * fname_out,
-            const llama_model_quantize_params * params);
 
     //
     // NextN / speculative draft model queries

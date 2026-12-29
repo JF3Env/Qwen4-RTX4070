@@ -421,24 +421,6 @@ struct llama_layer {
     struct ggml_tensor * dflash_ffn_conv_base  = nullptr;
     struct ggml_tensor * dflash_ffn_conv_proj  = nullptr;
 
-    // per-layer context K/V from mixed target features (Inkling2 DSpark)
-    struct ggml_tensor * dflash_ctx_mix         = nullptr;
-    struct ggml_tensor * dflash_ctx_norm        = nullptr;
-    struct ggml_tensor * dflash_wk_ctx          = nullptr;
-    struct ggml_tensor * dflash_wv_ctx          = nullptr;
-    struct ggml_tensor * dflash_attn_k_ctx_norm = nullptr;
-
-    struct ggml_tensor * lilicorr_attn_norm       = nullptr;
-    struct ggml_tensor * lilicorr_mlp_norm        = nullptr;
-    struct ggml_tensor * lilicorr_attn_in_proj    = nullptr;
-    struct ggml_tensor * lilicorr_attn_in_proj_b  = nullptr;
-    struct ggml_tensor * lilicorr_attn_out_proj   = nullptr;
-    struct ggml_tensor * lilicorr_attn_out_proj_b = nullptr;
-    struct ggml_tensor * lilicorr_mlp_0           = nullptr;
-    struct ggml_tensor * lilicorr_mlp_0_b         = nullptr;
-    struct ggml_tensor * lilicorr_mlp_2           = nullptr;
-    struct ggml_tensor * lilicorr_mlp_2_b         = nullptr;
-
     // mamba proj
     struct ggml_tensor * ssm_in  = nullptr;
     struct ggml_tensor * ssm_x   = nullptr;
@@ -932,58 +914,14 @@ struct llama_model {
     struct ggml_tensor * per_layer_model_proj = nullptr;
     struct ggml_tensor * per_layer_proj_norm  = nullptr;
 
-    // eagle3 / dflash feature fusion layer
-    struct ggml_tensor * fc   = nullptr;
-    struct ggml_tensor * d2t = nullptr;  // draft to target vocabulary mapping
-
-    // dspark
-    struct ggml_tensor * fc_norm = nullptr;
-    struct ggml_tensor * dspark_markov_w1   = nullptr;
-    struct ggml_tensor * dspark_markov_w2   = nullptr;
-    struct ggml_tensor * dspark_conf_proj   = nullptr;
-    struct ggml_tensor * dspark_conf_proj_b = nullptr;
-    struct ggml_tensor * dspark_joint_proj   = nullptr; // rnn markov head
-    struct ggml_tensor * dspark_joint_proj_b = nullptr;
-    struct ggml_tensor * dspark_mask_embd    = nullptr; // per-slot mask embeddings
-    struct ggml_tensor * dspark_markov_w2_b      = nullptr;
-    struct ggml_tensor * dspark_markov_ctx_mix   = nullptr; // rnn markov head: f_rnn from target features
-    struct ggml_tensor * dspark_markov_ctx_norm  = nullptr;
-
-    // zaya1
-    struct ggml_tensor * res_scale_in   = nullptr;
-    struct ggml_tensor * res_scale_in_b = nullptr;
+    // dflash2 feature fusion and selector
+    struct ggml_tensor * fc = nullptr;
 
     struct ggml_tensor * dflash_selector_prev   = nullptr;
     struct ggml_tensor * dflash_selector_next   = nullptr;
     struct ggml_tensor * dflash_selector_hidden = nullptr;
 
-    struct ggml_tensor * lilicorr_token_proj          = nullptr;
-    struct ggml_tensor * lilicorr_token_proj_b        = nullptr;
-    struct ggml_tensor * lilicorr_pass_hidden_proj    = nullptr;
-    struct ggml_tensor * lilicorr_pass_hidden_proj_b  = nullptr;
-    struct ggml_tensor * lilicorr_feature_norm        = nullptr;
-    struct ggml_tensor * lilicorr_feature_norm_b      = nullptr;
-    struct ggml_tensor * lilicorr_feature_mlp_1       = nullptr;
-    struct ggml_tensor * lilicorr_feature_mlp_1_b     = nullptr;
-    struct ggml_tensor * lilicorr_feature_mlp_3       = nullptr;
-    struct ggml_tensor * lilicorr_feature_mlp_3_b     = nullptr;
-    struct ggml_tensor * lilicorr_slot_embedding      = nullptr;
-    struct ggml_tensor * lilicorr_rank_embedding      = nullptr;
-    struct ggml_tensor * lilicorr_attention_bias      = nullptr;
-    struct ggml_tensor * lilicorr_context_proj        = nullptr;
-    struct ggml_tensor * lilicorr_context_proj_b      = nullptr;
-    struct ggml_tensor * lilicorr_output_norm         = nullptr;
-    struct ggml_tensor * lilicorr_anchor_norm         = nullptr;
-    struct ggml_tensor * lilicorr_factor_input_proj   = nullptr;
-    struct ggml_tensor * lilicorr_factor_input_proj_b = nullptr;
-    struct ggml_tensor * lilicorr_out_head            = nullptr;
-    struct ggml_tensor * lilicorr_out_head_b          = nullptr;
-    struct ggml_tensor * lilicorr_in_head             = nullptr;
-    struct ggml_tensor * lilicorr_in_head_b           = nullptr;
-    struct ggml_tensor * lilicorr_anchor_out_head     = nullptr;
-    struct ggml_tensor * lilicorr_anchor_out_head_b   = nullptr;
-
-    // unified vector to store target-model extracted layer ids in eagle3, dflash, etc.
+    // target-model extracted layer ids for dflash2
     std::vector<int32_t> target_layer_ids;
 
     std::vector<llama_layer> layers;

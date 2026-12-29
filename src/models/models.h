@@ -94,31 +94,7 @@ struct llama_model_dflash : public llama_model_base {
     void load_arch_tensors(llama_model_loader & ml) override;
     uint32_t graph_nodes_per_tensor() const override;
 
-    enum variant_type {
-        VARIANT_DFLASH,
-        VARIANT_DFLASH2,
-        VARIANT_DSPARK,
-        VARIANT_LILICORR,
-    };
-
-    variant_type variant = VARIANT_DFLASH;
-
-    void load_hparams_lilicorr(llama_model_loader & ml);
-    void load_tensors_dflash2();
-    void load_tensors_dflash2_conv();
-    void load_tensors_dspark(int64_t n_vocab_draft);
-    void load_tensors_lilicorr();
-    void load_tensors_layers_base();
-
-    template <bool is_enc>
     struct graph : public llm_graph_context {
-        graph(const llm_graph_params & params);
-
-        ggml_tensor * build_inp_embd_enc() const;
-    };
-
-    // inputs and stages shared by the decoder graphs of the heads
-    struct graph_base : public llm_graph_context {
         int64_t n_embd_head;
         bool    use_iswa;
         int     sections[4];
@@ -128,10 +104,9 @@ struct llama_model_dflash : public llama_model_base {
         llm_graph_input_attn_kv      * inp_attn      = nullptr;
         llm_graph_input_attn_kv_iswa * inp_attn_iswa = nullptr;
 
-        graph_base(const llm_graph_params & params);
+        graph(const llm_graph_params & params);
 
         ggml_tensor * build_inject();
-        void          build_inject_ctx_mix();
         void          store_inject_kv(ggml_tensor * Kcur, ggml_tensor * Vcur, int il);
         ggml_tensor * build_inp_tokens();
         ggml_tensor * build_layers(ggml_tensor * inp_tokens);
@@ -139,32 +114,9 @@ struct llama_model_dflash : public llama_model_base {
         ggml_tensor * build_rope(ggml_tensor * cur, ggml_tensor * pos, int il);
     };
 
-    struct graph_dflash : public graph_base {
-        graph_dflash(const llm_graph_params & params);
-    };
-
-    struct graph_dflash2 : public graph_base {
-        graph_dflash2(const llm_graph_params & params);
-    };
-
-    struct graph_dspark : public graph_base {
-        graph_dspark(const llm_graph_params & params);
-    };
-
-    struct graph_lilicorr : public graph_base {
-        graph_lilicorr(const llm_graph_params & params);
-    };
-
-    // graph helpers shared by the backbones
-    static ggml_tensor * build_inject_inp(llm_graph_context & g, const llama_model & model);
     static ggml_tensor * get_tok_embd(const llm_graph_context & g, const llama_model & model);
     static ggml_tensor * get_lm_head(const llm_graph_context & g, const llama_model & model);
-
-    // DFlash2 local conv, run by the base layers of DFlash2 and LiliCorr drafts
     static ggml_tensor * build_dflash2_conv(llm_graph_context & g, ggml_tensor * hidden, ggml_tensor * dynamic, ggml_tensor * base, int side, int il);
-
-    // DSpark block input from mask_embd, run by the base layers and the Mistral Large 4 graph
-    static ggml_tensor * build_dspark_inp_block(const llm_graph_context & g, const llama_model & model, ggml_tensor * inp_tokens);
 
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };

@@ -8,7 +8,6 @@
 #include "llama-mmap.h"
 #include "llama-vocab.h"
 #include "llama-model-loader.h"
-#include "llama-model-saver.h"
 #include "llama-model.h"
 
 #include "ggml.h"
@@ -371,13 +370,6 @@ struct llama_model * llama_model_load_from_file_ptr(FILE * file, struct llama_mo
     std::string path_model;
     std::vector<std::string> splits = {};
     return llama_model_load_from_file_impl(nullptr, nullptr, nullptr, path_model, splits, file, params);
-}
-
-void llama_model_save_to_file(const struct llama_model * model, const char * path_model) {
-    llama_model_saver ms(model);
-    ms.add_kv_from_model();
-    ms.add_tensors_from_model();
-    ms.save(path_model);
 }
 
 //
