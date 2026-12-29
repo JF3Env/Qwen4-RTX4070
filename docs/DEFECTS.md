@@ -74,3 +74,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-050](defects/DEF-050.md) | 2026-12-28 | llama-kv-cells / llama-kv-cache, flat bitset, sorted seq_pos vector, and x86-64 AVX2 inline assembly for KV cell extraction and attention mask fill | FIXED |
 | [DEF-051](defects/DEF-051.md) | 2026-12-28 | ggml-cuda, PTX sm_89 cache_assign_ptx, host_call_store_ptx, and host_call_wait_ptx for MoE cache lookup and host-call synchronization | FIXED |
 | [DEF-052](defects/DEF-052.md) | 2026-12-28 | llama-model-loader / llama-mmap / ggml-cuda, file-backed lazy PLE under -lm dio -lzm off with async io_uring overlap and PTX sm_89 IQ4_NL dequantization | FIXED |
+| [DEF-053](defects/DEF-053.md) | 2026-12-28 | llama-moe-cache / ggml-cpu / ggml-cuda, CPU-side AVX2 weighted MoE reduction, overlapped GPU moe_weighted_reduction, PTX sm_89 host_add_ptx, and async_reorder fusion fix | FIXED |

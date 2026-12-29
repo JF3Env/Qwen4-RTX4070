@@ -788,6 +788,7 @@ struct ggml_cpu_moe_fast {
     std::vector<uint8_t> in_vec;
     std::vector<float>   hid_f32;
     std::vector<uint8_t> hid_vec;
+    std::vector<float>   out_f32;
 
     ~ggml_cpu_moe_fast() {
         shutdown();
@@ -899,6 +900,8 @@ struct ggml_cpu_moe_fast_job {
     float * hid_f32;
     const uint8_t * hid_vec;
     size_t hid_vec_row;
+    const float * weights;
+    float * out_compact;
     float * out;
     int n_used;
     int n_embd;
@@ -912,6 +915,12 @@ struct ggml_cpu_moe_fast_job {
     // the items of an expert are next to each other: [first[g], first[g + 1])
     int first[MOE_FAST_MAX_ITEMS + 1];
     int n_groups;
+    // when weights != nullptr, active tokens and their item indices sorted by slot
+    int n_active_toks;
+    int active_tok[MOE_FAST_MAX_TOKENS];
+    int tok_first[MOE_FAST_MAX_TOKENS + 1];
+    int tok_order[MOE_FAST_MAX_ITEMS];
+    int red_chunks_per_tok;
     int rows_ff;   // rows of a chunk of gate and up
     int rows_embd; // rows of a chunk of down
     ggml_type gate_type;
@@ -1017,14 +1026,19 @@ static void moe_fast_phase2(int chunk, const void * ptr) {
     const int a0 = j->first[g];
     const int na = j->first[g + 1] - a0;
     const uint8_t * wd = j->w_down + (size_t) j->items[a0].exp * j->down_nb2 + (size_t) r * j->down_nb1;
+    const bool compact = j->weights != nullptr;
 #if defined(__x86_64__) && defined(__AVX2__)
     if (moe_fast_is_k_quant(j->down_type) && j->n_ff % QK_K == 0) {
         const block_q8_K * ys[MOE_FAST_MAX_TOKENS];
         float * dsts[MOE_FAST_MAX_TOKENS];
         for (int a = 0; a < na; ++a) {
-            ys[a]   = (const block_q8_K *) (j->hid_vec + (size_t) (a0 + a) * j->hid_vec_row);
-            const int row = j->items[a0 + a].tok * j->n_used + j->items[a0 + a].slot;
-            dsts[a] = j->out + (size_t) row * j->n_embd + r;
+            ys[a] = (const block_q8_K *) (j->hid_vec + (size_t) (a0 + a) * j->hid_vec_row);
+            if (compact) {
+                dsts[a] = j->out_compact + (size_t) (a0 + a) * j->n_embd + r;
+            } else {
+                const int row = j->items[a0 + a].tok * j->n_used + j->items[a0 + a].slot;
+                dsts[a] = j->out + (size_t) row * j->n_embd + r;
+            }
         }
         moe_fast_dot_rows_k(j->down_type, j->n_ff, n, wd, j->down_nb1, ys, na, dsts);
         return;
@@ -1032,10 +1046,51 @@ static void moe_fast_phase2(int chunk, const void * ptr) {
 #endif
     for (int k = 0; k < n; ++k) {
         for (int a = a0; a < a0 + na; ++a) {
-            const int row = j->items[a].tok * j->n_used + j->items[a].slot;
-            j->dot_down(j->n_ff, j->out + (size_t) row * j->n_embd + r + k, 0, wd + (size_t) k * j->down_nb1, 0, j->hid_vec + (size_t) a * j->hid_vec_row, 0, 1);
+            float * dst_p = compact
+                ? j->out_compact + (size_t) a * j->n_embd + r + k
+                : j->out + (size_t) (j->items[a].tok * j->n_used + j->items[a].slot) * j->n_embd + r + k;
+            j->dot_down(j->n_ff, dst_p, 0, wd + (size_t) k * j->down_nb1, 0, j->hid_vec + (size_t) a * j->hid_vec_row, 0, 1);
         }
     }
+}
+
+static void moe_fast_phase3_reduce(int chunk, const void * ptr) {
+    const auto * j = (const ggml_cpu_moe_fast_job *) ptr;
+    const int c_per_tok = j->red_chunks_per_tok;
+    const int ti = chunk / c_per_tok;
+    const int c  = chunk % c_per_tok;
+    const int tok = j->active_tok[ti];
+    int step = (j->n_embd + c_per_tok - 1) / c_per_tok;
+    if (c_per_tok > 1) {
+        step = (step + 31) & ~31;
+    }
+    const int r = c * step;
+    const int n = std::min(step, j->n_embd - r);
+    if (n <= 0) {
+        return;
+    }
+    const int beg = j->tok_first[ti];
+    const int end = j->tok_first[ti + 1];
+    const int cnt = end - beg;
+    const float * srcs[MOE_FAST_MAX_ITEMS];
+    float ws[MOE_FAST_MAX_ITEMS];
+    for (int m = 0; m < cnt; ++m) {
+        const int a = j->tok_order[beg + m];
+        srcs[m] = j->out_compact + (size_t) a * j->n_embd + r;
+        ws[m]   = j->weights[tok * j->n_used + j->items[a].slot];
+    }
+    float * dst = j->out + (size_t) tok * j->n_embd + r;
+#if defined(__x86_64__) && defined(__AVX2__)
+    moe_fast_weighted_reduce_avx2(dst, srcs, ws, cnt, n);
+#else
+    for (int i = 0; i < n; ++i) {
+        float s = ws[0] * srcs[0][i];
+        for (int m = 1; m < cnt; ++m) {
+            s = fmaf(ws[m], srcs[m][i], s);
+        }
+        dst[i] = s;
+    }
+#endif
 }
 
 static void moe_fast_quant_hid(int chunk, const void * ptr) {
@@ -1078,10 +1133,10 @@ static void ggml_backend_cpu_moe_fast_free(void * handle) {
     delete (ggml_cpu_moe_fast *) handle;
 }
 
-static bool ggml_backend_cpu_moe_fast_run(
+static bool ggml_backend_cpu_moe_fast_run_impl(
         void * handle, int n_threads,
         const struct ggml_tensor * w_gate, const struct ggml_tensor * w_up, const struct ggml_tensor * w_down,
-        const float * input, const int32_t * host_ids, int n_used, int n_tokens, float * out) {
+        const float * input, const int32_t * host_ids, const float * weights, int n_used, int n_tokens, float * out) {
     if (handle == nullptr || w_gate == nullptr || w_up == nullptr || w_down == nullptr || n_tokens <= 0 || n_tokens > MOE_FAST_MAX_TOKENS) {
         return false;
     }
@@ -1144,6 +1199,33 @@ static bool ggml_backend_cpu_moe_fast_run(
     if (pool->hid_f32.size() < (size_t) job.n_active * n_ff) {
         pool->hid_f32.resize((size_t) job.n_active * n_ff);
     }
+    if (weights != nullptr) {
+        if (pool->out_f32.size() < (size_t) job.n_active * n_embd) {
+            pool->out_f32.resize((size_t) job.n_active * n_embd);
+        }
+        job.weights     = weights;
+        job.out_compact = pool->out_f32.data();
+        int cursor = 0;
+        for (int tok = 0; tok < n_tokens; ++tok) {
+            if (!tok_used[tok]) {
+                continue;
+            }
+            const int ti = job.n_active_toks++;
+            job.active_tok[ti] = tok;
+            job.tok_first[ti]  = cursor;
+            for (int a = 0; a < job.n_active; ++a) {
+                if (job.items[a].tok == tok) {
+                    job.tok_order[cursor++] = a;
+                }
+            }
+            // preserve ascending router slot order for deterministic F32 weighted sum
+            std::sort(job.tok_order + job.tok_first[ti], job.tok_order + cursor, [&](int a, int b) {
+                return job.items[a].slot < job.items[b].slot;
+            });
+        }
+        job.tok_first[job.n_active_toks] = cursor;
+        job.red_chunks_per_tok = (job.n_active_toks >= 4 || n_embd < 256) ? 1 : 4;
+    }
 
     job.w_gate   = (const uint8_t *) w_gate->data;
     job.w_up     = (const uint8_t *) w_up->data;
@@ -1181,7 +1263,24 @@ static bool ggml_backend_cpu_moe_fast_run(
         job.hid_vec = moe_fast_vec_rows(hid_qtype, job.hid_f32, job.n_active, n_ff, nullptr, pool->hid_vec, job.hid_vec_row);
     }
     pool->run(moe_fast_phase2, job.n_groups*moe_fast_chunks(n_embd, job.rows_embd), &job);
+    if (weights != nullptr) {
+        pool->run(moe_fast_phase3_reduce, job.n_active_toks * job.red_chunks_per_tok, &job);
+    }
     return true;
+}
+
+static bool ggml_backend_cpu_moe_fast_run(
+        void * handle, int n_threads,
+        const struct ggml_tensor * w_gate, const struct ggml_tensor * w_up, const struct ggml_tensor * w_down,
+        const float * input, const int32_t * host_ids, int n_used, int n_tokens, float * out) {
+    return ggml_backend_cpu_moe_fast_run_impl(handle, n_threads, w_gate, w_up, w_down, input, host_ids, nullptr, n_used, n_tokens, out);
+}
+
+static bool ggml_backend_cpu_moe_fast_run_weighted(
+        void * handle, int n_threads,
+        const struct ggml_tensor * w_gate, const struct ggml_tensor * w_up, const struct ggml_tensor * w_down,
+        const float * input, const int32_t * host_ids, const float * weights, int n_used, int n_tokens, float * out) {
+    return ggml_backend_cpu_moe_fast_run_impl(handle, n_threads, w_gate, w_up, w_down, input, host_ids, weights, n_used, n_tokens, out);
 }
 
 static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const char * name) {
@@ -1230,6 +1329,9 @@ static void * ggml_backend_cpu_get_proc_address(ggml_backend_reg_t reg, const ch
     }
     if (strcmp(name, "ggml_backend_cpu_moe_fast_run") == 0) {
         return (void *)ggml_backend_cpu_moe_fast_run;
+    }
+    if (strcmp(name, "ggml_backend_cpu_moe_fast_run_weighted") == 0) {
+        return (void *)ggml_backend_cpu_moe_fast_run_weighted;
     }
 
     return NULL;

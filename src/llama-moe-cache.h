@@ -39,6 +39,9 @@ struct llama_moe_cache_lookup {
 // cur is the expert input and ids are the selected experts, for the biases and scales (see llm_graph_context::build_moe_ffn)
 using llama_moe_cache_build_experts_t = ggml_tensor * (*)(ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * mm_ids, bool cached, void * user_data);
 
+// weighted reduction of [n_embd, n_expert_used, n_tokens] experts with [1, n_expert_used, n_tokens] router weights -> [n_embd, n_tokens]
+using llama_moe_cache_reduce_t = ggml_tensor * (*)(ggml_tensor * experts, ggml_tensor * weights, void * user_data);
+
 enum llama_moe_cache_scale {
     LLAMA_MOE_CACHE_SCALE_WEIGHT,
     LLAMA_MOE_CACHE_SCALE_INPUT,
@@ -78,11 +81,12 @@ public:
     llama_moe_cache_lookup build_lookup(const llm_graph_context & g, const llama_moe_cache_layer & layer, ggml_tensor * selected_experts) const;
 
     // 2. the experts of a layer with slots, from the cache and from the host experts: [n_embd, n_expert_used, n_tokens]
+    //    when weights and reduce are provided, reduces the cached and host experts separately to [n_embd, n_tokens]
     // calls build synchronously; does not retain user_data
     // overlap: optional independent subgraph (e.g. shared expert) to run while host copies finish before the miss pass
     ggml_tensor * build_experts(const llm_graph_context & g, const llama_moe_cache_lookup & lookup,
             ggml_tensor * cur, ggml_tensor * selected_experts, llama_moe_cache_build_experts_t build, void * user_data,
-            ggml_tensor * overlap = nullptr) const;
+            ggml_tensor * overlap = nullptr, ggml_tensor * weights = nullptr, llama_moe_cache_reduce_t reduce = nullptr) const;
 
     // weight or input scales of w on the cache device: in cache-slot order, or a copy of the per-tensor scale
     ggml_tensor * get_scales(const ggml_tensor * w, llama_moe_cache_scale kind, int32_t il) const;

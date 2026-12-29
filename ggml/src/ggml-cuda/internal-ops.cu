@@ -1470,34 +1470,118 @@ static void ggml_cuda_internal_host_call(ggml_backend_cuda_context & ctx, ggml_t
     CUDA_CHECK(cudaEventRecord(as.event_call, side));
 }
 
+/*
+// Baseline / Phase 1 C++ host_add (DEF-053):
+// Measured on RTX 4070 (sm_89, bench_host_add_def053, n_embd=2048, n_used=8, n_tokens=8, eq=1/1):
+//   light   (2 toks,  6 misses): base 64-row  6.70 us -> Phase 1 grouped 4.18 us -> Phase 2 PTX (64t) 4.21 us (1.59x)
+//   typical (6 toks, 22 misses): base 64-row 16.77 us -> Phase 1 grouped 6.75 us -> Phase 2 PTX (64t) 6.59 us (2.54x)
+//   heavy   (8 toks, 35 misses): base 64-row 24.71 us -> Phase 1 grouped 7.81 us -> Phase 2 PTX (64t) 7.82 us (3.16x)
+//
+// template <bool vec4>
+// static __global__ void host_add(const int32_t * ticket, const int32_t * rows, const float * host_ptr, float * dst_ptr, const int64_t ne0) {
+//     const float * __restrict__ host = host_ptr;
+//     float       * __restrict__ dst  = dst_ptr;
+//     const int64_t k = blockIdx.x;
+//     const int64_t i = (int64_t) blockIdx.y*blockDim.x + threadIdx.x;
+//     if (ticket[0] == 0 || (rows != nullptr && rows[k] < 0)) { return; }
+//     if (vec4) {
+//         if (i < ne0/4) {
+//             const int64_t j = k*(ne0/4) + i;
+//             const float4  a = ((const float4 *) dst)[j];
+//             const float4  b = __ldcs((const float4 *) host + j);
+//             ((float4 *) dst)[j] = make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+//         }
+//     } else if (i < ne0) {
+//         dst[k*ne0 + i] += host[k*ne0 + i];
+//     }
+// }
+*/
+
+// Phase 2 PTX sm_89 host_add_ptx: supports both per-row (group_size==1) and token-reduced
+// (group_size==n_expert_used) host results with 1-warp PTX ballot token skip and streaming PCIe loads.
 // grid: [rows, chunks of a row]
 template <bool vec4>
-static __global__ void host_add(const int32_t * ticket, const int32_t * rows, const float * host_ptr, float * dst_ptr, const int64_t ne0) {
-    const float * __restrict__ host = host_ptr;
-    float       * __restrict__ dst  = dst_ptr;
-
-    const int64_t k = blockIdx.x;
-    const int64_t i = (int64_t) blockIdx.y*blockDim.x + threadIdx.x;
-
-    if (ticket[0] == 0 || (rows != nullptr && rows[k] < 0)) {
+static __global__ void host_add_ptx(
+        const int32_t * ticket, const int32_t * rows, const float * host_ptr, float * dst_ptr,
+        const int64_t ne0, const int group_size) {
+    int32_t t0;
+    asm volatile("ld.global.nc.s32 %0, [%1];" : "=r"(t0) : "l"(ticket));
+    if (t0 == 0) {
         return;
     }
 
-    // 4 elements per load: the reads of the host memory are bound by their latency
+    const int64_t k = blockIdx.x;
+    if (rows != nullptr) {
+        if (group_size == 1) {
+            int32_t r0;
+            asm volatile("ld.global.nc.s32 %0, [%1];" : "=r"(r0) : "l"(rows + k));
+            if (r0 < 0) {
+                return;
+            }
+        } else if (group_size <= 32) {
+            __shared__ uint32_t s_mask;
+            if (threadIdx.x < 32) {
+                int pred = 0;
+                if ((int) threadIdx.x < group_size) {
+                    int32_t rv;
+                    asm volatile("ld.global.nc.s32 %0, [%1];" : "=r"(rv) : "l"(rows + k * group_size + threadIdx.x));
+                    pred = rv >= 0;
+                }
+                uint32_t m;
+                asm volatile("{ .reg .pred p; setp.ne.s32 p, %1, 0; vote.sync.ballot.b32 %0, p, 0xffffffff; }" : "=r"(m) : "r"(pred));
+                if (threadIdx.x == 0) {
+                    s_mask = m;
+                }
+            }
+            __syncthreads();
+            if (s_mask == 0u) {
+                return;
+            }
+        } else {
+            __shared__ int s_any;
+            if (threadIdx.x == 0) {
+                s_any = 0;
+            }
+            __syncthreads();
+            for (int s = threadIdx.x; s < group_size; s += blockDim.x) {
+                int32_t rv;
+                asm volatile("ld.global.nc.s32 %0, [%1];" : "=r"(rv) : "l"(rows + k * group_size + s));
+                if (rv >= 0) {
+                    s_any = 1;
+                    break;
+                }
+            }
+            __syncthreads();
+            if (s_any == 0) {
+                return;
+            }
+        }
+    }
+
+    const int64_t i = (int64_t) blockIdx.y*blockDim.x + threadIdx.x;
     if (vec4) {
-        if (i < ne0/4) {
-            const int64_t j = k*(ne0/4) + i;
-            const float4  a = ((const float4 *) dst)[j];
-            const float4  b = __ldcs((const float4 *) host + j);
-            ((float4 *) dst)[j] = make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+        const int64_t n4 = ne0 >> 2;
+        if (i < n4) {
+            const int64_t j = k*n4 + i;
+            const float4 * dp = ((const float4 *) dst_ptr) + j;
+            const float4 * hp = ((const float4 *) host_ptr) + j;
+            float ax, ay, az, aw, bx, by, bz, bw;
+            asm volatile("ld.global.v4.f32 {%0,%1,%2,%3}, [%4];"    : "=f"(ax), "=f"(ay), "=f"(az), "=f"(aw) : "l"(dp));
+            asm volatile("ld.global.cs.v4.f32 {%0,%1,%2,%3}, [%4];" : "=f"(bx), "=f"(by), "=f"(bz), "=f"(bw) : "l"(hp));
+            ax += bx; ay += by; az += bz; aw += bw;
+            asm volatile("st.global.v4.f32 [%0], {%1,%2,%3,%4};"    :: "l"(dp), "f"(ax), "f"(ay), "f"(az), "f"(aw) : "memory");
         }
     } else if (i < ne0) {
-        dst[k*ne0 + i] += host[k*ne0 + i];
+        const int64_t j = k*ne0 + i;
+        float b;
+        asm volatile("ld.global.cs.f32 %0, [%1];" : "=f"(b) : "l"(host_ptr + j));
+        dst_ptr[j] += b;
     }
 }
 
 // ggml_internal_host_add: add rows that the function of a ggml_internal_host_call left in host memory, in place
-// args: x F32, the result of the call, optional rows I32 with one element per row of x: the host memory has the rows with an element >= 0
+// args: x F32, the result of the call, optional rows I32 with one or group_size elements per row of x:
+//       the host memory has the rows where at least one element in its group is >= 0
 //       more args are not read: with the arguments of the call here, the graph keeps them until the function has returned
 // params: address of the host memory (int64), which has the layout of x
 // the rows are added after the function returned, and only if the result of the call is not 0
@@ -1508,7 +1592,7 @@ static bool ggml_cuda_internal_host_add_supported(const ggml_tensor * op) {
 
     if (x == nullptr || x->type != GGML_TYPE_F32 || !ggml_is_contiguous(x) || op->type != GGML_TYPE_F32 || !ggml_are_same_shape(op, x) ||
             ticket == nullptr || ticket->type != GGML_TYPE_I32 || ggml_nelements(ticket) != 1 ||
-            (rows != nullptr && (rows->type != GGML_TYPE_I32 || !ggml_is_contiguous(rows) || ggml_nelements(rows) != ggml_nrows(x)))) {
+            (rows != nullptr && (rows->type != GGML_TYPE_I32 || !ggml_is_contiguous(rows) || ggml_nrows(x) <= 0 || ggml_nelements(rows) == 0 || ggml_nelements(rows) % ggml_nrows(x) != 0))) {
         return false;
     }
 
@@ -1523,17 +1607,19 @@ static void ggml_cuda_internal_host_add(ggml_backend_cuda_context & ctx, ggml_te
     const float       * host   = (const float *) ggml_cuda_internal_address(dst, 0);
     GGML_ASSERT(host != nullptr);
 
-    const bool    vec4 = dst->ne[0] % 4 == 0 && (((uintptr_t) dst->data | (uintptr_t) host) & 15) == 0;
-    const int64_t n    = vec4 ? dst->ne[0]/4 : dst->ne[0];
+    const bool    vec4       = dst->ne[0] % 4 == 0 && (((uintptr_t) dst->data | (uintptr_t) host) & 15) == 0;
+    const int64_t n          = vec4 ? dst->ne[0]/4 : dst->ne[0];
+    const int     group_size = rows != nullptr ? (int) (ggml_nelements(rows) / ggml_nrows(dst)) : 0;
+    const int     block_size = (vec4 && group_size > 1) ? 64 : CUDA_CACHE_BLOCK_SIZE;
 
-    const dim3 grid(ggml_nrows(dst), (n + CUDA_CACHE_BLOCK_SIZE - 1)/CUDA_CACHE_BLOCK_SIZE);
-    const ggml_cuda_kernel_launch_params launch_params(grid, dim3(CUDA_CACHE_BLOCK_SIZE), 0, ctx.stream());
+    const dim3 grid(ggml_nrows(dst), (n + block_size - 1)/block_size);
+    const ggml_cuda_kernel_launch_params launch_params(grid, dim3(block_size), 0, ctx.stream());
     if (vec4) {
-        ggml_cuda_kernel_launch(host_add<true>, launch_params,
-            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0]);
+        ggml_cuda_kernel_launch(host_add_ptx<true>, launch_params,
+            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0], group_size);
     } else {
-        ggml_cuda_kernel_launch(host_add<false>, launch_params,
-            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0]);
+        ggml_cuda_kernel_launch(host_add_ptx<false>, launch_params,
+            (const int32_t *) ticket->data, rows ? (const int32_t *) rows->data : nullptr, host, (float *) dst->data, (int64_t) dst->ne[0], group_size);
     }
 }
 
@@ -1881,18 +1967,21 @@ void ggml_cuda_internal_async_reorder(ggml_cgraph * cgraph) {
             }
 
             std::vector<int> hoist_indices;
-            bool has_compute = false;
+            bool has_heavy_compute = false;
             for (int idx : cand_indices) {
                 const ggml_tensor * t = cgraph->nodes[idx];
                 if (needed.count(t)) {
                     hoist_indices.push_back(idx);
-                    if (!ggml_cuda_is_view_or_noop(t)) {
-                        has_compute = true;
+                    // Only hoist substantive parallel branches (e.g. shared expert matmuls);
+                    // hoisting tiny elementwise ops like SIGMOID->SCALE breaks downstream fusions
+                    // such as shexp_hc_post / hc_post_rms_norm_mul.
+                    if (t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) {
+                        has_heavy_compute = true;
                     }
                 }
             }
 
-            if (has_compute && !hoist_indices.empty()) {
+            if (has_heavy_compute && !hoist_indices.empty()) {
                 const int end = hoist_indices.back() + 1;
                 std::vector<ggml_tensor *> reordered;
                 reordered.reserve(end - i);

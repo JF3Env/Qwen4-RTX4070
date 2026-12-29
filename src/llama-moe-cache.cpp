@@ -1169,17 +1169,20 @@ struct llama_moe_cache::impl {
             int64_t n_result = 0;
 
             // Optional direct SwiGLU fast path (bypasses ggml_graph_plan/OpenMP overhead in serve())
-            const ggml_tensor * fast_w_gate = nullptr;
-            const ggml_tensor * fast_w_up   = nullptr;
-            const ggml_tensor * fast_w_down = nullptr;
-            const float       * fast_input  = nullptr;
-            float             * fast_out    = nullptr;
+            const ggml_tensor * fast_w_gate   = nullptr;
+            const ggml_tensor * fast_w_up     = nullptr;
+            const ggml_tensor * fast_w_down   = nullptr;
+            const float       * fast_input    = nullptr;
+            const float       * fast_weights  = nullptr;
+            float             * fast_out      = nullptr;
             int32_t             fast_n_used   = 0;
             int32_t             fast_n_tokens = 0;
+            bool                reduced       = false;
         };
 
-        bool    ok = false;
-        int32_t id = -1; // device
+        bool    ok         = false;
+        bool    reduced_ok = false;
+        int32_t id         = -1; // device
 
         ggml_backend_buffer_ptr buf;     // host memory of the device: the count, the arguments of the call, the result
         ggml_backend_buffer_ptr buf_cpu; // the same memory, for the tensors of the parts
@@ -1199,14 +1202,17 @@ struct llama_moe_cache::impl {
         decltype(ggml_backend_cpu_set_threadpool) * set_threadpool  = nullptr;
         ggml_backend_set_n_threads_t                set_n_threads   = nullptr;
 
-        using moe_fast_init_t = void * (*)(int);
-        using moe_fast_free_t = void   (*)(void *);
-        using moe_fast_run_t  = bool   (*)(void *, int, const ggml_tensor *, const ggml_tensor *, const ggml_tensor *,
-                                           const float *, const int32_t *, int, int, float *);
-        moe_fast_init_t moe_fast_init = nullptr;
-        moe_fast_free_t moe_fast_free = nullptr;
-        moe_fast_run_t  moe_fast_run  = nullptr;
-        void          * moe_fast      = nullptr;
+        using moe_fast_init_t         = void * (*)(int);
+        using moe_fast_free_t         = void   (*)(void *);
+        using moe_fast_run_t          = bool   (*)(void *, int, const ggml_tensor *, const ggml_tensor *, const ggml_tensor *,
+                                                   const float *, const int32_t *, int, int, float *);
+        using moe_fast_run_weighted_t = bool   (*)(void *, int, const ggml_tensor *, const ggml_tensor *, const ggml_tensor *,
+                                                   const float *, const int32_t *, const float *, int, int, float *);
+        moe_fast_init_t         moe_fast_init         = nullptr;
+        moe_fast_free_t         moe_fast_free         = nullptr;
+        moe_fast_run_t          moe_fast_run          = nullptr;
+        moe_fast_run_weighted_t moe_fast_run_weighted = nullptr;
+        void                  * moe_fast              = nullptr;
 
         std::vector<std::unique_ptr<part>>   parts;   // [n_layer*max_in_graph]
         std::vector<ggml_backend_buffer_ptr> scratch; // [max_in_graph] memory of the nodes of the parts, one part is computed at a time
@@ -1802,21 +1808,23 @@ struct llama_moe_cache::impl {
         return res;
     }
 
-    // the device copies the misses left to the host, the selected experts and the input of the experts to the host memory, then calls serve() for p
+    // the device copies the misses left to the host, the selected experts, the input (and optional router weights) to host memory, then calls serve() for p
     // the result is the number of experts of host_ids, a node that takes it follows the return of serve()
-    ggml_tensor * build_host_call(ggml_context * ctx, ggml_tensor * host_ids, ggml_tensor * selected, ggml_tensor * input, const host_part::part * p) const {
-        ggml_tensor * args[] = { host_ids, selected, input };
-        ggml_tensor * res = ggml_custom_4d(ctx, GGML_TYPE_I32, 1, 1, 1, 1, args, 3, nullptr, 1, const_cast<char *>("ggml_internal_host_call"));
+    ggml_tensor * build_host_call(ggml_context * ctx, ggml_tensor * host_ids, ggml_tensor * selected, ggml_tensor * input, ggml_tensor * weights, const host_part::part * p) const {
+        ggml_tensor * args[] = { host_ids, selected, input, weights };
+        const int n_args = weights != nullptr ? 4 : 3;
+        ggml_tensor * res = ggml_custom_4d(ctx, GGML_TYPE_I32, 1, 1, 1, 1, args, n_args, nullptr, 1, const_cast<char *>("ggml_internal_host_call"));
         const int64_t addr[3] = { (intptr_t) hp.base, hp.base != nullptr ? (intptr_t) &serve_fn : 0, (intptr_t) p };
         memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS], addr, sizeof(addr));
         return res;
     }
 
-    // experts plus the rows of the experts of host_ids that serve() left in the host memory, in place
+    // experts (or reduced moe_out) plus the rows that serve() left in the host memory, in place
     // the other arguments of the call are passed along, so that they are not overwritten before serve() has them
-    ggml_tensor * build_host_add(ggml_context * ctx, ggml_tensor * experts, ggml_tensor * ticket, ggml_tensor * host_ids, ggml_tensor * selected, ggml_tensor * input) const {
-        ggml_tensor * args[] = { ticket, host_ids, selected, input };
-        ggml_tensor * res = ggml_custom_inplace(ctx, experts, args, 4, nullptr, 1, const_cast<char *>("ggml_internal_host_add"));
+    ggml_tensor * build_host_add(ggml_context * ctx, ggml_tensor * dst, ggml_tensor * ticket, ggml_tensor * host_ids, ggml_tensor * selected, ggml_tensor * input, ggml_tensor * weights) const {
+        ggml_tensor * args[] = { ticket, host_ids, selected, input, weights };
+        const int n_args = weights != nullptr ? 5 : 4;
+        ggml_tensor * res = ggml_custom_inplace(ctx, dst, args, n_args, nullptr, 1, const_cast<char *>("ggml_internal_host_add"));
         const int64_t addr = hp.base != nullptr ? (intptr_t) (hp.base + hp.off_result) : 0;
         memcpy(&res->op_params[GGML_INTERNAL_OP_PARAMS], &addr, sizeof(addr));
         return res;
@@ -1848,9 +1856,10 @@ struct llama_moe_cache::impl {
         hp.threadpool_free = (decltype(ggml_threadpool_free) *)            ggml_backend_reg_get_proc_address(cpu_reg, "ggml_threadpool_free");
         hp.set_threadpool  = (decltype(ggml_backend_cpu_set_threadpool) *) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_set_threadpool");
         hp.set_n_threads   = (ggml_backend_set_n_threads_t)                ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_set_n_threads");
-        hp.moe_fast_init   = (host_part::moe_fast_init_t)                  ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_moe_fast_init");
-        hp.moe_fast_free   = (host_part::moe_fast_free_t)                  ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_moe_fast_free");
-        hp.moe_fast_run    = (host_part::moe_fast_run_t)                   ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_moe_fast_run");
+        hp.moe_fast_init         = (host_part::moe_fast_init_t)         ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_moe_fast_init");
+        hp.moe_fast_free         = (host_part::moe_fast_free_t)         ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_moe_fast_free");
+        hp.moe_fast_run          = (host_part::moe_fast_run_t)          ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_moe_fast_run");
+        hp.moe_fast_run_weighted = (host_part::moe_fast_run_weighted_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_cpu_moe_fast_run_weighted");
         if (hp.threadpool_new == nullptr || hp.threadpool_free == nullptr || hp.set_threadpool == nullptr || hp.set_n_threads == nullptr) {
             return false;
         }
@@ -1864,9 +1873,10 @@ struct llama_moe_cache::impl {
             }
         }
 
-        // the count, then from byte 64 on the misses left to the host, the selected experts and the input of a layer, then the result
-        const size_t size_ids = GGML_PAD(n_expert_used*max_in_graph*sizeof(int32_t), 64);
-        hp.off_result = 64 + 2*size_ids + GGML_PAD(n_in*max_in_graph*sizeof(float), 64);
+        // the count, then from byte 64 on the misses left to the host, the selected experts, the input, optional router weights, then the result
+        const size_t size_ids     = GGML_PAD(n_expert_used*max_in_graph*sizeof(int32_t), 64);
+        const size_t size_weights = GGML_PAD(n_expert_used*max_in_graph*sizeof(float),   64);
+        hp.off_result = 64 + 2*size_ids + GGML_PAD(n_in*max_in_graph*sizeof(float), 64) + size_weights;
         hp.size       = hp.off_result + GGML_PAD(n_out*n_expert_used*max_in_graph*sizeof(float), 64);
 
         if (!no_alloc) {
@@ -1884,22 +1894,27 @@ struct llama_moe_cache::impl {
 
         // the device must run the two ops with this host memory
         ggml_init_params params = {
-            /*.mem_size   =*/ 8*ggml_tensor_overhead(),
+            /*.mem_size   =*/ 16*ggml_tensor_overhead(),
             /*.mem_buffer =*/ nullptr,
             /*.no_alloc   =*/ true,
         };
         ggml_context_ptr ctx(ggml_init(params));
         ggml_tensor * ids     = ctx ? ggml_new_tensor_2d(ctx.get(), GGML_TYPE_I32, n_expert_used, 1) : nullptr;
         ggml_tensor * input   = ctx ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_in, 1, 1) : nullptr;
+        ggml_tensor * weights = ctx ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, 1, n_expert_used, 1) : nullptr;
         ggml_tensor * experts = ctx ? ggml_new_tensor_3d(ctx.get(), GGML_TYPE_F32, n_out, n_expert_used, 1) : nullptr;
-        ggml_tensor * call    = ctx ? build_host_call(ctx.get(), ids, ids, input, nullptr) : nullptr;
-        if (!ctx || !ggml_backend_supports_op(backend, call) || !ggml_backend_supports_op(backend, build_host_add(ctx.get(), experts, call, ids, ids, input))) {
+        ggml_tensor * moe_out = ctx ? ggml_new_tensor_2d(ctx.get(), GGML_TYPE_F32, n_out, 1) : nullptr;
+        ggml_tensor * call    = ctx ? build_host_call(ctx.get(), ids, ids, input, nullptr, nullptr) : nullptr;
+        if (!ctx || !ggml_backend_supports_op(backend, call) || !ggml_backend_supports_op(backend, build_host_add(ctx.get(), experts, call, ids, ids, input, nullptr))) {
             hp.buf_cpu.reset();
             hp.buf.reset();
             hp.backend.reset();
             hp.base = nullptr;
             return false;
         }
+        ggml_tensor * call_red = build_host_call(ctx.get(), ids, ids, input, weights, nullptr);
+        ggml_tensor * add_red  = build_host_add(ctx.get(), moe_out, call_red, ids, ids, input, weights);
+        hp.reduced_ok = ggml_backend_supports_op(backend, call_red) && ggml_backend_supports_op(backend, add_red);
 
         hp.parts.resize(layers.size()*max_in_graph);
         hp.scratch.resize(max_in_graph);
@@ -1926,20 +1941,23 @@ struct llama_moe_cache::impl {
     // its inputs are the arguments of the call in the host memory, and its result is where the device reads it
     // nullptr if the chain reads a tensor that is not in host memory
     const host_part::part * get_host_part(ggml_context * ctx0, int32_t il, ggml_tensor * input, ggml_tensor * selected,
-            llama_moe_cache_build_experts_t build, void * user_data) {
+            ggml_tensor * weights, llama_moe_cache_build_experts_t build, void * user_data) {
         const int64_t n_tokens = selected->ne[1];
         GGML_ASSERT(n_tokens >= 1 && n_tokens <= max_in_graph);
         auto & res = hp.parts[il*max_in_graph + n_tokens - 1];
         if (res) {
+            GGML_ASSERT(res->reduced == (weights != nullptr));
             return res->graph != nullptr ? res.get() : nullptr;
         }
         res = std::make_unique<host_part::part>();
+        res->reduced = weights != nullptr;
 
         // placeholders for the arguments, in the order of build_host_call
-        ggml_tensor * t_ids   = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, selected->ne[0], n_tokens);
-        ggml_tensor * t_sel   = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, selected->ne[0], n_tokens);
-        ggml_tensor * t_input = ggml_new_tensor(ctx0, GGML_TYPE_F32, GGML_MAX_DIMS, input->ne);
-        ggml_tensor * t_res   = build(t_input, t_sel, t_ids, false, user_data);
+        ggml_tensor * t_ids     = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, selected->ne[0], n_tokens);
+        ggml_tensor * t_sel     = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, selected->ne[0], n_tokens);
+        ggml_tensor * t_input   = ggml_new_tensor(ctx0, GGML_TYPE_F32, GGML_MAX_DIMS, input->ne);
+        ggml_tensor * t_weights = weights != nullptr ? ggml_new_tensor(ctx0, GGML_TYPE_F32, GGML_MAX_DIMS, weights->ne) : nullptr;
+        ggml_tensor * t_res     = build(t_input, t_sel, t_ids, false, user_data);
 
         // the nodes of the chain
         std::unordered_set<const ggml_tensor *> seen;
@@ -1953,7 +1971,7 @@ struct llama_moe_cache::impl {
             stack.push_back(t->view_src);
             stack.insert(stack.end(), std::begin(t->src), std::end(t->src));
         }
-        const size_t n_nodes = seen.size() + 4;
+        const size_t n_nodes = seen.size() + 4 + (weights != nullptr ? (size_t) (2*selected->ne[0] + 4) : 0);
 
         ggml_init_params params = {
             /*.mem_size   =*/ n_nodes*ggml_tensor_overhead() + ggml_graph_overhead_custom(n_nodes, false),
@@ -1968,7 +1986,11 @@ struct llama_moe_cache::impl {
 
         std::unordered_map<const ggml_tensor *, ggml_tensor *> map;
         size_t offset = 64;
-        for (ggml_tensor * t : { t_ids, t_sel, t_input }) {
+        std::vector<ggml_tensor *> arg_list = { t_ids, t_sel, t_input };
+        if (t_weights != nullptr) {
+            arg_list.push_back(t_weights);
+        }
+        for (ggml_tensor * t : arg_list) {
             ggml_tensor * arg = ggml_new_tensor(ctx, t->type, GGML_MAX_DIMS, t->ne);
             if (offset + ggml_nbytes(arg) > hp.off_result || ggml_backend_tensor_alloc(hp.buf_cpu.get(), arg, hp.base + offset) != GGML_STATUS_SUCCESS) {
                 return nullptr;
@@ -1977,8 +1999,33 @@ struct llama_moe_cache::impl {
             map[t] = arg;
         }
 
-        ggml_tensor * out = llama_moe_cache_copy_graph(ctx, t_res, map);
-        if (out == nullptr || out->type != GGML_TYPE_F32 || out->view_src != nullptr || !ggml_is_contiguous(out) || ggml_nrows(out) != ggml_nelements(selected) ||
+        ggml_tensor * out_exp = llama_moe_cache_copy_graph(ctx, t_res, map);
+        if (out_exp == nullptr || out_exp->type != GGML_TYPE_F32 || out_exp->view_src != nullptr || !ggml_is_contiguous(out_exp) ||
+                ggml_nrows(out_exp) != ggml_nelements(selected)) {
+            return nullptr;
+        }
+
+        ggml_tensor * out = out_exp;
+        if (t_weights != nullptr) {
+            const int64_t n_embd = out_exp->ne[0];
+            const int64_t n_used = selected->ne[0];
+            if (out_exp->ne[1] != n_used || out_exp->ne[2] != n_tokens || n_used < 2) {
+                return nullptr;
+            }
+            ggml_tensor * weighted = ggml_mul(ctx, out_exp, map[t_weights]);
+            std::vector<ggml_tensor *> views(n_used);
+            for (int64_t i = 0; i < n_used; ++i) {
+                views[i] = ggml_view_2d(ctx, weighted, n_embd, n_tokens, weighted->nb[2], i * weighted->nb[1]);
+            }
+            ggml_tensor * sum = views[0];
+            for (int64_t i = 1; i < n_used; ++i) {
+                sum = ggml_add(ctx, sum, views[i]);
+            }
+            out = sum;
+        }
+
+        if (out == nullptr || out->type != GGML_TYPE_F32 || out->view_src != nullptr || !ggml_is_contiguous(out) ||
+                ggml_nrows(out) != (t_weights != nullptr ? n_tokens : ggml_nelements(selected)) ||
                 hp.off_result + ggml_nbytes(out) > hp.size || ggml_backend_tensor_alloc(hp.buf_cpu.get(), out, hp.base + hp.off_result) != GGML_STATUS_SUCCESS) {
             return nullptr;
         }
@@ -2032,21 +2079,22 @@ struct llama_moe_cache::impl {
         // Detect standard SwiGLU MoE chain (gate + up -> SWIGLU_SPLIT -> down) for fused CPU execution.
         const ggml_tensor * arg_ids   = map[t_ids];
         const ggml_tensor * arg_input = map[t_input];
-        if (out->op == GGML_OP_MUL_MAT_ID && out->src[2] == arg_ids && out->src[3] == nullptr &&
-                out->src[1] != nullptr && out->src[1]->op == GGML_OP_GLU &&
-                ggml_get_glu_op(out->src[1]) == GGML_GLU_OP_SWIGLU &&
-                out->src[1]->op_params[1] == 0 &&
-                out->src[1]->src[0] != nullptr && out->src[1]->src[1] != nullptr) {
-            const ggml_tensor * gate = out->src[1]->src[0];
-            const ggml_tensor * up   = out->src[1]->src[1];
+        if (out_exp->op == GGML_OP_MUL_MAT_ID && out_exp->src[2] == arg_ids && out_exp->src[3] == nullptr &&
+                out_exp->src[1] != nullptr && out_exp->src[1]->op == GGML_OP_GLU &&
+                ggml_get_glu_op(out_exp->src[1]) == GGML_GLU_OP_SWIGLU &&
+                out_exp->src[1]->op_params[1] == 0 &&
+                out_exp->src[1]->src[0] != nullptr && out_exp->src[1]->src[1] != nullptr) {
+            const ggml_tensor * gate = out_exp->src[1]->src[0];
+            const ggml_tensor * up   = out_exp->src[1]->src[1];
             if (gate->op == GGML_OP_MUL_MAT_ID && gate->src[1] == arg_input && gate->src[2] == arg_ids && gate->src[3] == nullptr &&
                     up->op == GGML_OP_MUL_MAT_ID && up->src[1] == arg_input && up->src[2] == arg_ids && up->src[3] == nullptr &&
                     arg_input->type == GGML_TYPE_F32 && arg_input->ne[1] == 1 && ggml_is_contiguous(arg_input) &&
                     ggml_is_contiguous(out) && out->type == GGML_TYPE_F32) {
                 res->fast_w_gate   = gate->src[0];
                 res->fast_w_up     = up->src[0];
-                res->fast_w_down   = out->src[0];
+                res->fast_w_down   = out_exp->src[0];
                 res->fast_input    = (const float *) arg_input->data;
+                res->fast_weights  = t_weights != nullptr ? (const float *) map[t_weights]->data : nullptr;
                 res->fast_out      = (float *) out->data;
                 res->fast_n_used   = (int32_t) selected->ne[0];
                 res->fast_n_tokens = (int32_t) n_tokens;
@@ -2077,15 +2125,26 @@ struct llama_moe_cache::impl {
         hp.n_cpu.fetch_add(n_miss);
 
         const int32_t n_threads = hp.n_threads_next.load();
-        if (p.fast_w_down != nullptr && hp.moe_fast_init != nullptr && hp.moe_fast_run != nullptr) {
+        if (p.fast_w_down != nullptr && hp.moe_fast_init != nullptr) {
             if (hp.moe_fast == nullptr) {
                 hp.moe_fast = hp.moe_fast_init(n_threads);
             }
-            if (hp.moe_fast != nullptr && hp.moe_fast_run(
-                    hp.moe_fast, n_threads,
-                    p.fast_w_gate, p.fast_w_up, p.fast_w_down,
-                    p.fast_input, host_ids, p.fast_n_used, p.fast_n_tokens, p.fast_out)) {
-                return;
+            if (hp.moe_fast != nullptr) {
+                if (p.fast_weights != nullptr && hp.moe_fast_run_weighted != nullptr) {
+                    if (hp.moe_fast_run_weighted(
+                            hp.moe_fast, n_threads,
+                            p.fast_w_gate, p.fast_w_up, p.fast_w_down,
+                            p.fast_input, host_ids, p.fast_weights, p.fast_n_used, p.fast_n_tokens, p.fast_out)) {
+                        return;
+                    }
+                } else if (p.fast_weights == nullptr && hp.moe_fast_run != nullptr) {
+                    if (hp.moe_fast_run(
+                            hp.moe_fast, n_threads,
+                            p.fast_w_gate, p.fast_w_up, p.fast_w_down,
+                            p.fast_input, host_ids, p.fast_n_used, p.fast_n_tokens, p.fast_out)) {
+                        return;
+                    }
+                }
             }
         }
 
@@ -3426,22 +3485,30 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
 
 ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const llama_moe_cache_lookup & lookup,
         ggml_tensor * cur, ggml_tensor * selected_experts, llama_moe_cache_build_experts_t build, void * user_data,
-        ggml_tensor * overlap) const {
+        ggml_tensor * overlap, ggml_tensor * weights, llama_moe_cache_reduce_t reduce) const {
     GGML_ASSERT(lookup.slots != nullptr);
+
+    const bool want_reduced = weights != nullptr && reduce != nullptr;
+    const bool use_reduced  = want_reduced && lookup.host_ids != nullptr && lookup.slots_miss == nullptr &&
+        lookup.cpu_ids == nullptr && weights->type == GGML_TYPE_F32 && pimpl->hp.reduced_ok;
 
     // the misses that a lookup within the graph leaves to the host: the call comes before the experts of the device,
     // so that the host computes its experts while the device computes the others
-    ggml_tensor * ticket = nullptr;
-    ggml_tensor * input  = nullptr;
-    ggml_tensor * sel    = nullptr;
+    ggml_tensor * ticket    = nullptr;
+    ggml_tensor * input     = nullptr;
+    ggml_tensor * sel       = nullptr;
+    ggml_tensor * weights_c = nullptr;
     if (lookup.host_ids != nullptr) {
         input = ggml_is_contiguous(cur) ? cur : ggml_cont(g.ctx0, cur);
         sel   = ggml_is_contiguous(selected_experts) ? selected_experts : ggml_cont(g.ctx0, selected_experts);
+        if (use_reduced) {
+            weights_c = ggml_is_contiguous(weights) ? weights : ggml_cont(g.ctx0, weights);
+        }
 
         // no part for a graph that is only measured
-        const auto * part = pimpl->hp.base != nullptr ? pimpl->get_host_part(g.ctx0, lookup.il, input, sel, build, user_data) : nullptr;
+        const auto * part = pimpl->hp.base != nullptr ? pimpl->get_host_part(g.ctx0, lookup.il, input, sel, weights_c, build, user_data) : nullptr;
         if (part != nullptr || pimpl->hp.base == nullptr) {
-            ticket = pimpl->build_host_call(g.ctx0, lookup.host_ids, sel, input, part);
+            ticket = pimpl->build_host_call(g.ctx0, lookup.host_ids, sel, input, weights_c, part);
             ggml_backend_sched_set_tensor_backend(g.sched, ticket, pimpl->backend(lookup.il));
             g.cb(ticket, "ffn_moe_host_call", lookup.il);
             ggml_build_forward_expand(g.gf, ticket);
@@ -3449,6 +3516,19 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const 
     }
 
     ggml_tensor * experts = build(cur, selected_experts, lookup.slots, true, user_data);
+    if (use_reduced && ticket != nullptr) {
+        // reduce cached experts on device while host computes and reduces its misses, then add <= n_tokens rows over PCIe
+        ggml_tensor * moe_out = reduce(experts, weights, user_data);
+        ggml_build_forward_expand(g.gf, moe_out);
+        if (overlap != nullptr) {
+            ggml_build_forward_expand(g.gf, overlap);
+        }
+        moe_out = pimpl->build_host_add(g.ctx0, moe_out, ticket, lookup.host_ids, sel, input, weights_c);
+        ggml_backend_sched_set_tensor_backend(g.sched, moe_out, pimpl->backend(lookup.il));
+        g.cb(moe_out, "ffn_moe_down_merged", lookup.il);
+        return moe_out;
+    }
+
     if (lookup.slots_miss != nullptr || ticket != nullptr) {
         // the cached experts and the overlap first: the device computes them while it copies the misses or the host computes its experts
         ggml_build_forward_expand(g.gf, experts);
@@ -3462,7 +3542,7 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const 
         g.cb(experts, "ffn_moe_down_merged", lookup.il);
     }
     if (ticket != nullptr) {
-        experts = pimpl->build_host_add(g.ctx0, experts, ticket, lookup.host_ids, sel, input);
+        experts = pimpl->build_host_add(g.ctx0, experts, ticket, lookup.host_ids, sel, input, nullptr);
         ggml_backend_sched_set_tensor_backend(g.sched, experts, pimpl->backend(lookup.il));
         g.cb(experts, "ffn_moe_down_merged", lookup.il);
     } else if (lookup.host_ids != nullptr) {
@@ -3479,7 +3559,7 @@ ggml_tensor * llama_moe_cache::build_experts(const llm_graph_context & g, const 
         g.cb(experts, "ffn_moe_down_merged", lookup.il);
     }
 
-    return experts;
+    return want_reduced ? reduce(experts, weights, user_data) : experts;
 }
 
 ggml_tensor * llama_moe_cache::get_scales(const ggml_tensor * w, llama_moe_cache_scale kind, int32_t il) const {
