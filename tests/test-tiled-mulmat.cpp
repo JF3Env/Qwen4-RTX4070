@@ -363,66 +363,28 @@ static double time_graph_compute_best(ggml_backend_t backend, struct ggml_cgraph
     return best;
 }
 
-// Fetch the repack extra buffer type through the public proc-address API
-static ggml_backend_buffer_type_t get_cpu_repack_buft(void) {
-    ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    if (!cpu_dev) {
-        return NULL;
-    }
-    ggml_backend_reg_t cpu_reg = ggml_backend_dev_backend_reg(cpu_dev);
-    ggml_backend_dev_get_extra_bufts_t get_extra =
-        (ggml_backend_dev_get_extra_bufts_t) ggml_backend_reg_get_proc_address(cpu_reg, "ggml_backend_dev_get_extra_bufts");
-    if (!get_extra) {
-        return NULL;
-    }
-    ggml_backend_buffer_type_t * bufts = get_extra(cpu_dev);
-    // the only extra buffer type the CPU backend exposes is CPU_REPACK
-    return (bufts && *bufts) ? *bufts : NULL;
-}
-
 struct bench_row {
     const char * name;
-    double time_std, time_repack, time_tiled;
-    float max_err_repack, rmse_repack;
+    double time_std, time_tiled;
     float max_err_tiled, rmse_tiled;
-    bool have_repack;
 };
 
-// MUL_MAT three-way bench: std (default optimized GEMM) vs repack (CPU_REPACK buffer) vs
-// tiled kernel. std is timed in-process with use_ref=true (bypasses the tiled gate); tiled
-// and repack with use_ref=false (repack's tiled gate declines on the buffer's extra). repack
-// is n/a where no repack kernel exists for the type. Errors are vs the vec-only reference (use_ref).
-static bench_row bench_three_way(ggml_backend_t backend, int64_t M, int64_t N, int64_t K, ggml_type quant_type) {
+// MUL_MAT two-way bench: std (default optimized GEMM, use_ref=true) vs tiled kernel.
+static bench_row bench_two_way(ggml_backend_t backend, int64_t M, int64_t N, int64_t K, ggml_type quant_type) {
     bench_row row;
     row.name = ggml_type_name(quant_type);
-    row.time_std = row.time_repack = row.time_tiled = 0.0;
-    row.max_err_repack = row.rmse_repack = row.max_err_tiled = row.rmse_tiled = 0.0f;
-    row.have_repack = false;
+    row.time_std = row.time_tiled = 0.0;
+    row.max_err_tiled = row.rmse_tiled = 0.0f;
 
     struct ggml_init_params ip = { 1024*1024*1024, nullptr, true };
     struct ggml_context * ctx = ggml_init(ip);
 
     struct ggml_tensor * src1     = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, N, M);
     struct ggml_tensor * src0_std = ggml_new_tensor_2d(ctx, quant_type,  N, K);
-    struct ggml_tensor * src0_rep = ggml_new_tensor_2d(ctx, quant_type,  N, K);
 
     struct ggml_cgraph * gf = ggml_new_graph(ctx);
     struct ggml_tensor * dst = ggml_mul_mat(ctx, src0_std, src1);
     ggml_build_forward_expand(gf, dst);
-
-    struct ggml_cgraph * gf_repack = ggml_new_graph(ctx);
-    struct ggml_tensor * dst_repack = ggml_mul_mat(ctx, src0_rep, src1);
-    ggml_build_forward_expand(gf_repack, dst_repack);
-
-    ggml_backend_buffer_type_t repack_buft = get_cpu_repack_buft();
-    ggml_backend_buffer_t buf_rep = NULL;
-    if (repack_buft && N % 8 == 0 && K % 8 == 0) {
-        buf_rep = ggml_backend_buft_alloc_buffer(repack_buft, ggml_nbytes(src0_rep));
-        src0_rep->buffer = buf_rep;
-        src0_rep->data   = ggml_backend_buffer_get_base(buf_rep);
-        ggml_backend_buffer_init_tensor(buf_rep, src0_rep);
-        row.have_repack = (src0_rep->extra != NULL);
-    }
 
     ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
 
@@ -431,35 +393,21 @@ static bench_row bench_three_way(ggml_backend_t backend, int64_t M, int64_t N, i
     float * src0_data = gen_rand_f32(N * K);
     fill_tensor(src1, src1_data, M, N, GGML_TYPE_F32);
     fill_tensor(src0_std, src0_data, K, N, quant_type);
-    if (row.have_repack) {
-        fill_tensor(src0_rep, src0_data, K, N, quant_type);
-    }
     free(src1_data); free(src0_data);
 
-    // one warmup + N timings; best (min) wins. The flush buffer is larger than the
-    // whole-chip cache, so its memset evicts L3 and each timed iteration streams DRAM.
     const size_t flush_size = 256 * 1024 * 1024;
     void * flush_buf = malloc(flush_size);
     const int n_reps = 5;
 
-    // std in-process (use_ref bypasses the tiled gate; the vec_dot is the same optimized one)
     cpu_set_use_ref(backend, true);
     row.time_std = time_graph_compute_best(backend, gf, n_reps, flush_buf, flush_size);
 
-    // tiled in-process (the parent holds TILED_MM=1 forced on)
     cpu_set_use_ref(backend, false);
     row.time_tiled = time_graph_compute_best(backend, gf, n_reps, flush_buf, flush_size);
-
-    // repack in-process (the tiled gate declines on the buffer's extra)
-    if (row.have_repack) {
-        row.time_repack = time_graph_compute_best(backend, gf_repack, n_reps, flush_buf, flush_size);
-    }
     free(flush_buf);
 
-    // errors vs the vec-only reference (use_ref)
-    float * out_ref    = (float *) malloc(M * K * sizeof(float));
-    float * out_tiled  = (float *) malloc(M * K * sizeof(float));
-    float * out_repack = (float *) malloc(M * K * sizeof(float));
+    float * out_ref   = (float *) malloc(M * K * sizeof(float));
+    float * out_tiled = (float *) malloc(M * K * sizeof(float));
     cpu_set_use_ref(backend, true);
     ggml_backend_graph_compute(backend, gf);
     ggml_backend_tensor_get(dst, out_ref, 0, ggml_nbytes(dst));
@@ -467,14 +415,8 @@ static bench_row bench_three_way(ggml_backend_t backend, int64_t M, int64_t N, i
     ggml_backend_graph_compute(backend, gf);
     ggml_backend_tensor_get(dst, out_tiled, 0, ggml_nbytes(dst));
     compare_f32(out_ref, out_tiled, M * K, &row.max_err_tiled, &row.rmse_tiled);
-    if (row.have_repack) {
-        ggml_backend_graph_compute(backend, gf_repack);
-        ggml_backend_tensor_get(dst_repack, out_repack, 0, ggml_nbytes(dst_repack));
-        compare_f32(out_ref, out_repack, M * K, &row.max_err_repack, &row.rmse_repack);
-    }
-    free(out_ref); free(out_tiled); free(out_repack);
+    free(out_ref); free(out_tiled);
 
-    ggml_backend_buffer_free(buf_rep);
     ggml_backend_buffer_free(buf);
     ggml_free(ctx);
     return row;
@@ -483,51 +425,33 @@ static bench_row bench_three_way(ggml_backend_t backend, int64_t M, int64_t N, i
 static void print_bench_table(int64_t M, int64_t N, int64_t K, const bench_row * rows, size_t n_types) {
     const double flops = 2.0 * M * N * K;
 
-    printf("\nBENCH dense %lldx%lld * %lldx%lld (std vs repack vs tiled), min of 5 timings, 8 threads\n",
+    printf("\nBENCH dense %lldx%lld * %lldx%lld (std vs tiled), min of 5 timings, 8 threads\n",
            (long long)M, (long long)N, (long long)N, (long long)K);
-    printf("%-8s %10s %12s %12s %11s %11s %17s %17s %17s %17s\n",
-           "type", "std TF", "repack TF", "tiled TF", "repack/std", "tiled/std",
-           "max_err(repack)", "rmse(repack)", "max_err(tiled)", "rmse(tiled)");
+    printf("%-8s %10s %12s %11s %17s %17s\n",
+           "type", "std TF", "tiled TF", "tiled/std", "max_err(tiled)", "rmse(tiled)");
     for (size_t i = 0; i < n_types; ++i) {
         const bench_row * r = &rows[i];
-        if (r->have_repack) {
-            printf("%-8s %10.3f %12.3f %12.3f %11.2f %11.2f %17.5e %17.5e %17.5e %17.5e\n",
-                   r->name,
-                   flops / (r->time_std * 1e12),
-                   flops / (r->time_repack * 1e12), flops / (r->time_tiled * 1e12),
-                   r->time_std / r->time_repack, r->time_std / r->time_tiled,
-                   r->max_err_repack, r->rmse_repack, r->max_err_tiled, r->rmse_tiled);
-        } else {
-            printf("%-8s %10.3f %12s %12.3f %11s %11.2f %17s %17s %17.5e %17.5e\n",
-                   r->name,
-                   flops / (r->time_std * 1e12),
-                   "n/a", flops / (r->time_tiled * 1e12), "n/a",
-                   r->time_std / r->time_tiled,
-                   "n/a", "n/a", r->max_err_tiled, r->rmse_tiled);
-        }
+        printf("%-8s %10.3f %12.3f %11.2f %17.5e %17.5e\n",
+               r->name,
+               flops / (r->time_std * 1e12),
+               flops / (r->time_tiled * 1e12),
+               r->time_std / r->time_tiled,
+               r->max_err_tiled, r->rmse_tiled);
     }
 }
 
 struct bench_row_mmid {
     const char * name;
-    double time_std, time_repack, time_tiled;
-    float max_err_repack, rmse_repack;
+    double time_std, time_tiled;
     float max_err_tiled, rmse_tiled;
-    bool have_repack;
 };
 
-// MUL_MAT_ID (MoE) three-way bench: std (default GEMM, use_ref) vs repack (CPU_REPACK buffer)
-// vs tiled kernel (default; TILED_MM_FORCE is set in main so ragged experts take it too).
-// Column (id, t) = GEMV of src1 row (id % b_slots + t * b_slots) against expert ids[t*k+id];
-// cne1 = k * batch / n_experts rows per expert on average. repack is n/a where no repack
-// kernel exists. Errors are vs the vec-only reference (use_ref).
 static bench_row_mmid bench_mul_mat_id(ggml_backend_t backend, int64_t K, int64_t R, int64_t n_experts,
                                        int64_t k, int64_t b_slots, int64_t batch, ggml_type quant_type) {
     bench_row_mmid row;
     row.name = ggml_type_name(quant_type);
-    row.time_std = row.time_repack = row.time_tiled = 0.0;
-    row.max_err_repack = row.rmse_repack = row.max_err_tiled = row.rmse_tiled = 0.0f;
-    row.have_repack = false;
+    row.time_std = row.time_tiled = 0.0;
+    row.max_err_tiled = row.rmse_tiled = 0.0f;
 
     struct ggml_init_params ip = { 1024*1024*1024, nullptr, true };
     struct ggml_context * ctx = ggml_init(ip);
@@ -537,30 +461,14 @@ static bench_row_mmid bench_mul_mat_id(ggml_backend_t backend, int64_t K, int64_
     int64_t ne_ids[4] = { k, batch, 1, 1 };
     struct ggml_tensor * src1     = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne_b);
     struct ggml_tensor * src0_std = ggml_new_tensor(ctx, quant_type,  4, ne_as);
-    struct ggml_tensor * src0_rep = ggml_new_tensor(ctx, quant_type,  4, ne_as);
     struct ggml_tensor * ids_t    = ggml_new_tensor(ctx, GGML_TYPE_I32, 4, ne_ids);
 
     struct ggml_cgraph * gf = ggml_new_graph(ctx);
     struct ggml_tensor * dst = ggml_mul_mat_id(ctx, src0_std, src1, ids_t);
     ggml_build_forward_expand(gf, dst);
 
-    struct ggml_cgraph * gf_repack = ggml_new_graph(ctx);
-    struct ggml_tensor * dst_repack = ggml_mul_mat_id(ctx, src0_rep, src1, ids_t);
-    ggml_build_forward_expand(gf_repack, dst_repack);
-
-    ggml_backend_buffer_type_t repack_buft = get_cpu_repack_buft();
-    ggml_backend_buffer_t buf_rep = NULL;
-    if (repack_buft && R % 8 == 0) {
-        buf_rep = ggml_backend_buft_alloc_buffer(repack_buft, ggml_nbytes(src0_rep));
-        src0_rep->buffer = buf_rep;
-        src0_rep->data   = ggml_backend_buffer_get_base(buf_rep);
-        ggml_backend_buffer_init_tensor(buf_rep, src0_rep);
-        row.have_repack = (src0_rep->extra != NULL);
-    }
-
     ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ctx, backend);
 
-    // deterministic balanced routing: each expert gets ~ k*batch/n_experts rows
     int32_t * ids = (int32_t *) malloc(k * batch * sizeof(int32_t));
     for (int64_t t = 0; t < batch; t++) {
         for (int64_t e = 0; e < k; e++) {
@@ -572,9 +480,6 @@ static bench_row_mmid bench_mul_mat_id(ggml_backend_t backend, int64_t K, int64_
     float * as_data = gen_rand_f32(K * R * n_experts);
     fill_tensor(src1, b_data, b_slots * batch, K, GGML_TYPE_F32);
     fill_tensor(src0_std, as_data, R * n_experts, K, quant_type);
-    if (row.have_repack) {
-        fill_tensor(src0_rep, as_data, R * n_experts, K, quant_type);
-    }
     ggml_backend_tensor_set(ids_t, ids, 0, ggml_nbytes(ids_t));
     free(b_data); free(as_data);
 
@@ -582,24 +487,15 @@ static bench_row_mmid bench_mul_mat_id(ggml_backend_t backend, int64_t K, int64_
     void * flush_buf = malloc(flush_size);
     const int n_reps = 5;
 
-    // std in-process (use_ref bypasses the tiled gate; the vec_dot is the same optimized one)
     cpu_set_use_ref(backend, true);
     row.time_std = time_graph_compute_best(backend, gf, n_reps, flush_buf, flush_size);
 
-    // tiled in-process (the parent holds TILED_MM=1 forced on)
     cpu_set_use_ref(backend, false);
     row.time_tiled = time_graph_compute_best(backend, gf, n_reps, flush_buf, flush_size);
-
-    // repack in-process (the tiled gate declines on the buffer's extra)
-    if (row.have_repack) {
-        row.time_repack = time_graph_compute_best(backend, gf_repack, n_reps, flush_buf, flush_size);
-    }
     free(flush_buf);
 
-    // errors vs the vec-only reference (use_ref)
-    float * out_ref    = (float *) malloc(R * k * batch * sizeof(float));
-    float * out_tiled  = (float *) malloc(R * k * batch * sizeof(float));
-    float * out_repack = (float *) malloc(R * k * batch * sizeof(float));
+    float * out_ref   = (float *) malloc(R * k * batch * sizeof(float));
+    float * out_tiled = (float *) malloc(R * k * batch * sizeof(float));
     cpu_set_use_ref(backend, true);
     ggml_backend_graph_compute(backend, gf);
     ggml_backend_tensor_get(dst, out_ref, 0, ggml_nbytes(dst));
@@ -607,14 +503,8 @@ static bench_row_mmid bench_mul_mat_id(ggml_backend_t backend, int64_t K, int64_
     ggml_backend_graph_compute(backend, gf);
     ggml_backend_tensor_get(dst, out_tiled, 0, ggml_nbytes(dst));
     compare_f32(out_ref, out_tiled, R * k * batch, &row.max_err_tiled, &row.rmse_tiled);
-    if (row.have_repack) {
-        ggml_backend_graph_compute(backend, gf_repack);
-        ggml_backend_tensor_get(dst_repack, out_repack, 0, ggml_nbytes(dst_repack));
-        compare_f32(out_ref, out_repack, R * k * batch, &row.max_err_repack, &row.rmse_repack);
-    }
-    free(out_ref); free(out_tiled); free(out_repack); free(ids);
+    free(out_ref); free(out_tiled); free(ids);
 
-    ggml_backend_buffer_free(buf_rep);
     ggml_backend_buffer_free(buf);
     ggml_free(ctx);
     return row;
@@ -624,29 +514,19 @@ static void print_mmid_table(int64_t K, int64_t R, int64_t n_experts, int64_t k,
                              int64_t b_slots, int64_t batch, const bench_row_mmid * rows, size_t n_types) {
     const double flops = 2.0 * (double) K * R * k * batch;
 
-    printf("\nBENCH mmid %lldx%lldx%lld k=%lld b_slots=%lld batch=%lld (cne1=%lld, std vs repack vs tiled), min of 5 timings, 8 threads\n",
+    printf("\nBENCH mmid %lldx%lldx%lld k=%lld b_slots=%lld batch=%lld (cne1=%lld, std vs tiled), min of 5 timings, 8 threads\n",
            (long long)K, (long long)R, (long long)n_experts, (long long)k,
            (long long)b_slots, (long long)batch, (long long)(k * batch / n_experts));
-    printf("%-8s %10s %12s %12s %11s %11s %17s %17s %17s %17s\n",
-           "type", "std TF", "repack TF", "tiled TF", "repack/std", "tiled/std",
-           "max_err(repack)", "rmse(repack)", "max_err(tiled)", "rmse(tiled)");
+    printf("%-8s %10s %12s %11s %17s %17s\n",
+           "type", "std TF", "tiled TF", "tiled/std", "max_err(tiled)", "rmse(tiled)");
     for (size_t i = 0; i < n_types; ++i) {
         const bench_row_mmid * r = &rows[i];
-        if (r->have_repack) {
-            printf("%-8s %10.3f %12.3f %12.3f %11.2f %11.2f %17.5e %17.5e %17.5e %17.5e\n",
-                   r->name,
-                   flops / (r->time_std * 1e12),
-                   flops / (r->time_repack * 1e12), flops / (r->time_tiled * 1e12),
-                   r->time_std / r->time_repack, r->time_std / r->time_tiled,
-                   r->max_err_repack, r->rmse_repack, r->max_err_tiled, r->rmse_tiled);
-        } else {
-            printf("%-8s %10.3f %12s %12.3f %11s %11.2f %17s %17s %17.5e %17.5e\n",
-                   r->name,
-                   flops / (r->time_std * 1e12),
-                   "n/a", flops / (r->time_tiled * 1e12), "n/a",
-                   r->time_std / r->time_tiled,
-                   "n/a", "n/a", r->max_err_tiled, r->rmse_tiled);
-        }
+        printf("%-8s %10.3f %12.3f %11.2f %17.5e %17.5e\n",
+               r->name,
+               flops / (r->time_std * 1e12),
+               flops / (r->time_tiled * 1e12),
+               r->time_std / r->time_tiled,
+               r->max_err_tiled, r->rmse_tiled);
     }
 }
 
@@ -680,22 +560,11 @@ int main(int argc, char ** argv) {
         return 1;
     }
     cpu_set_n_threads(backend, 8);
-    // base case, smoke each quant type
+    // base case, smoke each active K-quant type
     test_matmul(backend, 256, 512, 256, GGML_TYPE_Q6_K);
     test_matmul(backend, 256, 512, 256, GGML_TYPE_Q5_K);
     test_matmul(backend, 256, 512, 256, GGML_TYPE_Q4_K);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_Q3_K);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_Q2_K);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_IQ4_XS);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_IQ2_XXS);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_IQ2_XS);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_IQ2_S);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_IQ3_XXS);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_IQ3_S);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_IQ1_S);
-    test_matmul(backend, 256, 512, 256, GGML_TYPE_IQ1_M);
-    test_mul_mat_id(backend,  256,  256,   2, 8, 1,  64, GGML_TYPE_Q4_K);  // single block, cne1 = 256
-    test_mul_mat_id(backend,  512,  300,   4, 2, 1, 150, GGML_TYPE_IQ2_XXS); // iq type, imatrix quant
+    test_mul_mat_id(backend, 256, 256, 2, 8, 1, 64, GGML_TYPE_Q4_K);
 
     if (run_fuzz) {
         printf("Running fuzz tests.\n");
@@ -708,33 +577,19 @@ int main(int argc, char ** argv) {
         test_matmul(backend, 18, 1024, 256, GGML_TYPE_Q5_K);
         test_matmul(backend, 9, 256, 256, GGML_TYPE_Q5_K);
         test_matmul(backend, 8, 256, 8, GGML_TYPE_Q6_K);         // tiny M, single QK_K block
-        test_matmul(backend, 256, 1024, 8192, GGML_TYPE_Q3_K);
-        test_matmul(backend, 357, 1024, 137, GGML_TYPE_Q3_K);
-        test_matmul(backend, 8, 256, 8, GGML_TYPE_Q3_K);
-        test_matmul(backend, 17, 1024, 257, GGML_TYPE_Q3_K);     // K past a full 256 tile
-        test_matmul(backend, 257, 1024, 17, GGML_TYPE_Q3_K);     // K past a full microtile
-        test_matmul(backend, 256, 1024, 8192, GGML_TYPE_Q2_K);
-        test_matmul(backend, 357, 1024, 137, GGML_TYPE_Q2_K);
-        test_matmul(backend, 8, 256, 8, GGML_TYPE_Q2_K);
-        test_matmul(backend, 17, 1024, 257, GGML_TYPE_Q2_K);
-        test_matmul(backend, 257, 1024, 17, GGML_TYPE_Q2_K);
-        test_matmul(backend, 357, 1024, 137, GGML_TYPE_IQ4_XS);    // ragged M and K
-        test_matmul(backend,   8,  256,   8, GGML_TYPE_IQ4_XS);    // tiny M, single QK_K block
-        test_matmul(backend,  17, 1024, 257, GGML_TYPE_IQ4_XS);    // K past a full 256 tile
 
         // fuzz: M/K around the microtile (16) and tile (256) boundaries
-        // Q4_K = subblock 32, Q6_K = subblock 16
         test_matmul(backend, 1, 1024, 1, GGML_TYPE_Q4_K);
         test_matmul(backend, 2, 1024, 3, GGML_TYPE_Q4_K);
-        test_matmul(backend, 15, 1024, 15, GGML_TYPE_Q4_K);      // M and K in the first microtile
-        test_matmul(backend, 17, 1024, 17, GGML_TYPE_Q4_K);      // M and K past the first microtile
-        test_matmul(backend, 255, 1024, 255, GGML_TYPE_Q4_K);    // M and K one short of a tile
-        test_matmul(backend, 257, 1024, 257, GGML_TYPE_Q4_K);    // M and K one past a tile
-        test_matmul(backend, 271, 1024, 271, GGML_TYPE_Q4_K);    // 1 tile + 15
-        test_matmul(backend, 272, 1024, 272, GGML_TYPE_Q4_K);    // 1 tile + 16
-        test_matmul(backend, 511, 1024, 511, GGML_TYPE_Q4_K);    // 2 tiles - 1
-        test_matmul(backend, 513, 1024, 513, GGML_TYPE_Q4_K);    // 2 tiles + 1
-        test_matmul(backend, 17, 512, 257, GGML_TYPE_Q4_K);      // ragged M and K, N = 2 blocks
+        test_matmul(backend, 15, 1024, 15, GGML_TYPE_Q4_K);
+        test_matmul(backend, 17, 1024, 17, GGML_TYPE_Q4_K);
+        test_matmul(backend, 255, 1024, 255, GGML_TYPE_Q4_K);
+        test_matmul(backend, 257, 1024, 257, GGML_TYPE_Q4_K);
+        test_matmul(backend, 271, 1024, 271, GGML_TYPE_Q4_K);
+        test_matmul(backend, 272, 1024, 272, GGML_TYPE_Q4_K);
+        test_matmul(backend, 511, 1024, 511, GGML_TYPE_Q4_K);
+        test_matmul(backend, 513, 1024, 513, GGML_TYPE_Q4_K);
+        test_matmul(backend, 17, 512, 257, GGML_TYPE_Q4_K);
 
         test_matmul(backend, 1, 1024, 1, GGML_TYPE_Q6_K);
         test_matmul(backend, 2, 1024, 3, GGML_TYPE_Q6_K);
@@ -748,64 +603,41 @@ int main(int argc, char ** argv) {
         test_matmul(backend, 513, 1024, 513, GGML_TYPE_Q6_K);
         test_matmul(backend, 17, 512, 257, GGML_TYPE_Q6_K);
 
-        // MUL_MAT_ID (MoE): K = reduction (tiled gate needs K % 256 == 0), R = output rows per expert,
-        // k = top-k slots, b_slots = b rows (1 = broadcast MoE, k = i11-diverse gather), cne1 = k*batch/E
-        test_mul_mat_id(backend,  512,  300,   4, 2, 1, 150, GGML_TYPE_Q4_K);  // ragged R, broadcast, cne1 = 75
-        test_mul_mat_id(backend,  512,  256,   4, 2, 2, 150, GGML_TYPE_Q5_K);  // i11-diverse gather, HAS_MIN
-        test_mul_mat_id(backend,  512,  256,   4, 2, 1, 100, GGML_TYPE_Q6_K);  // ragged cne1 = 50
-        test_mul_mat_id(backend,  768,  256,   4, 2, 1, 150, GGML_TYPE_Q3_K);  // K = 3 slabs
-        test_mul_mat_id(backend, 1024, 2048, 128, 8, 1, 2048, GGML_TYPE_Q4_K); // large, cne1 = 128
-        test_mul_mat_id(backend,  512,  256,  32, 2, 1,   8, GGML_TYPE_Q4_K);  // tiny cne1 (~0.5), forced only
+        // MUL_MAT_ID (MoE)
+        test_mul_mat_id(backend,  512,  300,   4, 2, 1, 150, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,  256,   4, 2, 2, 150, GGML_TYPE_Q5_K);
+        test_mul_mat_id(backend,  512,  256,   4, 2, 1, 100, GGML_TYPE_Q6_K);
+        test_mul_mat_id(backend, 1024, 2048, 128, 8, 1, 2048, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,  256,  32, 2, 1,   8, GGML_TYPE_Q4_K);
 
-        // cne1 > 256: the k-outer ring sweeps multiple 256-row windows per expert (the multi-window path)
-        test_mul_mat_id(backend,  256,  256,   8, 8, 1,  512, GGML_TYPE_Q4_K);  // cne1 = 512, two full windows
-        test_mul_mat_id(backend,  512,  256,   8, 8, 1,  300, GGML_TYPE_Q4_K);  // cne1 = 300, 2nd window ragged (44 rows)
-        test_mul_mat_id(backend,  256,   64,   8, 8, 1,  257, GGML_TYPE_Q4_K);  // cne1 = 257, 1-row tail window, R = 1 group
-        test_mul_mat_id(backend,  512,  128,   8, 8, 1,  511, GGML_TYPE_Q4_K);  // cne1 = 511, 15-row ragged tail
-        test_mul_mat_id(backend,  768,  300,   8, 8, 1,  300, GGML_TYPE_Q4_K);  // 3 K slabs x 2 windows, ragged R and cne1
-        test_mul_mat_id(backend,  768,  300,   8, 2, 2,  300, GGML_TYPE_Q5_K);  // cne1 = 600, 3 slabs, 3 windows (last ragged), i11-diverse, HAS_MIN
-
-        // cne1 = 255: one short of a full ring, last ring row zero-padded by the unpack
+        test_mul_mat_id(backend,  256,  256,   8, 8, 1,  512, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,  256,   8, 8, 1,  300, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  256,   64,   8, 8, 1,  257, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,  128,   8, 8, 1,  511, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  768,  300,   8, 8, 1,  300, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  768,  300,   8, 2, 2,  300, GGML_TYPE_Q5_K);
         test_mul_mat_id(backend,  512,  256,   4, 4, 1,  255, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend, 2048,  300,   8, 2, 1,  400, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,   64,   4, 2, 1,  128, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,   65,   4, 2, 1,  128, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,   63,   4, 2, 1,  128, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,    1,   4, 1, 1,  256, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,  256,   8, 8, 1,  128, GGML_TYPE_Q4_K, true);
+        test_mul_mat_id(backend, 1024,  256,   2, 2, 1,  16, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend, 1024,  256,   2, 1, 1,  16, GGML_TYPE_Q4_K);
+        test_mul_mat_id(backend,  512,  128,   2, 3, 1,   8, GGML_TYPE_Q5_K);
 
-        // long K: 8 slabs per ring row
-        test_mul_mat_id(backend, 2048,  300,   8, 2, 1,  400, GGML_TYPE_Q4_K);  // cne1 = 100
-
-        // R group edges: 64 = TILED_MMID_GROUP (ceil div, ragged group tail, single-group early return)
-        test_mul_mat_id(backend,  512,   64,   4, 2, 1,  128, GGML_TYPE_Q4_K);  // ngroups = 1, most threads idle
-        test_mul_mat_id(backend,  512,   65,   4, 2, 1,  128, GGML_TYPE_Q4_K);  // ceil-div boundary, 1-row tail group
-        test_mul_mat_id(backend,  512,   63,   4, 2, 1,  128, GGML_TYPE_Q4_K);  // ragged group tail
-        test_mul_mat_id(backend,  512,    1,   4, 1, 1,  256, GGML_TYPE_Q4_K);  // R = 1 row, cne1 = 256
-
-        // strided (non-contiguous) F32 src1: nb[1] = 4 bytes, the tiled path reads through strides
-        test_mul_mat_id(backend,  512,  256,   8, 8, 1,  128, GGML_TYPE_Q4_K, true);  // cne1 = 128
-
-        // narrow path (cne1 in [8,16], K a multiple of k_extent): the weight is read as long per-row K streams
-        test_mul_mat_id(backend, 1024,  256,   2, 2, 1,  16, GGML_TYPE_Q4_K);  // cne1 = 16
-        test_mul_mat_id(backend, 1024,  256,   2, 1, 1,  16, GGML_TYPE_Q4_K);  // cne1 = 8
-        test_mul_mat_id(backend,  512,  128,   2, 3, 1,   8, GGML_TYPE_Q5_K);  // cne1 = 12
-
-        // higher-dim (ne[2], ne[3] > 1)
-        // equal-batch and broadcast shapes (src1_2=2*src0_2, src1_3=2*src0_3)
-        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 1, 2, 1, GGML_TYPE_Q4_K); // 3D, tiled
-        test_matmul_highdim(backend, 1024, 1024, 1024, 1, 2, 1, 2, GGML_TYPE_Q4_K); // 3D, tiled
-        test_matmul_highdim(backend,  512, 1024,  512, 2, 2, 2, 2, GGML_TYPE_Q4_K); // 4D, tiled
-        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 1, 1, 1, GGML_TYPE_Q4_K); // broadcast r2=2 (src1_2>src0_2)
-        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 2, 2, 1, GGML_TYPE_Q4_K); // broadcast r3=2 (src1_3>src0_3)
-        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 1, 2, 1, GGML_TYPE_Q6_K); // 3D, tiled, q6_K
-        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 2, 2, 2, GGML_TYPE_Q3_K); // 4D, tiled, q3_K
-        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 2, 2, 2, GGML_TYPE_Q2_K); // 4D, tiled, q2_K
+        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 1, 2, 1, GGML_TYPE_Q4_K);
+        test_matmul_highdim(backend, 1024, 1024, 1024, 1, 2, 1, 2, GGML_TYPE_Q4_K);
+        test_matmul_highdim(backend,  512, 1024,  512, 2, 2, 2, 2, GGML_TYPE_Q4_K);
+        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 1, 1, 1, GGML_TYPE_Q4_K);
+        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 2, 2, 1, GGML_TYPE_Q4_K);
+        test_matmul_highdim(backend, 1024, 1024, 1024, 2, 1, 2, 1, GGML_TYPE_Q6_K);
     }
 
-
-    // benchmark: std (use_ref) vs repack (CPU_REPACK buffer) vs tiled kernel, over all tiled
-    // types. std is timed with use_ref=true (bypasses the tiled gate); tiled and repack with
-    // use_ref=false. Errors are vs the vec-only reference (use_ref).
     if (run_bench) {
         printf("Starting benchmark runs.\n");
-        const ggml_type bench_types[] = { GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K,
-                                          GGML_TYPE_IQ4_XS, GGML_TYPE_IQ2_XXS, GGML_TYPE_IQ2_XS, GGML_TYPE_IQ2_S,
-                                          GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ3_S, GGML_TYPE_IQ1_S, GGML_TYPE_IQ1_M };
+        const ggml_type bench_types[] = { GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K };
         const size_t n_types = sizeof(bench_types) / sizeof(bench_types[0]);
 
         struct { int64_t M, N, K; } shapes[] = {
@@ -820,7 +652,7 @@ int main(int argc, char ** argv) {
         for (size_t s = 0; s < sizeof(shapes) / sizeof(shapes[0]); ++s) {
             bench_row rows[n_types];
             for (size_t i = 0; i < n_types; ++i) {
-                rows[i] = bench_three_way(backend, shapes[s].M, shapes[s].N, shapes[s].K, bench_types[i]);
+                rows[i] = bench_two_way(backend, shapes[s].M, shapes[s].N, shapes[s].K, bench_types[i]);
             }
             print_bench_table(shapes[s].M, shapes[s].N, shapes[s].K, rows, n_types);
         }

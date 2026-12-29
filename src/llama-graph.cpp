@@ -1448,10 +1448,6 @@ ggml_tensor * llm_graph_context::build_mm(
         ggml_set_type(res, GGML_TYPE_F32);
     }
 
-    if (w->type == GGML_TYPE_NVFP4) {
-        ggml_prec_set_acc(res, GGML_PREC_BF16);
-    }
-
     prec_policy.apply(res, w);
 
     return res;
@@ -1495,11 +1491,6 @@ llm_graph_amax_src1 llm_graph_context::build_amax_src1_f16(
 }
 
 void llm_graph_context::set_prec_mm_id(ggml_tensor * res, const ggml_tensor * w) const {
-    if (w->type == GGML_TYPE_NVFP4) {
-        ggml_prec_set_acc(res, GGML_PREC_BF16);
-    }
-
-    // after the NVFP4 default, so that the policy can request a higher precision
     prec_policy.apply(res, w);
 }
 
