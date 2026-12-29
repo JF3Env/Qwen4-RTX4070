@@ -5,29 +5,21 @@
 #include "mmid.cuh"
 #include "quantize-types.cuh"
 
-#define MMQ_ITER_K             256
-#define MMQ_ITER_K_FP4         512
-#define MMQ_NWARPS               8
+#define MMQ_ITER_K 256
+#define MMQ_NWARPS   8
 
-// Decouple shared memory tile sizes from WARP_SIZE to allow for different warp sizes.
-// The K dimension of the tiles has either,
-// 1*MMQ_TILE_NE_K==32 (always for TILE_Y_K) or 2*MMQ_TILE_NE_K==64 (typically for TILE_X_K),
+// The K dimension of the tiles has either
+// 1*MMQ_TILE_NE_K==32 (always for TILE_Y_K) or 2*MMQ_TILE_NE_K==64 (for TILE_X_K),
 // 32 bit elements for the quantized data (does not include scales).
-// In other words, the size of the quantized data in the K dimension is a multiple of MMQ_TILE_NE_K.
-// The final tile size in K direction is padded to avoid shared memory bank conflicts,
-// in terms of 32 bit elements that means K % 2 == 1 for dp4a or K % 8 == 4 for mma.
 #define MMQ_TILE_NE_K 32
 
 // block_q8_1_mmq has (128 8-bit ints == 32 32-bit ints + 4 32-bit scales)
-#define MMQ_TILE_Y_K     (MMQ_TILE_NE_K + MMQ_TILE_NE_K / QI8_1)
-#define MMQ_TILE_Y_FP4_K MMQ_TILE_Y_K
+#define MMQ_TILE_Y_K (MMQ_TILE_NE_K + MMQ_TILE_NE_K / QI8_1)
 
 enum ggml_cuda_mmq_sram_layout {
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_0,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1,
-    GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K,
     GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K,
-    GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4, // Generic NVFP4
 };
 
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml_cuda_mmq_sram_layout sram_layout) {
@@ -36,12 +28,8 @@ static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride_base(ggml
             return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_0;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q8_1:
             return 2*MMQ_TILE_NE_K + 2*MMQ_TILE_NE_K/QI8_1;
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_Q3_K:
-            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/2;
         case GGML_CUDA_MMQ_SRAM_LAYOUT_Q6_K:
-            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/QI6_K   + MMQ_TILE_NE_K/8;
-        case GGML_CUDA_MMQ_SRAM_LAYOUT_NVFP4:
-            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/2;
+            return 2*MMQ_TILE_NE_K + MMQ_TILE_NE_K/QI6_K + MMQ_TILE_NE_K/8;
         default:
             return -1;
     }
@@ -55,7 +43,6 @@ static constexpr __host__ __device__ int ggml_cuda_mmq_calc_sram_stride(ggml_cud
 }
 
 // Config options for the MMQ kernel.
-// Should not affect results, only speed/register pressure/shared memory use.
 struct ggml_cuda_mmq_config {
     ggml_type                 type;        // src0->type
     int                       nthreads;    // Number of threads per CUDA block.
@@ -74,7 +61,6 @@ struct ggml_cuda_mmq_config {
     constexpr __device__ int rows_per_warp() const {
         return J >= 48 && J % 16 == 0 ? 32 : 16;
     }
-
 };
 
 #define CASE(type_, nthreads_, occupancy_, I_, J_, sram_layout_, K_vram_, stream_k_, fallback_)                                           \
@@ -85,7 +71,7 @@ struct ggml_cuda_mmq_config {
         static_assert((J_)        %   8 == 0 && (J_)              <= 128, "bad J");                                                       \
         static_assert((K_vram_)   % 256 == 0,                             "bad K_vram");                                                  \
         return ggml_cuda_mmq_config((type_), (nthreads_), (occupancy_), (I_), (J_), (sram_layout_), (K_vram_), (stream_k_), (fallback_)); \
-    }                                                                                                                                     \
+    }
 
 #include "mmq-config-ampere.cuh"
 
@@ -119,8 +105,6 @@ static constexpr __host__ __device__ bool ggml_cuda_mmq_get_stream_k(ggml_type t
     return ggml_cuda_mmq_get_config(type, J, fallback).stream_k;
 }
 
-// ---------------------------------------------------------------------------------------------
-
 static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type type, int J, bool fallback) {
     const ggml_cuda_mmq_sram_layout sram_layout = ggml_cuda_mmq_get_sram_layout(type, J, fallback);
     return ggml_cuda_mmq_calc_sram_stride(sram_layout);
@@ -128,23 +112,6 @@ static constexpr __host__ __device__ int ggml_cuda_mmq_get_sram_stride(ggml_type
 
 static constexpr __device__ int ggml_cuda_mmq_get_rows_per_warp(ggml_type type, int J, bool fallback) {
     return ggml_cuda_mmq_get_config(type, J, fallback).rows_per_warp();
-}
-
-static constexpr __host__ __device__ int ggml_cuda_mmq_get_iq_lut_words(const ggml_type type, const int J) {
-    // Stage the IQ LUTs in shared memory where the occupancy stays (100 KiB per SM, 1 KiB reserved per block):
-    // - IQ2_XXS: I=64 and 4 blocks per SM at J=16, the 2 KiB LUT also fits at I=128 for J >= 24.
-    // - IQ1_M/IQ2_S: I=64 and 3 blocks per SM at J=16 with their 8 KiB LUTs.
-    // - IQ1_S stays at I=128 and stages LUT from J >= 64.
-    // - IQ2_XS re-quantizes to Q8_0 on load and reads the LUT from global memory.
-    switch (type) {
-        case GGML_TYPE_IQ2_XXS: return J >= 16 ? 256 * 2    : 0;
-        case GGML_TYPE_IQ3_XXS: return J >= 16 ? 256        : 0;
-        case GGML_TYPE_IQ3_S:   return J >= 16 ? 512        : 0;
-        case GGML_TYPE_IQ1_M:   return J >= 16 ? NGRID_IQ1S : 0;
-        case GGML_TYPE_IQ1_S:   return J >= 64 ? NGRID_IQ1S : 0;
-        case GGML_TYPE_IQ2_S:   return (J == 16 || J >= 64) ? 1024 * 2 : 0;
-        default:                return 0;
-    }
 }
 
 static __host__ int ggml_cuda_mmq_get_nbytes_shared_x(const ggml_cuda_mmq_config & config) {
@@ -171,11 +138,10 @@ struct mmq_args {
 };
 
 static size_t mmq_get_nbytes_shared(const ggml_cuda_mmq_config & config) {
-    const size_t nbs_ids = config.J*sizeof(int);
-    const size_t nbs_x = ggml_cuda_mmq_get_nbytes_shared_x(config);
-    const size_t nbs_y = config.J * (sizeof(block_q8_1_mmq));
-    const size_t nbs_lut = ggml_cuda_mmq_get_iq_lut_words(config.type, config.J) * sizeof(uint32_t);
-    return nbs_ids + nbs_x + nbs_y + nbs_lut;
+    const size_t nbs_ids = config.J * sizeof(int);
+    const size_t nbs_x   = ggml_cuda_mmq_get_nbytes_shared_x(config);
+    const size_t nbs_y   = config.J * sizeof(block_q8_1_mmq);
+    return nbs_ids + nbs_x + nbs_y;
 }
 
 template <ggml_type type>
@@ -184,31 +150,8 @@ void mul_mat_q_case(ggml_backend_cuda_context & ctx, const mmq_args & args, cuda
 #define DECL_MMQ_CASE(type)                                                        \
     template void mul_mat_q_case<type>(ggml_backend_cuda_context & ctx, const mmq_args & args, cudaStream_t stream)
 
-extern DECL_MMQ_CASE(GGML_TYPE_Q1_0);
-extern DECL_MMQ_CASE(GGML_TYPE_Q2_0);
-extern DECL_MMQ_CASE(GGML_TYPE_TQ1_0);
-extern DECL_MMQ_CASE(GGML_TYPE_TQ2_0);
-extern DECL_MMQ_CASE(GGML_TYPE_Q4_0);
-extern DECL_MMQ_CASE(GGML_TYPE_Q4_1);
-extern DECL_MMQ_CASE(GGML_TYPE_Q5_0);
-extern DECL_MMQ_CASE(GGML_TYPE_Q5_1);
 extern DECL_MMQ_CASE(GGML_TYPE_Q8_0);
-// -----------------------------------------
-extern DECL_MMQ_CASE(GGML_TYPE_Q2_K);
-extern DECL_MMQ_CASE(GGML_TYPE_Q3_K);
 extern DECL_MMQ_CASE(GGML_TYPE_Q4_K);
 extern DECL_MMQ_CASE(GGML_TYPE_Q5_K);
 extern DECL_MMQ_CASE(GGML_TYPE_Q6_K);
-// -----------------------------------------
-extern DECL_MMQ_CASE(GGML_TYPE_IQ1_S);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ1_M);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ2_XXS);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ2_XS);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ2_S);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ3_XXS);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ3_S);
 extern DECL_MMQ_CASE(GGML_TYPE_IQ4_NL);
-extern DECL_MMQ_CASE(GGML_TYPE_IQ4_XS);
-// -----------------------------------------
-extern DECL_MMQ_CASE(GGML_TYPE_MXFP4);
-extern DECL_MMQ_CASE(GGML_TYPE_NVFP4);

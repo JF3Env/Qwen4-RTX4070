@@ -4,7 +4,6 @@
 #include "common-fastdiv.cuh"
 #include "fattn-common.cuh"
 #include "fattn-mma-f16.cuh"
-#include "fattn-tile.cuh"
 #include "fattn-vec.cuh"
 #include "fattn.cuh"
 #include "kv-window.cuh"
@@ -398,17 +397,8 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1(ggml_backend_cuda_con
     ggml_cuda_flash_attn_ext_mma_f16_case<DKQ, DV, 64/ncols2, ncols2, type_K, type_V>(ctx, dst);
 }
 
-static constexpr int ggml_cuda_flash_attn_ext_mma_f16_ncols2_max(const int dkq) {
-    switch (dkq) {
-        case  40: return  1;
-        case  72: return  1;
-        case  96: return  2;
-        case 112: return  1;
-        case 192: return 16;
-        case 320: return 32;
-        case 576: return 16;
-        default:  return  8;
-    }
+static constexpr int ggml_cuda_flash_attn_ext_mma_f16_ncols2_max(const int /*dkq*/) {
+    return 8;
 }
 
 static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const ggml_tensor * dst) {
@@ -459,9 +449,6 @@ static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const ggml_tensor * dst) 
     while (gqa_ratio > ncols2 && ncols2 < ncols2_max) {
         ncols2 *= 2;
     }
-    if (Q->ne[0] == 80 && ncols2 == 2) { // Gap in the compiled ncols2 values.
-        return 1;
-    }
     return ncols2;
 }
 
@@ -472,33 +459,17 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2(ggml_backend_cuda_con
 
     switch (ncols2) {
         case 8:
-            if constexpr (DKQ == 64 || DKQ == 80 || DKQ == 128 || DKQ == 256 || DKQ == 512) {
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 8, type_K, type_V>(ctx, dst);
-                break;
-            } else {
-                GGML_ABORT("fatal error");
-            }
+            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 8, type_K, type_V>(ctx, dst);
+            break;
         case 4:
-            if constexpr (DKQ == 64 || DKQ == 80 || DKQ == 128 || DKQ == 256 || DKQ == 512) {
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 4, type_K, type_V>(ctx, dst);
-                break;
-            } else {
-                GGML_ABORT("fatal error");
-            }
+            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 4, type_K, type_V>(ctx, dst);
+            break;
         case 2:
-            if constexpr (DKQ == 64 || DKQ == 96 || DKQ == 128 || DKQ == 256 || DKQ == 512) {
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 2, type_K, type_V>(ctx, dst);
-                break;
-            } else {
-                GGML_ABORT("fatal error");
-            }
+            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 2, type_K, type_V>(ctx, dst);
+            break;
         case 1:
-            if constexpr (DKQ <= 256) {
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 1, type_K, type_V>(ctx, dst);
-                break;
-            } else {
-                GGML_ABORT("fatal error");
-            }
+            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<DKQ, DV, 1, type_K, type_V>(ctx, dst);
+            break;
         default:
             GGML_ABORT("fatal error");
     }
@@ -506,105 +477,18 @@ static void ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2(ggml_backend_cuda_con
 
 template <ggml_type type_K, ggml_type type_V>
 static void ggml_cuda_flash_attn_ext_mma_f16_switch_head_size(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-    const ggml_tensor * KQV  = dst;
     const ggml_tensor * Q    = dst->src[0];
-    const ggml_tensor * K    = dst->src[1];
     const ggml_tensor * V    = dst->src[2];
-    const ggml_tensor * mask = dst->src[3];
 
     switch (Q->ne[0]) {
-        case 40:
-            GGML_ASSERT(V->ne[0] == 40);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 40,  40, type_K, type_V>(ctx, dst);
-            break;
-        case 64:
-            GGML_ASSERT(V->ne[0] == 64);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 64,  64, type_K, type_V>(ctx, dst);
-            break;
-        case 72:
-            GGML_ASSERT(V->ne[0] == 72);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 72,  72, type_K, type_V>(ctx, dst);
-            break;
-        case 80:
-            GGML_ASSERT(V->ne[0] == 80);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 80,  80, type_K, type_V>(ctx, dst);
-            break;
-        case 96:
-            GGML_ASSERT(V->ne[0] == 96);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2< 96,  96, type_K, type_V>(ctx, dst);
-            break;
-        case 112:
-            GGML_ASSERT(V->ne[0] == 112);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2<112, 112, type_K, type_V>(ctx, dst);
-            break;
         case 128:
             GGML_ASSERT(V->ne[0] == 128);
             ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2<128, 128, type_K, type_V>(ctx, dst);
             break;
-        case 192: {
-            // MiMo-V2.5 / V2.5-Pro / V2-Flash: gqa_ratio is 8 (SWA) or 16 (full attn)
-            GGML_ASSERT(V->ne[0] == 128);
-            float max_bias = 0.0f;
-            memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
-            const bool use_gqa_opt = mask && max_bias == 0.0f;
-            GGML_ASSERT(use_gqa_opt);
-            GGML_ASSERT(Q->ne[2] % K->ne[2] == 0);
-            const int gqa_ratio = Q->ne[2] / K->ne[2];
-            if (gqa_ratio % 16 == 0) {
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<192, 128, 16, type_K, type_V>(ctx, dst);
-            } else {
-                GGML_ASSERT(gqa_ratio % 8 == 0);
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<192, 128,  8, type_K, type_V>(ctx, dst);
-            }
-        } break;
         case 256:
             GGML_ASSERT(V->ne[0] == 256);
             ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2<256, 256, type_K, type_V>(ctx, dst);
             break;
-        case 320:
-            // For Mistral Small 4, go straight to the ncols1 switch (ncols2=32-only build).
-            GGML_ASSERT(V->ne[0] == 256);
-            {
-                float max_bias = 0.0f;
-                memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
-
-                const bool use_gqa_opt = mask && max_bias == 0.0f;
-                GGML_ASSERT(use_gqa_opt);
-                GGML_ASSERT(Q->ne[2] % K->ne[2] == 0);
-                const int gqa_ratio = Q->ne[2] / K->ne[2];
-                GGML_ASSERT(gqa_ratio % 32 == 0);
-
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<320, 256, 32, type_K, type_V>(ctx, dst);
-            }
-            break;
-        case 512:
-            GGML_ASSERT(V->ne[0] == 512);
-            ggml_cuda_flash_attn_ext_mma_f16_switch_ncols2<512, 512, type_K, type_V>(ctx, dst);
-            break;
-        case 576: {
-            // For Deepseek, go straight to the ncols1 switch to avoid compiling unnecessary kernels.
-            GGML_ASSERT(V->ne[0] == 512);
-            float max_bias = 0.0f;
-            memcpy(&max_bias, (const float *) KQV->op_params + 1, sizeof(float));
-
-            const bool use_gqa_opt = mask && max_bias == 0.0f;
-            GGML_ASSERT(use_gqa_opt);
-
-            GGML_ASSERT(Q->ne[2] % K->ne[2] == 0);
-            const int gqa_ratio = Q->ne[2] / K->ne[2];
-            if (gqa_ratio == 20) { // GLM 4.7 Flash
-                if (Q->ne[1] <= 4) {
-                    ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 16, type_K, type_V>(ctx, dst);
-                    break;
-                }
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 4, type_K, type_V>(ctx, dst);
-                break;
-            } else if (gqa_ratio % 16 == 0) {
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512, 16, type_K, type_V>(ctx, dst);
-            } else {
-                ggml_cuda_flash_attn_ext_mma_f16_switch_ncols1<576, 512,  4, type_K, type_V>(ctx, dst);
-            }
-        } break;
         default:
             GGML_ABORT("fatal error");
     }
@@ -633,7 +517,6 @@ static void ggml_cuda_flash_attn_ext_mma_f16(ggml_backend_cuda_context & ctx, gg
     }                                                                                                                              \
 
 #define FATTN_VEC_CASES_ALL_D(type_K_case, type_V_case) \
-    FATTN_VEC_CASE( 64, type_K_case, type_V_case)       \
     FATTN_VEC_CASE(128, type_K_case, type_V_case)       \
     FATTN_VEC_CASE(256, type_K_case, type_V_case)       \
 
@@ -644,76 +527,7 @@ static fattn_vec_case_t ggml_cuda_get_fattn_vec_case(const int64_t head_size, co
     const ggml_type type_K = type_K_in == GGML_TYPE_F32 ? GGML_TYPE_F16 : type_K_in;
     const ggml_type type_V = type_V_in == GGML_TYPE_F32 ? GGML_TYPE_F16 : type_V_in;
     FATTN_VEC_CASES_ALL_D(F16,  F16)
-    FATTN_VEC_CASES_ALL_D(Q4_0, F16)
-    FATTN_VEC_CASES_ALL_D(Q4_1, F16)
-    FATTN_VEC_CASES_ALL_D(Q5_0, F16)
-    FATTN_VEC_CASES_ALL_D(Q5_1, F16)
-    FATTN_VEC_CASES_ALL_D(Q8_0, F16)
-    FATTN_VEC_CASES_ALL_D(BF16, F16)
-    FATTN_VEC_CASES_ALL_D(F8_E4M3, F16)
-
-    FATTN_VEC_CASES_ALL_D(F16,  Q4_0)
-    FATTN_VEC_CASES_ALL_D(Q4_0, Q4_0)
-    FATTN_VEC_CASES_ALL_D(Q4_1, Q4_0)
-    FATTN_VEC_CASES_ALL_D(Q5_0, Q4_0)
-    FATTN_VEC_CASES_ALL_D(Q5_1, Q4_0)
-    FATTN_VEC_CASES_ALL_D(Q8_0, Q4_0)
-    FATTN_VEC_CASES_ALL_D(BF16, Q4_0)
-    FATTN_VEC_CASES_ALL_D(F8_E4M3, Q4_0)
-
-    FATTN_VEC_CASES_ALL_D(F16,  Q4_1)
-    FATTN_VEC_CASES_ALL_D(Q4_0, Q4_1)
-    FATTN_VEC_CASES_ALL_D(Q4_1, Q4_1)
-    FATTN_VEC_CASES_ALL_D(Q5_0, Q4_1)
-    FATTN_VEC_CASES_ALL_D(Q5_1, Q4_1)
-    FATTN_VEC_CASES_ALL_D(Q8_0, Q4_1)
-    FATTN_VEC_CASES_ALL_D(BF16, Q4_1)
-    FATTN_VEC_CASES_ALL_D(F8_E4M3, Q4_1)
-
-    FATTN_VEC_CASES_ALL_D(F16,  Q5_0)
-    FATTN_VEC_CASES_ALL_D(Q4_0, Q5_0)
-    FATTN_VEC_CASES_ALL_D(Q4_1, Q5_0)
-    FATTN_VEC_CASES_ALL_D(Q5_0, Q5_0)
-    FATTN_VEC_CASES_ALL_D(Q5_1, Q5_0)
-    FATTN_VEC_CASES_ALL_D(Q8_0, Q5_0)
-    FATTN_VEC_CASES_ALL_D(BF16, Q5_0)
-    FATTN_VEC_CASES_ALL_D(F8_E4M3, Q5_0)
-
-    FATTN_VEC_CASES_ALL_D(F16,  Q5_1)
-    FATTN_VEC_CASES_ALL_D(Q4_0, Q5_1)
-    FATTN_VEC_CASES_ALL_D(Q4_1, Q5_1)
-    FATTN_VEC_CASES_ALL_D(Q5_0, Q5_1)
-    FATTN_VEC_CASES_ALL_D(Q5_1, Q5_1)
-    FATTN_VEC_CASES_ALL_D(Q8_0, Q5_1)
-    FATTN_VEC_CASES_ALL_D(BF16, Q5_1)
-    FATTN_VEC_CASES_ALL_D(F8_E4M3, Q5_1)
-
-    FATTN_VEC_CASES_ALL_D(F16,  Q8_0)
-    FATTN_VEC_CASES_ALL_D(Q4_0, Q8_0)
-    FATTN_VEC_CASES_ALL_D(Q4_1, Q8_0)
-    FATTN_VEC_CASES_ALL_D(Q5_0, Q8_0)
-    FATTN_VEC_CASES_ALL_D(Q5_1, Q8_0)
     FATTN_VEC_CASES_ALL_D(Q8_0, Q8_0)
-    FATTN_VEC_CASES_ALL_D(BF16, Q8_0)
-    FATTN_VEC_CASES_ALL_D(F8_E4M3, Q8_0)
-
-    FATTN_VEC_CASES_ALL_D(F16,  BF16)
-    FATTN_VEC_CASES_ALL_D(Q4_0, BF16)
-    FATTN_VEC_CASES_ALL_D(Q4_1, BF16)
-    FATTN_VEC_CASES_ALL_D(Q5_0, BF16)
-    FATTN_VEC_CASES_ALL_D(Q5_1, BF16)
-    FATTN_VEC_CASES_ALL_D(Q8_0, BF16)
-    FATTN_VEC_CASES_ALL_D(BF16, BF16)
-    FATTN_VEC_CASES_ALL_D(F8_E4M3, BF16)
-
-    FATTN_VEC_CASES_ALL_D(F16, F8_E4M3)
-    FATTN_VEC_CASES_ALL_D(Q4_0, F8_E4M3)
-    FATTN_VEC_CASES_ALL_D(Q4_1, F8_E4M3)
-    FATTN_VEC_CASES_ALL_D(Q5_0, F8_E4M3)
-    FATTN_VEC_CASES_ALL_D(Q5_1, F8_E4M3)
-    FATTN_VEC_CASES_ALL_D(Q8_0, F8_E4M3)
-    FATTN_VEC_CASES_ALL_D(BF16, F8_E4M3)
-    FATTN_VEC_CASES_ALL_D(F8_E4M3, F8_E4M3)
 
     return nullptr;
 }
@@ -1299,23 +1113,17 @@ static void ggml_cuda_flash_attn_ext_vec(ggml_backend_cuda_context & ctx, ggml_t
 // Best FlashAttention kernel for a specific GPU:
 enum best_fattn_kernel {
     BEST_FATTN_KERNEL_NONE    =   0,
-    BEST_FATTN_KERNEL_TILE    = 200,
     BEST_FATTN_KERNEL_VEC     = 100,
     BEST_FATTN_KERNEL_MMA_F16 = 400,
 };
 
-// K/V types for which there is a vector kernel template instance, other kernels convert these to f16:
+// K/V types supported by FlashAttention (Q8_0 in-place via vec kernel, F16/F32/BF16 via F16):
 static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
     switch (type) {
         case GGML_TYPE_F32:
         case GGML_TYPE_F16:
         case GGML_TYPE_BF16:
-        case GGML_TYPE_Q4_0:
-        case GGML_TYPE_Q4_1:
-        case GGML_TYPE_Q5_0:
-        case GGML_TYPE_Q5_1:
         case GGML_TYPE_Q8_0:
-        case GGML_TYPE_F8_E4M3:
             return true;
         default:
             return false;
@@ -1331,9 +1139,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const ggml_tensor * dst
     const ggml_tensor * mask  = dst->src[3];
     const ggml_tensor * kv_rows = dst->src[5];
 
-    const bool V_is_K_view = V->view_src && (V->view_src == K || (V->view_src == K->view_src && V->view_offs == K->view_offs));
-
-    if (ggml_flash_attn_ext_has_bias(dst) && !ggml_flash_attn_ext_bias_is_indexed(dst)) {
+    if (ggml_flash_attn_ext_has_bias(dst)) {
         return BEST_FATTN_KERNEL_NONE;
     }
 
@@ -1362,73 +1168,12 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const ggml_tensor * dst
         }
     }
 
-
-    switch (K->ne[0]) {
-        case  40:
-        case  64:
-        case  72:
-        case  80:
-        case  96:
-        case 128:
-        case 112:
-        case 256:
-            if (V->ne[0] != K->ne[0]) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            break;
-        case 192:
-            if (V->ne[0] != 128 || !gqa_opt_applies) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            if (gqa_ratio % 8 != 0) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            break;
-        case 320:
-            if (V->ne[0] != 256 || !gqa_opt_applies) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            if (gqa_ratio % 32 != 0) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            break;
-        case 512:
-            if (V->ne[0] != K->ne[0]) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            if (!gqa_opt_applies) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            break;
-        case 576:
-            if (V->ne[0] != 512) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            if (!gqa_opt_applies) {
-                return BEST_FATTN_KERNEL_NONE;
-            }
-            break;
-        default:
-            return BEST_FATTN_KERNEL_NONE;
+    if ((K->ne[0] != 128 && K->ne[0] != 256) || V->ne[0] != K->ne[0]) {
+        return BEST_FATTN_KERNEL_NONE;
     }
 
     if (!ggml_cuda_fattn_kv_type_supported(K->type) || !ggml_cuda_fattn_kv_type_supported(V->type)) {
         return BEST_FATTN_KERNEL_NONE;
-    }
-
-    const bool bias_indexed = ggml_flash_attn_ext_bias_is_indexed(dst);
-    if (bias_indexed) {
-        float logit_softcap;
-        memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
-        if (Q->ne[0] != 128 && !(Q->ne[0] == 64 && logit_softcap == 0.0f)) {
-            return BEST_FATTN_KERNEL_NONE;
-        }
-        if (logit_softcap == 0.0f && Q->ne[1] == 1 && n_kv % FATTN_KQ_STRIDE == 0 &&
-                ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type)) {
-            return BEST_FATTN_KERNEL_VEC;
-        }
-        // tensor cores are only faster for sufficiently large matrices, from 64 columns, grouped Q heads count as columns
-        return Q->ne[1]*ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(dst) >= 64 ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_TILE;
     }
 
     if (mask && mask->ne[2] != 1) {
@@ -1436,18 +1181,6 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const ggml_tensor * dst
         if (kv_rows) {
             return BEST_FATTN_KERNEL_NONE;
         }
-        // the logit softcap kernels are compiled for these head sizes only
-        float logit_softcap;
-        memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
-        if (logit_softcap != 0.0f && Q->ne[0] != 128 && Q->ne[0] != 256) {
-            return BEST_FATTN_KERNEL_NONE;
-        }
-    }
-
-    // the MMA kernel for DKQ=576 (MLA) reads V from the K data, a separate V needs the tile kernel,
-    // which has only the ncols2 = 4 and 16 variants for DKQ=576 and does not read K/V through kv_rows
-    if (K->ne[0] == 576 && !V_is_K_view) {
-        return kv_rows || gqa_ratio % 4 != 0 ? BEST_FATTN_KERNEL_NONE : BEST_FATTN_KERNEL_TILE;
     }
 
     // without a bias only the MMA and vec kernels read K/V through kv_rows
@@ -1458,21 +1191,17 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const ggml_tensor * dst
         float logit_softcap = 0.0f;
         memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
 
-        // the vec kernel reads quantized/bf16/f8 K/V in place, the MMA kernel would convert the whole cache to f16
-        // only for K/V pairs with a compiled vec kernel, the f16 fallback of the vec kernel also converts the whole cache
+        // the vec kernel reads quantized K/V in place, the MMA kernel would convert the whole cache to f16
         const bool vec_rows = n_kv % FATTN_KQ_STRIDE == 0 &&
             (K->type != GGML_TYPE_F16 || V->type != GGML_TYPE_F16) && K->type != GGML_TYPE_F32 && V->type != GGML_TYPE_F32 &&
             Q->ne[1] == 1 && logit_softcap == 0.0f && ggml_cuda_get_fattn_vec_case(Q->ne[0], K->type, V->type) != nullptr;
         if (vec_rows) {
             return BEST_FATTN_KERNEL_VEC;
         }
-        return Q->ne[0] != 40 && Q->ne[0] != 72 ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
+        return BEST_FATTN_KERNEL_MMA_F16;
     }
 
-    // For small batch sizes the vector kernel may be preferable over the kernels optimized for large batch sizes:
-    // 192 satisfies % 64 == 0 but has no vec instance (DKQ != DV); force it onto the MMA path.
-    // the vec kernel cases with an indexed bias are selected above
-    const bool can_use_vector_kernel = !bias_indexed && Q->ne[0] <= 256 && Q->ne[0] % 64 == 0 && Q->ne[0] != 192 && K->ne[1] % FATTN_KQ_STRIDE == 0;
+    const bool can_use_vector_kernel = K->ne[1] % FATTN_KQ_STRIDE == 0;
 
     // If Turing tensor cores are available, use them:
     if (can_use_vector_kernel) {
@@ -1516,10 +1245,6 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(const ggml_tensor * dst) {
     bool need_f16_V = false;
 
     switch (kernel) {
-        case BEST_FATTN_KERNEL_TILE:
-            need_f16_K = !ggml_cuda_flash_attn_ext_tile_can_use_quant(dst);
-            need_f16_V = need_f16_K;
-            break;
         case BEST_FATTN_KERNEL_MMA_F16:
             need_f16_K = true;
             need_f16_V = true;
@@ -1544,9 +1269,6 @@ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst
     switch (ggml_cuda_get_best_fattn_kernel(dst)) {
         case BEST_FATTN_KERNEL_NONE:
             GGML_ABORT("fatal error");
-        case BEST_FATTN_KERNEL_TILE:
-            ggml_cuda_flash_attn_ext_tile(ctx, dst);
-            break;
         case BEST_FATTN_KERNEL_VEC:
             ggml_cuda_flash_attn_ext_vec(ctx, dst);
             break;

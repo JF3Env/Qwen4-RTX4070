@@ -4,7 +4,6 @@
 #include "graph.cuh"
 #include "binbcast.cuh"
 #include "dsv4-hc.cuh"
-#include "fp8.cuh"
 #include "fwht.cuh"
 #include "gated_delta_net.cuh"
 #include "internal-ops.cuh"
@@ -31,12 +30,8 @@
 #include <initializer_list>
 #include <unordered_map>
 
-// the weight scale forms that the fused gate/up/GLU kernels apply: per-tensor or per-expert, NVFP4 (mmvq/mmq) or F8 (mmvf)
-static bool ggml_cuda_mm_weight_scale_fusable(const ggml_tensor * mm) {
-    const ggml_tensor * s = ggml_get_src_scale(mm, 0);
-    return s && s->type == GGML_TYPE_F32 && ggml_is_contiguous(s) &&
-        ggml_nelements(s) == (mm->op == GGML_OP_MUL_MAT_ID ? mm->src[0]->ne[2] : 1) &&
-        (mm->src[0]->type == GGML_TYPE_NVFP4 || mm->src[0]->type == GGML_TYPE_F8_E4M3);
+static bool ggml_cuda_mm_weight_scale_fusable(const ggml_tensor * /*mm*/) {
+    return false;
 }
 
 static bool ggml_cuda_should_fuse_mul_mat(const ggml_tensor * ffn_up,
@@ -128,8 +123,7 @@ static bool ggml_cuda_should_fuse_mul_mat_vec_f(const ggml_tensor * tensor, cons
     const bool is_mul_mat_id = tensor->op == GGML_OP_MUL_MAT_ID;
 
     bool use_mul_mat_vec_f =
-        (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16 ||
-         src0->type == GGML_TYPE_F8_E4M3) &&
+        (src0->type == GGML_TYPE_F32 || src0->type == GGML_TYPE_F16 || src0->type == GGML_TYPE_BF16) &&
         (src1->type == GGML_TYPE_F32 || src1->type == GGML_TYPE_BF16) && (dst->type == GGML_TYPE_F32 || dst->type == GGML_TYPE_BF16);
 
     const int warp_size = ggml_cuda_info().devices[ggml_cuda_get_device()].warp_size;
@@ -2095,9 +2089,8 @@ struct ggml_cuda_q8_1_tile_plan {
     }
 };
 
-// the 8-bit float and NVFP4 matmuls quantize src1 to their own formats
-static bool ggml_cuda_q8_1_tiles_supported(ggml_type type_x) {
-    return type_x != GGML_TYPE_F8_E4M3 && type_x != GGML_TYPE_NVFP4;
+static bool ggml_cuda_q8_1_tiles_supported(ggml_type /*type_x*/) {
+    return true;
 }
 
 // q8_1 copies that node idx can write for the quantized matmuls that read its output next, acquired from the cache
@@ -2166,7 +2159,7 @@ static ggml_cuda_q8_1_targets ggml_cuda_q8_1_acquire(
         const bool    use_mmvq  = !use_few && (is_id ? ncols <= MMVQ_MAX_BATCH_SIZE : ggml_cuda_should_use_mmvq(s0->type, ncols));
         const bool    use_mmq   = !use_few && !use_mmvq && !is_id && ggml_cuda_should_use_mmq(s0->type);
         const bool    few_ok    = use_few && !is_id && ggml_cuda_q8_1_tiles_supported(s0->type);
-        const bool    mmq_ok    = use_mmq && ggml_cuda_q8_1_tiles_supported(s0->type) && s0->type != GGML_TYPE_MXFP4;
+        const bool    mmq_ok    = use_mmq && ggml_cuda_q8_1_tiles_supported(s0->type);
         const bool    reads_prod = s1->data == prod->data && ggml_is_contiguous(s1) && ggml_nbytes(s1) == ggml_nbytes(prod);
 
         if (!reads_prod) {
@@ -2197,7 +2190,7 @@ static ggml_cuda_q8_1_targets ggml_cuda_q8_1_acquire(
                 few.add_reader(s1, mmq_few_ds_layout(s0->type), collapse,
                     (size_t) (s1->ne[2] * s1->ne[3] * (s1->ne[0] / QK_K) * ncg * MMQ_FEW_Q8_1_INT4) * sizeof(int4));
             }
-        } else if (mmq_ok && s0->type != GGML_TYPE_Q2_K && s1->ne[0] % MATRIX_ROW_PADDING == 0 &&
+        } else if (mmq_ok && s1->ne[0] % MATRIX_ROW_PADDING == 0 &&
                 (prod->op != GGML_OP_DSV4_HC_PRE || s1->ne[1] <= 256)) {
             // a collapsed row scatters one k block per warp, so it is only written by single-warp blocks (ne0 == 128)
             if (maps_onto_prod(s1, prod->ne[0] == QK8_1_MMQ, s1->ne[1] <= 65535, collapse)) {
@@ -3488,8 +3481,6 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                 fusion_data.gate       = gate_n->src[0];
                 fusion_data.x_bias     = up_bias_tensor;
                 fusion_data.gate_bias  = gate_bias_tensor;
-                fusion_data.x_scale    = ggml_get_src_scale(up_n, 0);
-                fusion_data.gate_scale = ggml_get_src_scale(gate_n, 0);
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
 
@@ -3504,8 +3495,6 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
                 fusion_data.gate       = gate_n->src[0];
                 fusion_data.x_bias     = up_bias_tensor;
                 fusion_data.gate_bias  = gate_bias_tensor;
-                fusion_data.x_scale    = ggml_get_src_scale(up_n, 0);
-                fusion_data.gate_scale = ggml_get_src_scale(gate_n, 0);
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
 
@@ -3533,8 +3522,6 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
             if (ggml_cuda_should_fuse_mul_mat_vec_f(up, gate)) {
                 ggml_cuda_mm_fusion_args_host fusion_data{};
                 fusion_data.gate       = gate->src[0];
-                fusion_data.x_scale    = ggml_get_src_scale(up, 0);
-                fusion_data.gate_scale = ggml_get_src_scale(gate, 0);
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
 
@@ -3547,12 +3534,10 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
             if (ggml_cuda_should_fuse_mul_mat_vec_q(up)) {
                 ggml_cuda_mm_fusion_args_host fusion_data{};
                 fusion_data.gate       = gate->src[0];
-                fusion_data.x_scale    = ggml_get_src_scale(up, 0);
-                fusion_data.gate_scale = ggml_get_src_scale(gate, 0);
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
 
-                if (ids && !fusion_data.x_scale && !fusion_data.gate_scale && ggml_cuda_should_group_experts(up)) {
+                if (ids && ggml_cuda_should_group_experts(up)) {
                     ggml_cuda_mul_mat_q_few(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
                 } else {
                     ggml_cuda_mul_mat_vec_q(*cuda_ctx, src0, src1, ids, glu, &fusion_data);
@@ -3577,8 +3562,6 @@ int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph * cgrap
             if (ggml_cuda_should_fuse_mul_mat_q(up, gate, glu)) {
                 ggml_cuda_mm_fusion_args_host fusion_data{};
                 fusion_data.gate       = gate->src[0];
-                fusion_data.x_scale    = ggml_get_src_scale(up, 0);
-                fusion_data.gate_scale = ggml_get_src_scale(gate, 0);
                 fusion_data.glu_op     = ggml_get_glu_op(glu);
                 fusion_data.glu_limit  = ggml_get_op_params_f32(glu, 3);
 

@@ -39,8 +39,8 @@ static bool ggml_cuda_is_view_or_noop(const ggml_tensor * t) {
 
 struct ggml_cuda_device_info {
     int device_count;           
-    int driver_version;         // can be older than CUDART_VERSION; 0 with HIP and MUSA
-    int runtime_version;        // 0 with HIP and MUSA
+    int driver_version;         // can be older than CUDART_VERSION
+    int runtime_version;
 
     struct cuda_device_info {
         int     cc;                             // compute capability

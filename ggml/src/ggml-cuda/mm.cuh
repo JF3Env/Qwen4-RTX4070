@@ -6,8 +6,6 @@ struct ggml_cuda_mm_fusion_args_host {
     const ggml_tensor * x_bias = nullptr; // F32, or BF16 for a BF16 result in MMVQ and MMVF without ids (e.g. the residual)
     const ggml_tensor * gate = nullptr;
     const ggml_tensor * gate_bias = nullptr;
-    const ggml_tensor * x_scale = nullptr;
-    const ggml_tensor * gate_scale = nullptr;
     ggml_glu_op glu_op;
     float glu_limit = 0.0f;
     const ggml_tensor * shared_up = nullptr;
@@ -22,8 +20,6 @@ struct ggml_cuda_mm_fusion_args_device {
     const void * x_bias = nullptr;
     const void * gate = nullptr;
     const void * gate_bias = nullptr;
-    const void * x_scale = nullptr;
-    const void * gate_scale = nullptr;
     ggml_glu_op glu_op;
     float glu_limit = 0.0f;
     const void * shared_up = nullptr;
@@ -46,13 +42,8 @@ static constexpr __host__ bool ggml_cuda_mmq_needs_fallback(const int64_t nrows_
 
 // Weight types with a fused gate/up/GLU path (see ggml_cuda_mmq_get_load_tiles).
 static constexpr __host__ __device__ bool ggml_cuda_mmq_fusion_supported(const ggml_type type) {
-    return type == GGML_TYPE_Q2_0    || type == GGML_TYPE_Q8_0    ||
-           type == GGML_TYPE_Q2_K    || type == GGML_TYPE_Q3_K    ||
-           type == GGML_TYPE_Q4_K    || type == GGML_TYPE_Q5_K    || type == GGML_TYPE_Q6_K    ||
-           type == GGML_TYPE_IQ1_S   || type == GGML_TYPE_IQ1_M   || type == GGML_TYPE_IQ2_XXS || type == GGML_TYPE_IQ2_XS  ||
-           type == GGML_TYPE_IQ2_S   || type == GGML_TYPE_IQ3_XXS || type == GGML_TYPE_IQ3_S   ||
-           type == GGML_TYPE_IQ4_XS  || type == GGML_TYPE_IQ4_NL  ||
-           type == GGML_TYPE_MXFP4   || type == GGML_TYPE_NVFP4;
+    return type == GGML_TYPE_Q8_0 || type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
+           type == GGML_TYPE_Q6_K || type == GGML_TYPE_IQ4_NL;
 }
 
 void ggml_cuda_mul_mat_q(

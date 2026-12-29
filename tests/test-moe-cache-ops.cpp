@@ -1284,7 +1284,7 @@ int main(void) {
         fill_case(GGML_TYPE_F32,  { 10, 3, 12 }, 2, 20, 8),
         fill_case(GGML_TYPE_F32,  { 7, 10, 1 },  1, 5,  4),
         fill_case(GGML_TYPE_F32,  { 3, 5, 9 },   2, 16, 9),
-        fill_case(GGML_TYPE_Q4_0, { 64, 6, 9 },  2, 16, 6),
+        fill_case(GGML_TYPE_IQ4_NL, { 64, 6, 9 },  2, 16, 6),
         fill_case(GGML_TYPE_Q8_0, { 32, 3, 9 },  2, 16, 6),
 
         cache_case(16,  2, 12, 4, 1),

@@ -72,17 +72,17 @@ static __global__ void flash_attn_ext_vec(
     constexpr int nthreads_V_q  = (D/4 < 32 ? D/4 : 32);
 
     constexpr int nthreads    = FATTN_VEC_NTHREADS;
-    constexpr int nthreads_KQ = (type_K == GGML_TYPE_F16 || type_K == GGML_TYPE_BF16) ? 128 / cpy_nb : nthreads_KQ_q;
-    constexpr int nthreads_V  = (type_V == GGML_TYPE_F16 || type_V == GGML_TYPE_BF16) ? 128 / cpy_nb : nthreads_V_q;
+    constexpr int nthreads_KQ = (type_K == GGML_TYPE_F16) ? 128 / cpy_nb : nthreads_KQ_q;
+    constexpr int nthreads_V  = (type_V == GGML_TYPE_F16) ? 128 / cpy_nb : nthreads_V_q;
 
     static_assert(WARP_SIZE % nthreads_KQ == 0, "bad nthreads_K");
     static_assert(WARP_SIZE % nthreads_V  == 0, "bad nthreads_V");
 
-    constexpr int V_rows_per_thread = (type_V == GGML_TYPE_F16 || type_V == GGML_TYPE_BF16) ? 2*cpy_ne : 4;
+    constexpr int V_rows_per_thread = (type_V == GGML_TYPE_F16) ? 2*cpy_ne : 4;
     constexpr int V_cols_per_iter   = WARP_SIZE / nthreads_V;
 
     constexpr vec_dot_KQ_t vec_dot_KQ = get_vec_dot_KQ<type_K, D, nthreads_KQ>();
-    constexpr bool Q_q8_1 = type_K != GGML_TYPE_F16 && type_K != GGML_TYPE_BF16 && type_K != GGML_TYPE_F8_E4M3;
+    constexpr bool Q_q8_1 = type_K != GGML_TYPE_F16;
     constexpr dequantize_V_t dequantize_V = get_dequantize_V<type_V, float, V_rows_per_thread>();
 
     const int ic0 = blockIdx.x * ncols; // Index of the Q/QKV column to work on.
@@ -176,21 +176,6 @@ static __global__ void flash_attn_ext_vec(
         }
 
         __syncthreads();
-    } else if constexpr (type_K == GGML_TYPE_F8_E4M3) {
-#pragma unroll
-        for (int j = 0; j < ncols; ++j) {
-            const float * Q_j = (const float *) (Q + j*s01);
-#pragma unroll
-            for (int i0 = 0; i0 < D; i0 += nthreads_KQ*4) {
-                const int i = i0 + (threadIdx.x % nthreads_KQ)*4;
-                float4 tmp = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-                if (ncols == 1 || ic0 + j < int(ne01.z)) {
-                    ggml_cuda_memcpy_1<sizeof(tmp)>(&tmp, Q_j + i);
-                }
-                Q_reg[j][i0/(2*nthreads_KQ) + 0] = make_float2(tmp.x*scale, tmp.y*scale);
-                Q_reg[j][i0/(2*nthreads_KQ) + 1] = make_float2(tmp.z*scale, tmp.w*scale);
-            }
-        }
     } else {
 #pragma unroll
         for (int j = 0; j < ncols; ++j) {
@@ -504,41 +489,9 @@ void ggml_cuda_flash_attn_ext_vec_case(ggml_backend_cuda_context & ctx, ggml_ten
 
 #define DECL_FATTN_VEC_CASE(D, type_K, type_V)                              \
     template void ggml_cuda_flash_attn_ext_vec_case                         \
-    <D, type_K, type_V>(ggml_backend_cuda_context & ctx, ggml_tensor * dst) \
+    <D, type_K, type_V>(ggml_backend_cuda_context & ctx, ggml_tensor * dst)
 
-#define EXTERN_DECL_FATTN_VEC_CASES(D, type_K)             \
-    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_F16);  \
-    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_Q4_0); \
-    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_Q4_1); \
-    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_Q5_0); \
-    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_Q5_1); \
-    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_Q8_0); \
-    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_BF16); \
-    extern DECL_FATTN_VEC_CASE(D, type_K, GGML_TYPE_F8_E4M3); \
-
-EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_F16)
-EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_Q4_0)
-EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_Q4_1)
-EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_Q5_0)
-EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_Q5_1)
-EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_Q8_0)
-EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_BF16)
-EXTERN_DECL_FATTN_VEC_CASES( 64, GGML_TYPE_F8_E4M3)
-
-EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_F16)
-EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_Q4_0)
-EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_Q4_1)
-EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_Q5_0)
-EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_Q5_1)
-EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_Q8_0)
-EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_BF16)
-EXTERN_DECL_FATTN_VEC_CASES(128, GGML_TYPE_F8_E4M3)
-
-EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_F16)
-EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q4_0)
-EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q4_1)
-EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q5_0)
-EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q5_1)
-EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_Q8_0)
-EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_BF16)
-EXTERN_DECL_FATTN_VEC_CASES(256, GGML_TYPE_F8_E4M3)
+extern DECL_FATTN_VEC_CASE(128, GGML_TYPE_F16,  GGML_TYPE_F16);
+extern DECL_FATTN_VEC_CASE(128, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);
+extern DECL_FATTN_VEC_CASE(256, GGML_TYPE_F16,  GGML_TYPE_F16);
+extern DECL_FATTN_VEC_CASE(256, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0);

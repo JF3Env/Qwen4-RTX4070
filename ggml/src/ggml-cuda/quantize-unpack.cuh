@@ -4,17 +4,6 @@
 
 #include <cstdint>
 
-static __device__ __forceinline__ int get_int_b1(const void * x, const int & i32) {
-    const uint8_t * x8 = (const uint8_t *) x;
-
-    int x32  = x8[4*i32 + 0] <<  0;
-    x32     |= x8[4*i32 + 1] <<  8;
-    x32     |= x8[4*i32 + 2] << 16;
-    x32     |= x8[4*i32 + 3] << 24;
-
-    return x32;
-}
-
 static __device__ __forceinline__ int get_int_b2(const void * x, const int & i32) {
     const uint16_t * x16 = (const uint16_t *) x; // assume at least 2 byte alignment
 
@@ -32,14 +21,8 @@ static __device__ __forceinline__ int get_int_b4(const void * x, const int & i32
 // This function selects those bytes from table that are at those indices and returns them as int2.
 // The first int contains the bytes with even indices in q4, the second int contains the bytes with odd indices in q4.
 static __device__ __forceinline__ int2 get_int_from_table_16(const int & q4, const int8_t * table) {
-    // CUDA does not have an instruction for selecting bytes with 4 bit indices.
-    // However, __byte_perm is an instruction that selects bytes with 3 bit indices that can be used instead.
     const uint32_t * table32 = (const uint32_t *) table;
 
-    // __byte_perm selects bytes based on the lower 16 bits in its third argument.
-    // Therefore, do 2 iterations over the 32 bits in q4 with 0 and 16 shift.
-    // To handle the fourth bit, first call _byte_perm both for the low and the high 64 bit of table, using the low 3 bits.
-    // Then, call __byte_perm again to select from the low and high bytes based on the fourth bit.
     uint32_t tmp[2];
     const uint32_t low_high_selection_indices = (0x32103210 | ((q4 & 0x88888888) >> 1));
 #pragma unroll
@@ -51,59 +34,7 @@ static __device__ __forceinline__ int2 get_int_from_table_16(const int & q4, con
         tmp[i] = __byte_perm(low, high, low_high_selection_indices >> shift);
     }
 
-    // tmp contains the bytes from tyble in the same order as the 4 bit indices in q4.
-    // However, for the result we need ints with all even/odd 4 bit indices in q4.
-    // Therefore, 2 more calls to __byte_perm to put the bytes in the correct order.
     return make_int2(__byte_perm(tmp[0], tmp[1], 0x6420), __byte_perm(tmp[0], tmp[1], 0x7531));
-}
-
-static __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
-    // v is a 7 bit int, with the 8th sign being encodable as popcnt
-    // with xor we can "correct" the bit instead of having to mask
-    const uint32_t p = __popc(v) & 1;
-    const uint32_t s = v ^ p << 7;
-    // broadcast over uint to allow for 0x08040201 / 0x80402010 as selectors
-    return s * 0x01010101;
-}
-
-static __device__ __forceinline__ int ggml_cuda_tq1_0_pack_digits4(const int dlo, const int dhi) {
-    return __byte_perm(dlo, dhi, 0x7351);
-}
-
-// Extract four TQ1_0 base-3 digits (0..2) as packed bytes.
-static __device__ __forceinline__ int ggml_cuda_tq1_0_digits4(const int b4, const int p3n) {
-    const int wlo = ((b4     ) & 0x00FF00FF) * p3n;
-    const int whi = ((b4 >> 8) & 0x00FF00FF) * p3n;
-
-    const int dlo = (wlo & 0x00FF00FF) * 3;
-    const int dhi = (whi & 0x00FF00FF) * 3;
-
-    return ggml_cuda_tq1_0_pack_digits4(dlo, dhi);
-}
-
-static __device__ __forceinline__ int ggml_cuda_tq_funnelshift_r(
-    const uint32_t lo, const uint32_t hi, const int odd) {
-    return (int) __funnelshift_r(lo, hi, 16 * odd);
-}
-
-// Load 4 bytes from a 2-byte-aligned TQ block via 4-byte-aligned reads.
-static __device__ __forceinline__ int ggml_cuda_tq_load_u32(
-    const uint32_t * p, const int idx, const int odd) {
-    const uint32_t p0 = p[idx];
-    const uint32_t p1 = odd ? p[idx + 1] : 0u;
-    return ggml_cuda_tq_funnelshift_r(p0, p1, odd);
-}
-
-static __device__ __forceinline__ int ggml_cuda_tq2_0_unpack4(const uint32_t q, const int shift) {
-    const uint32_t indices = (q >> shift) & 0x03030303;
-    return __vsub4(indices, 0x01010101);
-}
-
-// The 6-bit scales 4*ksc .. 4*ksc + 3 of a q3_K block, minus 32, as int8.
-static __device__ __forceinline__ int unpack_scales_q3_K(const uint8_t * scales, const int ksc) {
-    const int sc_low  = (get_int_b2(scales, ksc % 2) >> (4 * (ksc / 2))) & 0x0F0F0F0F;
-    const int sc_high = ((get_int_b2(scales, 2) >> (2 * ksc)) << 4) & 0x30303030;
-    return __vsub4(sc_low | sc_high, 0x20202020);
 }
 
 static __device__ __forceinline__ int unpack_scales_q45_K(const int * scales, const int ksc) {
@@ -114,72 +45,4 @@ static __device__ __forceinline__ int unpack_scales_q45_K(const int * scales, co
     //   - ksc == 3:  m4,  m5,  m6,  m7
     return ((scales[(ksc%2) + (ksc!=0)] >> (4 * (ksc & (ksc/2)))) & 0x0F0F0F0F) | // lower 4 bits
            ((scales[ksc/2]              >> (2 * (ksc % 2)))       & 0x30303030);  // upper 2 bits
-}
-
-// Sign mask expansion with prmt.b32 for the IQ2/IQ3 grids.
-// All grid bytes are in [1, 62], so (g ^ m) + (m & 0x01010101u) equals __vsub4(g ^ m, m): no byte carries into the next.
-static __device__ __forceinline__ uint32_t iq_unpack_ksigns_byte(const uint32_t v) {
-    const uint32_t x = v & 0x7Fu;
-    return x ^ ((__popc(x) & 1u) << 7);
-}
-
-static __device__ __forceinline__ uint32_t iq_expand_signs4(const uint32_t nib4) {
-    uint32_t out;
-    const uint32_t t = nib4 * 0x10204080u;
-    asm("prmt.b32 %0, %1, 0, 0xBA98;" : "=r"(out) : "r"(t));
-    return out;
-}
-
-static __device__ __forceinline__ int iq_apply_signs4(const uint32_t grid, const uint32_t mask) {
-    return (int) ((grid ^ mask) + (mask & 0x01010101u));
-}
-
-// Number of 32-bit words in the grid of an IQ type, 0 if the type has no grid.
-static constexpr __host__ __device__ int iq_grid_words(const ggml_type type) {
-    switch (type) {
-        case GGML_TYPE_IQ1_S:
-        case GGML_TYPE_IQ1_M:   return NGRID_IQ1S;
-        case GGML_TYPE_IQ2_XXS: return 256 * 2;
-        case GGML_TYPE_IQ2_XS:  return 512 * 2;
-        case GGML_TYPE_IQ2_S:   return 1024 * 2;
-        case GGML_TYPE_IQ3_XXS: return 256;
-        case GGML_TYPE_IQ3_S:   return 512;
-        default:                return 0;
-    }
-}
-
-template <ggml_type type>
-static __device__ __forceinline__ const uint32_t * iq_grid() {
-    if constexpr (type == GGML_TYPE_IQ1_S || type == GGML_TYPE_IQ1_M) {
-        return iq1s_grid_gpu;
-    } else if constexpr (type == GGML_TYPE_IQ2_XXS) {
-        return (const uint32_t *) iq2xxs_grid;
-    } else if constexpr (type == GGML_TYPE_IQ2_XS) {
-        return (const uint32_t *) iq2xs_grid;
-    } else if constexpr (type == GGML_TYPE_IQ2_S) {
-        return (const uint32_t *) iq2s_grid;
-    } else if constexpr (type == GGML_TYPE_IQ3_XXS) {
-        return iq3xxs_grid;
-    } else if constexpr (type == GGML_TYPE_IQ3_S) {
-        return iq3s_grid;
-    } else {
-        return nullptr;
-    }
-}
-
-// Copy the first nwords words of the grid to dst with nthreads threads, thread tid. The caller syncs.
-template <ggml_type type, int nwords>
-static __device__ __forceinline__ void iq_grid_copy(uint32_t * __restrict__ dst, const int tid, const int nthreads) {
-    const uint32_t * src = iq_grid<type>();
-    if ((((uintptr_t) src) & 15) == 0 && nwords % 4 == 0) {
-#pragma unroll 4
-        for (int i = tid; i < nwords/4; i += nthreads) {
-            ((uint4 *) dst)[i] = ((const uint4 *) src)[i];
-        }
-    } else {
-#pragma unroll 4
-        for (int i = tid; i < nwords; i += nthreads) {
-            dst[i] = src[i];
-        }
-    }
 }
