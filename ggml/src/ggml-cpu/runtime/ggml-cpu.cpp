@@ -16,7 +16,7 @@
 #include <vector>
 
 #include <immintrin.h>
-#if defined(__x86_64__) && defined(__AVX2__)
+#if defined(__AVX2__)
 #    include "moe-fast-x86.h"
 #endif
 
@@ -220,7 +220,6 @@ struct ggml_backend_cpu_device_context {
     std::string description = "CPU";
 
     ggml_backend_cpu_device_context() {
-#ifdef __linux__
         FILE * f = fopen("/proc/cpuinfo", "r");
         if (f) {
             char buf[1024];
@@ -242,35 +241,6 @@ struct ggml_backend_cpu_device_context {
             }
             fclose(f);
         }
-#elif defined(_WIN32)
-        HKEY hKey;
-        if (RegOpenKeyEx(HKEY_LOCAL_MACHINE,
-                        TEXT("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0"),
-                        0,
-                        KEY_READ,
-                        &hKey) == ERROR_SUCCESS) {
-            DWORD cpu_brand_size = 0;
-            if (RegQueryValueExA(hKey,
-                                "ProcessorNameString",
-                                NULL,
-                                NULL,
-                                NULL,
-                                &cpu_brand_size) == ERROR_SUCCESS) {
-                description.resize(cpu_brand_size);
-                if (RegQueryValueExA(hKey,
-                                    "ProcessorNameString",
-                                    NULL,
-                                    NULL,
-                                    (LPBYTE)&description[0], // NOLINT
-                                    &cpu_brand_size) == ERROR_SUCCESS) {
-                    if (description.find('\0') != std::string::npos) {
-                        description.resize(description.find('\0'));
-                    }
-                }
-            }
-            RegCloseKey(hKey);
-        }
-#endif
     }
 };
 
@@ -287,20 +257,12 @@ static const char * ggml_backend_cpu_device_get_description(ggml_backend_dev_t d
 }
 
 static void ggml_backend_cpu_device_get_memory(ggml_backend_dev_t dev, size_t * free, size_t * total) {
-#ifdef _WIN32
-    MEMORYSTATUSEX status;
-    status.dwLength = sizeof(status);
-    GlobalMemoryStatusEx(&status);
-    *total = status.ullTotalPhys;
-    *free = status.ullAvailPhys;
-#else
     long pages = sysconf(_SC_PHYS_PAGES);
     long page_size = sysconf(_SC_PAGE_SIZE);
     *total = pages * page_size;
 
     // "free" system memory is ill-defined, for practical purposes assume that all of it is free:
     *free = *total;
-#endif // _WIN32
 
     GGML_UNUSED(dev);
 }
@@ -563,9 +525,7 @@ static constexpr int MOE_FAST_SWIGLU_N   = 8;      // the SIMD width of ggml_vec
 static constexpr int MOE_FAST_CHUNK      = 64*1024; // bytes of weights that a thread takes at a time
 
 static inline void moe_fast_relax() {
-#if defined(__x86_64__) || defined(_M_X64)
     _mm_pause();
-#endif
 }
 
 struct moe_fast_topology {
@@ -574,7 +534,6 @@ struct moe_fast_topology {
 
 static moe_fast_topology moe_fast_detect_topology() {
     moe_fast_topology topo;
-#if defined(__linux__)
     cpu_set_t mask;
     CPU_ZERO(&mask);
     std::vector<int> allowed;
@@ -638,7 +597,6 @@ static moe_fast_topology moe_fast_detect_topology() {
             topo.cores.push_back(ci.cpus);
         }
     }
-#endif
     return topo;
 }
 
@@ -706,7 +664,6 @@ struct ggml_cpu_moe_fast {
     }
 
     void work(std::vector<int> cpus) {
-#if defined(__linux__)
         if (!cpus.empty()) {
             cpu_set_t cs;
             CPU_ZERO(&cs);
@@ -715,9 +672,6 @@ struct ggml_cpu_moe_fast {
             }
             pthread_setaffinity_np(pthread_self(), sizeof(cs), &cs);
         }
-#else
-        GGML_UNUSED(cpus);
-#endif
         uint64_t seen = 0;
         const auto is_new = [&]() { return gen.load() % 2 == 1 && gen.load() != seen; };
         while (!stop.load(std::memory_order_relaxed)) {
@@ -846,7 +800,7 @@ static void moe_fast_phase1(int chunk, const void * ptr) {
     const int na = j->first[g + 1] - a0;
     const uint8_t * wg = j->w_gate + (size_t) e * j->gate_nb2 + (size_t) r * j->gate_nb1;
     const uint8_t * wu = j->w_up   + (size_t) e * j->up_nb2   + (size_t) r * j->up_nb1;
-#if defined(__x86_64__) && defined(__AVX2__)
+#if defined(__AVX2__)
     if (moe_fast_is_k_quant(j->gate_type) && moe_fast_is_k_quant(j->up_type) && j->n_embd % QK_K == 0) {
         const block_q8_K * ys[MOE_FAST_MAX_TOKENS];
         for (int a = 0; a < na; ++a) {
@@ -904,7 +858,7 @@ static void moe_fast_phase2(int chunk, const void * ptr) {
     const int na = j->first[g + 1] - a0;
     const uint8_t * wd = j->w_down + (size_t) j->items[a0].exp * j->down_nb2 + (size_t) r * j->down_nb1;
     const bool compact = j->weights != nullptr;
-#if defined(__x86_64__) && defined(__AVX2__)
+#if defined(__AVX2__)
     if (moe_fast_is_k_quant(j->down_type) && j->n_ff % QK_K == 0) {
         const block_q8_K * ys[MOE_FAST_MAX_TOKENS];
         float * dsts[MOE_FAST_MAX_TOKENS];
@@ -957,7 +911,7 @@ static void moe_fast_phase3_reduce(int chunk, const void * ptr) {
         ws[m]   = j->weights[tok * j->n_used + j->items[a].slot];
     }
     float * dst = j->out + (size_t) tok * j->n_embd + r;
-#if defined(__x86_64__) && defined(__AVX2__)
+#if defined(__AVX2__)
     moe_fast_weighted_reduce_avx2(dst, srcs, ws, cnt, n);
 #else
     for (int i = 0; i < n; ++i) {

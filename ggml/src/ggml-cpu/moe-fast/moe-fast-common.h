@@ -20,7 +20,7 @@
 //     15 exp, 40 pairs: q4_K 0.490 ms (54.2 GB/s), q5_K 0.586 ms (55.4 GB/s), q6_K 0.676 ms (57.2 GB/s)
 //      6 exp,  8 pairs: q4_K 0.190 ms (56.0 GB/s), q5_K 0.229 ms (56.6 GB/s), q6_K 0.276 ms (56.2 GB/s)
 
-#if defined(__x86_64__) && defined(__AVX2__)
+#if defined(__AVX2__)
 
 #include "ggml-common.h"
 #include "ggml-impl.h"
@@ -225,4 +225,4 @@ static_assert(offsetof(moe_fast_x86_consts, k4_shuf)  == 224, "k4_shuf offset");
 static_assert(offsetof(moe_fast_x86_consts, q6_shuf)  == 480, "q6_shuf offset");
 
 #endif // defined(__AVXVNNI__) && defined(__F16C__)
-#endif // defined(__x86_64__) && defined(__AVX2__)
+#endif // defined(__AVX2__)

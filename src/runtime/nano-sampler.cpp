@@ -274,10 +274,8 @@ static void nano_token_data_array_partial_sort_inplace(nano_token_data_array * c
 
 static int nano_sample_dist(nano_token_data_array * cur_p, std::mt19937 & rng) {
     // iterator for the probabilities
-#ifdef __GNUC__
     #pragma GCC diagnostic push
     #pragma GCC diagnostic ignored "-Wunused-local-typedefs"
-#endif
 
     struct probs_iterator {
         typedef std::input_iterator_tag iterator_category;
@@ -295,9 +293,7 @@ static int nano_sample_dist(nano_token_data_array * cur_p, std::mt19937 & rng) {
         probs_iterator operator++(int) { probs_iterator tmp = *this; ++data; return tmp; }
     };
 
-#ifdef __GNUC__
     #pragma GCC diagnostic pop
-#endif
 
     std::discrete_distribution<int> dist(probs_iterator{cur_p->data}, probs_iterator{cur_p->data + cur_p->size});
 

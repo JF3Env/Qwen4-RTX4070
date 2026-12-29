@@ -12,26 +12,12 @@
 #include <stdbool.h>
 
 #ifdef NANO_SHARED
-#    if defined(_WIN32) && !defined(__MINGW32__)
-#        ifdef NANO_BUILD
-#            define NANO_API __declspec(dllexport)
-#        else
-#            define NANO_API __declspec(dllimport)
-#        endif
-#    else
 #        define NANO_API __attribute__ ((visibility ("default")))
-#    endif
 #else
 #    define NANO_API
 #endif
 
-#ifdef __GNUC__
 #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
-#elif defined(_MSC_VER)
-#    define DEPRECATED(func, hint) __declspec(deprecated(hint)) func
-#else
-#    define DEPRECATED(func, hint) func
-#endif
 
 #define NANO_DEFAULT_SEED 0xFFFFFFFF
 

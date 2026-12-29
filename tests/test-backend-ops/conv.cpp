@@ -116,11 +116,6 @@ struct test_conv_2d_dw : public test_case {
 
 // GGML_OP_CONV_3D
 
-#ifdef _MSC_VER
-// Workaround long compile time with msvc
-#pragma optimize("", off)
-#endif
-
 void add_eval_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
     // im2col 1D
     test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_F32, {3000, 128, 1, 1}, {3, 128, 1280, 1}, 1, 0, 1, 0, 1, 0, false));
@@ -227,9 +222,6 @@ void add_eval_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
     test_cases.emplace_back(new test_conv_2d_dw({32, 8, 64, 1}, {3, 3, 1, 64}, GGML_TYPE_F16, 2, 1, 1, false));
     test_cases.emplace_back(new test_conv_2d_dw({32, 8, 64, 1}, {3, 3, 1, 64}, GGML_TYPE_F16, 2, 1, 1, true));
 }
-#ifdef _MSC_VER
-#pragma optimize("", on)
-#endif
 
 void add_perf_cases_conv(std::vector<std::unique_ptr<test_case>> & test_cases) {
     for (int K : {3, 5}) {

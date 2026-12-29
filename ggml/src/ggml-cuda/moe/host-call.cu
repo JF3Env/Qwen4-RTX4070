@@ -8,9 +8,7 @@
 #include <thread>
 #include <unordered_set>
 
-#if defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
-#endif
 
 // a function of the host called from within the graph, e.g. to compute part of a layer on the CPU while the device computes the rest
 //
@@ -190,9 +188,7 @@ static bool host_call_serve(ggml_cuda_internal_async & as) {
 
 // one step of a wait without a system call
 static inline void host_call_relax() {
-#if defined(__x86_64__) || defined(_M_X64)
     _mm_pause();
-#endif
 }
 
 // the thread that calls the functions: it spins while graphs are queued, and sleeps when no graph was queued for some time

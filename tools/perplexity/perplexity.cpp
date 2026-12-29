@@ -19,10 +19,6 @@
 #include <thread>
 #include <vector>
 
-#if defined(_MSC_VER)
-#pragma warning(disable: 4244 4267) // possible loss of data
-#endif
-
 struct results_perplexity {
     std::vector<nano_token> tokens;
     double                   ppl_value;

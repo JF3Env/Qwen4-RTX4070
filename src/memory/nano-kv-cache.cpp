@@ -14,11 +14,9 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#ifdef __linux__
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-#endif
 
 // orthonormal Walsh-Hadamard rotation matrix
 // note: res^2 == I
@@ -320,9 +318,6 @@ nano_kv_cache::nano_kv_cache(
         }
         ctxs_bufs.bufs.emplace_back(std::move(ctx_file), ggml_backend_buffer_ptr(buf));
     } else if (ctx_file) {
-#ifndef __linux__
-        throw std::runtime_error("kv_offload_dir is only supported on Linux and macOS");
-#else
         const size_t page = 4096;
 
         size_t size = 0;
@@ -373,7 +368,6 @@ nano_kv_cache::nano_kv_cache(
                 "mmap", size/1024.0/1024.0, kv_file_layers.size(), file_dir);
 
         ctxs_bufs.bufs.emplace_back(std::move(ctx_file), ggml_backend_buffer_ptr(buf));
-#endif
     }
 
     // allocate the tensors and initialize the buffers to avoid NaNs in the padding
@@ -540,14 +534,12 @@ void nano_kv_cache::clear(bool data) {
 
     if (data) {
         for (auto & [_, buf] : ctxs_bufs) {
-#ifdef __linux__
             if (kv_file && ggml_backend_buffer_get_base(buf.get()) == kv_file->addr) {
                 // drop the pages: the file reads as zeros again and stays sparse, the mapping stays valid
                 const bool ok = ftruncate(kv_file->fd, 0) == 0 && ftruncate(kv_file->fd, kv_file->size) == 0;
                 GGML_ASSERT(ok && "kv_offload_dir: ftruncate failed");
                 continue;
             }
-#endif
             ggml_backend_buffer_clear(buf.get(), 0);
         }
     }
@@ -574,14 +566,12 @@ bool nano_kv_cache::tensor_in_file(const ggml_tensor * t) {
 }
 
 nano_kv_cache::kv_file_map::~kv_file_map() {
-#ifdef __linux__
     if (addr) {
         munmap(addr, size);
     }
     if (fd >= 0) {
         close(fd);
     }
-#endif
 }
 
 bool nano_kv_cache::seq_rm(nano_seq_id seq_id, nano_pos p0, nano_pos p1) {
@@ -1883,7 +1873,6 @@ struct args_set_input_attn_mask {
 // //     out[j + k] = ((uint32_t)(p0 - p_lo) <= range) ? 0x0000u : 0xFC00u;
 // // }
 // ============================================================================
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2")))
 static void attn_mask_fill_f16_contig_avx2_asm(
         const int32_t  * __restrict__ pos,
@@ -2286,7 +2275,6 @@ static void attn_mask_fill_f16_rows_avx2_asm(
     }
     asm volatile("vzeroupper" :::);
 }
-#endif
 
 template<typename T, bool causal, bool swa, bool is_2d, bool alibi>
 static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * data) {
@@ -2385,7 +2373,6 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
                 }
             }
 
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
             if constexpr (!alibi && std::is_same_v<T, ggml_fp16_t>) {
                 static const bool has_avx2 = __builtin_cpu_supports("avx2");
                 const bool swa_fast_ok = !swa ||
@@ -2438,7 +2425,6 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T * 
                     }
                 }
             }
-#endif
 
             for (uint32_t jj = 0; jj < n_kv; ++jj) {
                 // column of the mask

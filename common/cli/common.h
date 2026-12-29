@@ -21,15 +21,7 @@
 #include <cstdio>
 #include <new>
 
-#if defined(_WIN32) && !defined(_WIN32_WINNT)
-#define _WIN32_WINNT 0x0A00
-#endif
-
-#ifdef _WIN32
-#define DIRECTORY_SEPARATOR '\\'
-#else
 #define DIRECTORY_SEPARATOR '/'
-#endif // _WIN32
 
 #define COMMON_RECURSIVE_LIMIT 128
 
@@ -565,15 +557,7 @@ bool set_process_priority(enum ggml_sched_priority prio);
 // String utils
 //
 
-#ifdef __GNUC__
-#    if defined(__MINGW32__) && !defined(__clang__)
-#        define NANO_COMMON_ATTRIBUTE_FORMAT(...) __attribute__((format(gnu_printf, __VA_ARGS__)))
-#    else
 #        define NANO_COMMON_ATTRIBUTE_FORMAT(...) __attribute__((format(printf, __VA_ARGS__)))
-#    endif
-#else
-#    define NANO_COMMON_ATTRIBUTE_FORMAT(...)
-#endif
 
 NANO_COMMON_ATTRIBUTE_FORMAT(1, 2)
 std::string string_format(const char * fmt, ...);
@@ -676,10 +660,6 @@ bool glob_match(const std::string & pattern, const std::string & str);
 // Unicode utils
 //
 
-#ifdef _WIN32
-std::string wstring_to_utf8(const std::wstring & str);
-#endif
-
 //
 // Environment utils
 //
@@ -698,11 +678,7 @@ bool fs_is_directory(const std::string & path);
 
 // some old libstdc++ versions don't follow symlinks here, so adding a trailing "/" fixes it: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=101510
 inline bool common_create_directories(const std::filesystem::path & path, std::error_code & ec) {
-#if defined(__linux__)
     return std::filesystem::create_directories(path / "", ec);
-#else
-    return std::filesystem::create_directories(path, ec);
-#endif
 }
 
 std::filesystem::path fs_get_cache_directory();

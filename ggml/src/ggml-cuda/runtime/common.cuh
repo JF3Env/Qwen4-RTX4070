@@ -72,7 +72,7 @@ int ggml_cuda_get_device();
 
 #ifndef GGML_CUDA_NO_VMM
 #define GGML_USE_VMM
-#endif // (!defined(GGML_USE_HIP) && !defined(GGML_CUDA_NO_VMM)) || (defined(GGML_USE_HIP) && !defined(GGML_HIP_NO_VMM))
+#endif // GGML_CUDA_NO_VMM
 
 static constexpr __device__ int ggml_cuda_get_physical_warp_size() {
     return 32;

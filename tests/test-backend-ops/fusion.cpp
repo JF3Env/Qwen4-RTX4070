@@ -5325,11 +5325,6 @@ struct test_l2_norm_batch : public test_case {
     }
 };
 
-#ifdef _MSC_VER
-// Workaround long compile time with msvc
-#pragma optimize("", off)
-#endif
-
 void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases) {
 
     // fused relu + sqr (squared ReLU)
@@ -6412,9 +6407,6 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,   1, 1, false, 4));
     test_cases.emplace_back(new test_gated_delta_net_cache_fusion(GGML_TYPE_F32, 4, 64,  64, 1, false, 4));
 }
-#ifdef _MSC_VER
-#pragma optimize("", on)
-#endif
 
 void add_perf_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases) {
 

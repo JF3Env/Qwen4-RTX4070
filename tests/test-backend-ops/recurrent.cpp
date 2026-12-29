@@ -397,11 +397,6 @@ struct test_gated_delta_net_state : public test_gated_delta_net_replay {
 
 // GGML_OP_RWKV_WKV7
 
-#ifdef _MSC_VER
-// Workaround long compile time with msvc
-#pragma optimize("", off)
-#endif
-
 void add_eval_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cases) {
 
     for (int64_t d_conv : {2, 3, 4, 7, 9}) {
@@ -542,9 +537,6 @@ void add_eval_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cas
         }
     }
 }
-#ifdef _MSC_VER
-#pragma optimize("", on)
-#endif
 
 void add_perf_cases_recurrent(std::vector<std::unique_ptr<test_case>> & test_cases) {
 

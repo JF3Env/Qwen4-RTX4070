@@ -21,7 +21,6 @@
         #if defined(_POSIX_MEMLOCK_RANGE)
             #include <sys/resource.h>
         #endif
-        #if defined(__linux__)
             #include <limits.h>
             #include <sys/syscall.h>
             #include <sys/uio.h>
@@ -29,7 +28,6 @@
                 #include <linux/io_uring.h>
                 #define NANO_HAS_IO_URING 1
             #endif
-        #endif
     #endif
 #endif
 
@@ -38,381 +36,16 @@
 #include <mutex>
 #include <thread>
 
-#if defined(_WIN32)
-    #define WIN32_LEAN_AND_MEAN
-    #ifndef NOMINMAX
-        #define NOMINMAX
-    #endif
-    #include <malloc.h>
-    #include <windows.h>
-    #include <io.h>
-#endif
 
-
-#ifdef _WIN32
-#    define nano_mmap_ftell _ftelli64
-#    define nano_mmap_fseek _fseeki64
-#else
 #    define nano_mmap_ftell ftello
 #    define nano_mmap_fseek fseeko
-#endif
 
 // TODO: consider moving to nano-impl.h if needed in more places
-#if defined(_WIN32)
-static std::string nano_format_win_err(DWORD err) {
-    LPSTR buf;
-    size_t size = FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                                 NULL, err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPSTR)&buf, 0, NULL);
-    if (!size) {
-        return "FormatMessageA failed";
-    }
-    std::string ret(buf, size);
-    LocalFree(buf);
-    return ret;
-}
-#endif
 
 // nano_file
 
 struct nano_file::impl {
-#if defined(_WIN32)
-    // Keep the buffered handle as the logical cursor; the direct handle only issues aligned I/O.
-    HANDLE fp_win32        = INVALID_HANDLE_VALUE;
-    HANDLE fp_win32_direct = INVALID_HANDLE_VALUE;
-
-    std::string GetErrorMessageWin32(DWORD error_code) const {
-        std::string ret;
-        LPSTR lpMsgBuf = NULL;
-        DWORD bufLen = FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                                    NULL, error_code, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), (LPSTR)&lpMsgBuf, 0, NULL);
-        if (!bufLen) {
-            ret = format("Win32 error code: %lx", error_code);
-        } else {
-            ret = lpMsgBuf;
-            LocalFree(lpMsgBuf);
-        }
-
-        while (!ret.empty() && (ret.back() == '\r' || ret.back() == '\n')) {
-            ret.pop_back();
-        }
-
-        return ret;
-    }
-
-    impl(const char * fname, const char * mode, const bool use_direct_io = false) : fname(fname) {
-        init_buffered_io(mode);
-        if (use_direct_io && std::strcmp(mode, "rb") == 0) {
-            DWORD error = ERROR_SUCCESS;
-            if (!init_direct_io(error)) {
-                NANO_LOG_WARN("Failed to open file '%s' with unbuffered I/O: %s. Falling back to buffered I/O\n",
-                               fname, GetErrorMessageWin32(error).c_str());
-            }
-        }
-    }
-
-    bool init_direct_io(DWORD& error) {
-        error = ERROR_SUCCESS;
-        alignment = 1;
-
-        fp_win32_direct = ReOpenFile(
-            fp_win32,
-            GENERIC_READ,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_FLAG_NO_BUFFERING);
-
-        if (fp_win32_direct == INVALID_HANDLE_VALUE) {
-            error = GetLastError();
-            return false;
-        }
-
-        const bool ok = [&]() -> bool {
-#if defined(NTDDI_VERSION) && defined(NTDDI_WIN8) && (NTDDI_VERSION >= NTDDI_WIN8)
-            FILE_STORAGE_INFO storage_info{};
-            if (!GetFileInformationByHandleEx(
-                    fp_win32_direct,
-                    FileStorageInfo,
-                    &storage_info,
-                    static_cast<DWORD>(sizeof(storage_info)))) {
-                error = GetLastError();
-                return false;
-            }
-
-            alignment = std::max<size_t>({
-                static_cast<size_t>(storage_info.LogicalBytesPerSector),
-                static_cast<size_t>(storage_info.PhysicalBytesPerSectorForAtomicity),
-                static_cast<size_t>(storage_info.PhysicalBytesPerSectorForPerformance),
-                static_cast<size_t>(storage_info.FileSystemEffectivePhysicalBytesPerSectorForAtomicity)
-            });
-#else
-            error = ERROR_NOT_SUPPORTED;
-            return false;
-#endif
-            // Required for bit-mask rounding and aligned allocation schemes.
-            if (alignment <= 1 || (alignment & (alignment - 1)) != 0) {
-                error = ERROR_NOT_SUPPORTED;
-                return false;
-            }
-
-            // ReOpenFile creates a distinct handle; explicitly start direct I/O at offset 0.
-            LARGE_INTEGER zero{};
-            if (!SetFilePointerEx(fp_win32_direct, zero, nullptr, FILE_BEGIN)) {
-                error = GetLastError();
-                return false;
-            }
-
-            return true;
-        }();
-
-        if (!ok) {
-            CloseHandle(fp_win32_direct);
-            fp_win32_direct = INVALID_HANDLE_VALUE;
-            alignment = 1;
-            return false;
-        }
-
-        NANO_LOG_INFO("%s: file '%s' opened with unbuffered I/O (alignment: %zu bytes)\n",
-                       __func__, fname.c_str(), alignment);
-        return true;
-    }
-
-    void init_buffered_io(const char * mode) {
-        fp = ggml_fopen(fname.c_str(), mode);
-        if (fp == NULL) {
-            throw std::runtime_error(format("failed to open %s: %s", fname.c_str(), strerror(errno)));
-        }
-        fp_win32 = (HANDLE) _get_osfhandle(_fileno(fp));
-        seek(0, SEEK_END);
-        size = tell();
-        seek(0, SEEK_SET);
-    }
-
-    impl(FILE * file) : fname("(file*)"), owns_fp(false) {
-        fp = file;
-        fp_win32 = (HANDLE) _get_osfhandle(_fileno(fp));
-        seek(0, SEEK_END);
-        size = tell();
-        seek(0, SEEK_SET);
-    }
-
-    size_t tell() const {
-        LARGE_INTEGER li;
-        li.QuadPart = 0;
-        BOOL ret = SetFilePointerEx(fp_win32, li, &li, FILE_CURRENT);
-        if (!ret) {
-            throw std::runtime_error(format("tell error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
-        }
-
-        return li.QuadPart;
-    }
-
-    void seek(size_t offset, int whence) const {
-        static_assert(SEEK_SET == FILE_BEGIN, "SEEK_SET != FILE_BEGIN");
-        static_assert(SEEK_CUR == FILE_CURRENT, "SEEK_CUR != FILE_CURRENT");
-        static_assert(SEEK_END == FILE_END, "SEEK_END != FILE_END");
-
-        LARGE_INTEGER li;
-        li.QuadPart = offset;
-        BOOL ret = SetFilePointerEx(fp_win32, li, NULL, whence);
-        if (!ret) {
-            throw std::runtime_error(format("seek error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
-        }
-    }
-
-    void read_raw_unsafe(void * ptr, size_t len) {
-        if (len == 0) {
-            return;
-        }
-
-        const size_t read_offset = tell();
-        if (read_offset > size) {
-            throw std::runtime_error("unexpectedly reached end of file");
-        }
-
-        if (!has_direct_io()) {
-            const size_t read_size = std::min(len, size - read_offset);
-            size_t bytes_read = 0;
-            while (bytes_read < read_size) {
-                const DWORD to_read = (DWORD) std::min<size_t>(read_size - bytes_read, MAXDWORD);
-                DWORD chunk_read = 0;
-                BOOL result = ReadFile(fp_win32, reinterpret_cast<char *>(ptr) + bytes_read,
-                                       to_read, &chunk_read, NULL);
-                if (!result) {
-                    throw std::runtime_error(format("read error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
-                }
-                if (chunk_read < to_read) {
-                    throw std::runtime_error("unexpectedly reached end of file");
-                }
-
-                bytes_read += chunk_read;
-            }
-            return;
-        }
-
-        DWORD error = ERROR_SUCCESS;
-        if ((read_offset & (alignment - 1)) != 0 ||
-            (len & (alignment - 1)) != 0 ||
-            (reinterpret_cast<uintptr_t>(ptr) & (alignment - 1)) != 0) {
-            error = ERROR_INVALID_PARAMETER;
-        } else {
-            LARGE_INTEGER li;
-            li.QuadPart = read_offset;
-            if (!SetFilePointerEx(fp_win32_direct, li, NULL, FILE_BEGIN)) {
-                error = GetLastError();
-            }
-        }
-
-        size_t bytes_read = 0;
-        const size_t max_read_size = (size_t) MAXDWORD & ~(alignment - 1);
-        while (error == ERROR_SUCCESS && bytes_read < len) {
-            const DWORD to_read = (DWORD) std::min(len - bytes_read, max_read_size);
-            DWORD chunk_read = 0;
-            BOOL result = ReadFile(fp_win32_direct, reinterpret_cast<char *>(ptr) + bytes_read,
-                                   to_read, &chunk_read, NULL);
-            if (!result) {
-                error = GetLastError();
-                if (error == ERROR_HANDLE_EOF && bytes_read == size - read_offset) {
-                    error = ERROR_SUCCESS;
-                    break;
-                }
-                break;
-            }
-
-            bytes_read += chunk_read;
-            if (chunk_read < to_read) {
-                if (bytes_read == size - read_offset) {
-                    break;
-                }
-                error = ERROR_HANDLE_EOF;
-            }
-        }
-
-        if (error == ERROR_INVALID_PARAMETER || error == ERROR_INVALID_USER_BUFFER || error == ERROR_NOACCESS) {
-            NANO_LOG_WARN("%s: file '%s' falling back to buffered I/O due to %s\n",
-                           __func__, fname.c_str(), GetErrorMessageWin32(error).c_str());
-            CloseHandle(fp_win32_direct);
-            fp_win32_direct = INVALID_HANDLE_VALUE;
-            alignment = 1;
-            seek(read_offset, SEEK_SET);
-            read_raw_unsafe(ptr, len);
-            return;
-        }
-        if (error != ERROR_SUCCESS) {
-            throw std::runtime_error(format("read error: %s", GetErrorMessageWin32(error).c_str()));
-        }
-
-        seek(len > size - read_offset ? size : read_offset + len, SEEK_SET);
-    }
-
-    void read_aligned_chunk(void * dest, size_t len) {
-        if (len == 0) {
-            return;
-        }
-
-        const size_t offset = tell();
-        if (offset > size || len > size - offset) {
-            throw std::runtime_error("unexpectedly reached end of file");
-        }
-
-        const size_t aligned_offset = offset & ~(alignment - 1);
-        const size_t offset_from_alignment = offset - aligned_offset;
-        const size_t bytes_to_read = (offset_from_alignment + len + alignment - 1) & ~(alignment - 1);
-        const size_t buffer_size = std::min<size_t>(bytes_to_read, NANO_DIRECT_IO_BUFFER_SIZE);
-
-        struct aligned_buffer_deleter {
-            void operator()(void * p) const { _aligned_free(p); }
-        };
-        std::unique_ptr<void, aligned_buffer_deleter> buffer(_aligned_malloc(buffer_size, alignment));
-        if (!buffer) {
-            NANO_LOG_WARN("%s: Falling back to buffered I/O due to %s\n",
-                           __func__, GetErrorMessageWin32(ERROR_NOT_ENOUGH_MEMORY).c_str());
-            CloseHandle(fp_win32_direct);
-            fp_win32_direct = INVALID_HANDLE_VALUE;
-            alignment = 1;
-            seek(offset, SEEK_SET);
-            read_raw_unsafe(dest, len);
-            return;
-        }
-
-        seek(aligned_offset, SEEK_SET);
-
-        size_t skip   = offset_from_alignment;
-        size_t copied = 0;
-        for (size_t done = 0; done < bytes_to_read; ) {
-            const size_t n = std::min(buffer_size, bytes_to_read - done);
-            read_raw_unsafe(buffer.get(), n);
-
-            const size_t chunk_skip = std::min(skip, n);
-            const size_t count = std::min(n - chunk_skip, len - copied);
-            memcpy(reinterpret_cast<char *>(dest) + copied, reinterpret_cast<char *>(buffer.get()) + chunk_skip, count);
-
-            copied += count;
-            skip   -= chunk_skip;
-            done   += n;
-        }
-
-        seek(offset + len, SEEK_SET);
-    }
-
-    void read_raw(void * ptr, size_t len) {
-        if (len == 0) {
-            return;
-        }
-
-        const size_t offset = tell();
-        if (offset > size || len > size - offset) {
-            throw std::runtime_error("unexpectedly reached end of file");
-        }
-
-        if (has_direct_io()) {
-            read_aligned_chunk(ptr, len);
-        } else {
-            read_raw_unsafe(ptr, len);
-        }
-    }
-
-    uint32_t read_u32() {
-        uint32_t val;
-        read_raw(&val, sizeof(val));
-        return val;
-    }
-
-    void write_raw(const void * ptr, size_t len) const {
-        size_t bytes_written = 0;
-        while (bytes_written < len) {
-            size_t chunk_size = std::min<size_t>(len - bytes_written, NANO_DIRECT_IO_BUFFER_SIZE);
-            DWORD chunk_written = 0;
-            BOOL result = WriteFile(fp_win32, reinterpret_cast<char const*>(ptr) + bytes_written, chunk_size, &chunk_written, NULL);
-            if (!result) {
-                throw std::runtime_error(format("write error: %s", GetErrorMessageWin32(GetLastError()).c_str()));
-            }
-            if (chunk_written < chunk_size || chunk_written == 0) {
-                throw std::runtime_error("unexpectedly failed to write bytes");
-            }
-
-            bytes_written += chunk_written;
-        }
-    }
-
-    void write_u32(uint32_t val) const {
-        write_raw(&val, sizeof(val));
-    }
-
-    bool has_direct_io() const {
-        return fp_win32_direct != INVALID_HANDLE_VALUE && alignment > 1;
-    }
-
-    ~impl() {
-        if (fp_win32_direct != INVALID_HANDLE_VALUE) {
-            CloseHandle(fp_win32_direct);
-        }
-        if (fp && owns_fp) {
-            std::fclose(fp);
-        }
-    }
-    std::string fname;
-#else
     impl(const char * fname, const char * mode, [[maybe_unused]] const bool use_direct_io = false) : fname(fname) {
-#ifdef __linux__
         // Try unbuffered I/O for read only
         if (use_direct_io && std::strcmp(mode, "rb") == 0) {
             if (init_fd()) {
@@ -423,11 +56,9 @@ struct nano_file::impl {
             NANO_LOG_WARN("Failed to open file '%s' with unbuffered I/O: %s. Falling back to buffered I/O\n",
                            fname, strerror(errno));
         }
-#endif
         init_fp(mode);
     }
 
-#ifdef __linux__
     bool init_fd() {
         fd = open(fname.c_str(), O_RDONLY | O_DIRECT);
 
@@ -446,7 +77,6 @@ struct nano_file::impl {
         }
         return false;
     }
-#endif
 
     void init_fp(const char * mode) {
         fp = ggml_fopen(fname.c_str(), mode);
@@ -637,7 +267,6 @@ struct nano_file::impl {
     }
     int fd = -1;
     std::string fname;
-#endif
 
     size_t read_alignment() const {
         return alignment;
@@ -666,9 +295,6 @@ bool nano_file::has_direct_io() const { return pimpl->has_direct_io(); }
 const char * nano_file::path() const { return pimpl->fname.c_str(); }
 
 int nano_file::file_id() const {
-#ifdef _WIN32
-    return _fileno(pimpl->fp);
-#else
     if (pimpl->fd != -1) {
         return pimpl->fd;
     }
@@ -676,7 +302,6 @@ int nano_file::file_id() const {
     return fileno(pimpl->fp);
 #else
     return ::fileno(pimpl->fp);
-#endif
 #endif
 }
 
@@ -691,7 +316,7 @@ void nano_file::write_u32(uint32_t val) const { pimpl->write_u32(val); }
 
 // nano_mmap
 
-#if defined(_POSIX_MAPPED_FILES) || defined(_WIN32)
+#if defined(_POSIX_MAPPED_FILES)
 // merge `ranges` and return their complement within [0, limit)
 static nano_mmap::ranges ranges_complement(nano_mmap::ranges ranges, size_t limit) {
     nano_mmap::ranges res;
@@ -723,14 +348,12 @@ struct nano_mmap::impl {
         int fd = file->file_id();
         int flags = MAP_SHARED;
         if (numa) { prefetch = 0; }
-#ifdef __linux__
         if (posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL)) {
             NANO_LOG_WARN("warning: posix_fadvise(.., POSIX_FADV_SEQUENTIAL) failed: %s\n",
                     strerror(errno));
         }
         // MAP_POPULATE would fault in the lazy ranges too
         if (prefetch && lazy_ranges.empty()) { flags |= MAP_POPULATE; }
-#endif
         addr = mmap(NULL, file->size(), PROT_READ, flags, fd, 0);
         if (addr == MAP_FAILED) {
             throw std::runtime_error(format("mmap failed: %s", strerror(errno)));
@@ -822,77 +445,6 @@ struct nano_mmap::impl {
             }
         }
     }
-#elif defined(_WIN32)
-    HANDLE hMapping = nullptr;
-
-    impl(struct nano_file * file, size_t prefetch, bool numa, const nano_mmap::ranges & lazy_ranges) {
-        GGML_UNUSED(numa);
-
-        size = file->size();
-
-        HANDLE hFile = (HANDLE) _get_osfhandle(file->file_id());
-
-        hMapping = CreateFileMappingA(hFile, NULL, PAGE_READONLY, 0, 0, NULL);
-
-        if (hMapping == NULL) {
-            DWORD error = GetLastError();
-            throw std::runtime_error(format("CreateFileMappingA failed: %s", nano_format_win_err(error).c_str()));
-        }
-
-        addr = MapViewOfFile(hMapping, FILE_MAP_READ, 0, 0, 0);
-        DWORD error = GetLastError();
-
-        if (addr == NULL) {
-            CloseHandle(hMapping);
-            throw std::runtime_error(format("MapViewOfFile failed: %s", nano_format_win_err(error).c_str()));
-        }
-
-        if (prefetch > 0) {
-#if _WIN32_WINNT >= 0x602
-            BOOL (WINAPI *pPrefetchVirtualMemory) (HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
-            HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
-
-            pPrefetchVirtualMemory = (decltype(pPrefetchVirtualMemory))(void *) GetProcAddress(hKernel32, "PrefetchVirtualMemory");
-
-            if (pPrefetchVirtualMemory) {
-                std::vector<WIN32_MEMORY_RANGE_ENTRY> entries;
-                for (const auto & range : ranges_complement(lazy_ranges, std::min(size, prefetch))) {
-                    WIN32_MEMORY_RANGE_ENTRY entry;
-                    entry.VirtualAddress = (char *) addr + range.first;
-                    entry.NumberOfBytes  = (SIZE_T) (range.second - range.first);
-                    entries.push_back(entry);
-                }
-                if (!entries.empty() &&
-                        !pPrefetchVirtualMemory(GetCurrentProcess(), (ULONG_PTR) entries.size(), entries.data(), 0)) {
-                    NANO_LOG_WARN("warning: PrefetchVirtualMemory failed: %s\n",
-                            nano_format_win_err(GetLastError()).c_str());
-                }
-            }
-#else
-            NANO_LOG_DEBUG("skipping PrefetchVirtualMemory because _WIN32_WINNT < 0x602\n");
-#endif
-        }
-    }
-
-    void unmap_fragment(size_t first, size_t last) {
-        GGML_UNUSED(first);
-        GGML_UNUSED(last);
-    }
-
-    ~impl() {
-        if (hMapping) {
-            if (addr) {
-                if (!UnmapViewOfFile(addr)) {
-                    NANO_LOG_WARN("warning: UnmapViewOfFile failed: %s\n",
-                            nano_format_win_err(GetLastError()).c_str());
-                }
-            }
-            if (!CloseHandle(hMapping)) {
-                NANO_LOG_WARN("warning: CloseHandle failed: %s\n",
-                        nano_format_win_err(GetLastError()).c_str());
-            }
-        }
-    }
 #else
     impl(struct nano_file * file, size_t prefetch, bool numa, const nano_mmap::ranges & lazy_ranges) {
         GGML_UNUSED(file);
@@ -924,7 +476,7 @@ void * nano_mmap::addr() const { return pimpl->addr; }
 
 void nano_mmap::unmap_fragment(size_t first, size_t last) { pimpl->unmap_fragment(first, last); }
 
-#if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
+#if defined(_POSIX_MEMLOCK_RANGE)
 const bool nano_mmap::SUPPORTED  = true;
 #else
 const bool nano_mmap::SUPPORTED  = false;
@@ -964,47 +516,6 @@ struct nano_mlock::impl {
     static void raw_unlock(void * addr, size_t size) {
         if (munlock(addr, size)) {
             NANO_LOG_WARN("warning: failed to munlock buffer: %s\n", std::strerror(errno));
-        }
-    }
-#elif defined(_WIN32)
-    static size_t lock_granularity() {
-        SYSTEM_INFO si;
-        GetSystemInfo(&si);
-        return (size_t) si.dwPageSize;
-    }
-
-    bool raw_lock(void * ptr, size_t len) const {
-        for (int tries = 1; ; tries++) {
-            if (VirtualLock(ptr, len)) {
-                return true;
-            }
-            if (tries == 2) {
-                NANO_LOG_WARN("warning: failed to VirtualLock %zu-byte buffer (after previously locking %zu bytes): %s\n",
-                    len, size, nano_format_win_err(GetLastError()).c_str());
-                return false;
-            }
-
-            SIZE_T min_ws_size, max_ws_size;
-            if (!GetProcessWorkingSetSize(GetCurrentProcess(), &min_ws_size, &max_ws_size)) {
-                NANO_LOG_WARN("warning: GetProcessWorkingSetSize failed: %s\n",
-                        nano_format_win_err(GetLastError()).c_str());
-                return false;
-            }
-            size_t increment = len + 1048576;
-            min_ws_size += increment;
-            max_ws_size += increment;
-            if (!SetProcessWorkingSetSize(GetCurrentProcess(), min_ws_size, max_ws_size)) {
-                NANO_LOG_WARN("warning: SetProcessWorkingSetSize failed: %s\n",
-                        nano_format_win_err(GetLastError()).c_str());
-                return false;
-            }
-        }
-    }
-
-    static void raw_unlock(void * ptr, size_t len) {
-        if (!VirtualUnlock(ptr, len)) {
-            NANO_LOG_WARN("warning: failed to VirtualUnlock buffer: %s\n",
-                    nano_format_win_err(GetLastError()).c_str());
         }
     }
 #else
@@ -1058,33 +569,18 @@ nano_mlock::~nano_mlock() = default;
 void nano_mlock::init(void * ptr) { pimpl->init(ptr); }
 void nano_mlock::grow_to(size_t target_size) { pimpl->grow_to(target_size); }
 
-#if defined(_POSIX_MEMLOCK_RANGE) || defined(_WIN32)
+#if defined(_POSIX_MEMLOCK_RANGE)
 const bool nano_mlock::SUPPORTED = true;
 #else
 const bool nano_mlock::SUPPORTED = false;
 #endif
 
 void nano_prefetch(nano_memory_ranges mr) {
-#if defined(__linux__) || defined(_WIN32) && _WIN32_WINNT >= 0x602
     if (mr.empty()) {
         return;
     }
 
-#if defined(_WIN32)
-    using prefetch_virtual_memory_t = BOOL (WINAPI *)(HANDLE, ULONG_PTR, PWIN32_MEMORY_RANGE_ENTRY, ULONG);
-    static const auto pPrefetchVirtualMemory = (prefetch_virtual_memory_t) (void *) GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "PrefetchVirtualMemory");
-    if (!pPrefetchVirtualMemory) {
-        return;
-    }
-
-    static const long page_size = [] {
-        SYSTEM_INFO info;
-        GetSystemInfo(&info);
-        return (long) info.dwPageSize;
-    }();
-#else
     static const long page_size = sysconf(_SC_PAGESIZE);
-#endif
     if (page_size <= 0) {
         return;
     }
@@ -1116,19 +612,7 @@ void nano_prefetch(nano_memory_ranges mr) {
         mr[n_ranges++] = { (const void *) begin, end - begin };
     }
     mr.resize(n_ranges);
-#if defined(_WIN32)
-    // prefetch the merged ranges in one call, so the reads can be issued concurrently
-    std::vector<WIN32_MEMORY_RANGE_ENTRY> entries;
-    entries.reserve(mr.size());
-    for (const auto & range : mr) {
-        entries.push_back({ const_cast<PVOID>(range.addr), (SIZE_T) range.size });
-    }
-    if (!entries.empty() && !pPrefetchVirtualMemory(GetCurrentProcess(), (ULONG_PTR) entries.size(), entries.data(), 0)) {
-        NANO_LOG_WARN("nano_prefetch: PrefetchVirtualMemory failed: %s\n",
-                nano_format_win_err(GetLastError()).c_str());
-    }
-#else
-#if defined(__linux__) && defined(SYS_pidfd_open) && defined(SYS_process_madvise)
+#if defined(SYS_pidfd_open) && defined(SYS_process_madvise)
     if (mr.size() > 1) {
         static const int pidfd = (int) syscall(SYS_pidfd_open, getpid(), 0);
         if (pidfd >= 0) {
@@ -1159,10 +643,6 @@ void nano_prefetch(nano_memory_ranges mr) {
             return;
         }
     }
-#endif
-#else
-    GGML_UNUSED(mr);
-#endif
 }
 
 struct nano_file_row_reader::impl {

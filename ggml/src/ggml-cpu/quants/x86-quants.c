@@ -12,7 +12,7 @@
 #include <string.h>
 #include <assert.h>
 
-#if !defined(__x86_64__) || !defined(__AVX2__) || !defined(__FMA__)
+#if !defined(__AVX2__) || !defined(__FMA__)
 #error "x86-64 AVX2 + FMA is required for Nano Inference CPU kernels"
 #endif
 

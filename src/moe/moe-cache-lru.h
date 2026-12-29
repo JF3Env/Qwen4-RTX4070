@@ -32,16 +32,7 @@
 #include <unordered_set>
 #include <vector>
 
-#if defined(__linux__)
 #include <unistd.h>
-#elif defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#endif
 
 
 // ClassLRU: one LRU list per frequency class, over the experts of a group of layers
@@ -505,7 +496,6 @@ static inline ggml_tensor * nano_moe_cache_copy_graph(ggml_context * ctx, ggml_t
 
 // memory the page cache of the model files can use: MemAvailable, or less under a cgroup memory limit, 0 if unknown
 static inline size_t nano_moe_cache_mem_available() {
-#if defined(__linux__)
     size_t avail = 0;
     {
         std::ifstream f("/proc/meminfo");
@@ -561,13 +551,6 @@ static inline size_t nano_moe_cache_mem_available() {
         cg = pos == std::string::npos || pos == 0 ? "" : cg.substr(0, pos);
     }
     return avail;
-#elif defined(_WIN32)
-    MEMORYSTATUSEX st;
-    st.dwLength = sizeof(st);
-    return GlobalMemoryStatusEx(&st) ? (size_t) st.ullAvailPhys : 0;
-#else
-    return 0;
-#endif
 }
 
 // reads host experts from the mmap'd model files with O_DIRECT into a ring of pinned slots, and uploads each slot as soon as its read is done
@@ -584,11 +567,7 @@ struct moe_cache_reader {
     static constexpr size_t  slot_size = 2ull*1024*1024; // per read
     static constexpr int32_t n_slots   = 4*n_threads;    // per device, so that the reads run ahead of the uploads
 
-#ifdef _WIN32
-    using native_file = HANDLE; // opened for overlapped I/O, so that the reads of the threads run concurrently
-#else
     using native_file = int;
-#endif
 
     struct file {
         const uint8_t * addr;
@@ -642,7 +621,6 @@ struct moe_cache_reader {
     bool   stop    = false;
 
     moe_cache_reader(const nano_model & model, const std::vector<ggml_backend_t> & backends) {
-#if defined(__linux__) || defined(_WIN32)
         size_t align_max = 1;
         for (const auto & m : model.get_mappings()) {
             auto f = std::make_unique<nano_file>(m.path.c_str(), "rb", true);
@@ -652,15 +630,7 @@ struct moe_cache_reader {
                 NANO_LOG_WARN("%s: no direct I/O for %s, its experts are read through mmap\n", __func__, m.path.c_str());
                 continue;
             }
-#ifdef _WIN32
-            const HANDLE fd = ReOpenFile((HANDLE) _get_osfhandle(f->file_id()), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED);
-            if (fd == INVALID_HANDLE_VALUE) {
-                NANO_LOG_WARN("%s: no direct I/O for %s, its experts are read through mmap\n", __func__, m.path.c_str());
-                continue;
-            }
-#else
             const int fd = f->file_id();
-#endif
             align_max = std::max(align_max, align);
             files.push_back({ (const uint8_t *) m.addr, m.size, align, std::move(f), fd });
         }
@@ -691,12 +661,6 @@ struct moe_cache_reader {
             workers.emplace_back([this] { worker(); });
         }
         NANO_LOG_INFO("%s: reading the uploaded experts with direct I/O, %d threads, %d pinned slots of %zu MiB per device\n", __func__, n_threads, n_slots, slot_size/1024/1024);
-#else
-        GGML_UNUSED(model);
-        GGML_UNUSED(backends);
-        GGML_UNUSED(n_slots);
-        NANO_LOG_WARN("%s: direct I/O is not supported on this platform, the experts are read through mmap\n", __func__);
-#endif
     }
 
     ~moe_cache_reader() {
@@ -719,11 +683,6 @@ struct moe_cache_reader {
                 }
             }
         }
-#ifdef _WIN32
-        for (const file & f : files) {
-            CloseHandle(f.fd);
-        }
-#endif
     }
 
     const file * find(const uint8_t * p, size_t size) const {
@@ -737,26 +696,8 @@ struct moe_cache_reader {
 
     // a short read continues at an aligned offset
     static bool read_piece(const piece & p) {
-#if defined(__linux__) || defined(_WIN32)
         size_t done = 0;
         while (done < p.n_need) {
-#ifdef _WIN32
-            const uint64_t offs = p.offs + done;
-            OVERLAPPED ov = {};
-            ov.Offset     = (DWORD) offs;
-            ov.OffsetHigh = (DWORD) (offs >> 32);
-            ov.hEvent     = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (ov.hEvent == nullptr) {
-                return false;
-            }
-            DWORD n = 0;
-            const bool res = (ReadFile(p.fd, p.buf + done, (DWORD) (p.size - done), nullptr, &ov) || GetLastError() == ERROR_IO_PENDING) &&
-                GetOverlappedResult(p.fd, &ov, &n, TRUE);
-            CloseHandle(ov.hEvent);
-            if (!res || n == 0) {
-                return false;
-            }
-#else
             const ssize_t n = pread(p.fd, p.buf + done, p.size - done, (off_t) (p.offs + done));
             if (n < 0 && errno == EINTR) {
                 continue;
@@ -764,7 +705,6 @@ struct moe_cache_reader {
             if (n <= 0) {
                 return false;
             }
-#endif
             if (done + (size_t) n >= p.n_need) {
                 break;
             }
@@ -775,10 +715,6 @@ struct moe_cache_reader {
             done = next;
         }
         return true;
-#else
-        GGML_UNUSED(p);
-        return false;
-#endif
     }
 
     void worker() {
@@ -990,17 +926,6 @@ struct moe_cache_pins {
         ggml_backend_dev_memory(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), &ram_free, &ram_total);
         const size_t margin = 4ull*1024*1024*1024;
         size_t budget       = ram_total/2 > margin ? ram_total/2 - margin : 0;
-#ifdef _WIN32
-        size_t n_dev = 0;
-        for (const auto & d : model.devices) {
-            if (ggml_backend_dev_backend_reg(d.dev) == reg) {
-                n_dev++;
-            }
-        }
-        if (n_dev > 1) {
-            budget /= n_dev;
-        }
-#endif
         const size_t rem_free = ram_free > margin ? ram_free - margin : 0;
         const size_t rem      = std::min(budget > tab.total_bytes ? budget - tab.total_bytes : 0, rem_free);
 

@@ -3,9 +3,7 @@
 #include "server-common.h"
 
 #include <cpp-httplib/httplib.h>
-#ifndef _WIN32
 #include <netinet/tcp.h>
-#endif
 
 #include <algorithm>
 #include <cctype>

@@ -407,9 +407,6 @@ nano_context::nano_context(
     cparams.moe_cache_cpu_share = params.moe_cache_cpu_share;
 
     if (params.kv_offload_dir != nullptr && params.kv_offload_dir[0] != '\0') {
-#ifndef __linux__
-        throw std::runtime_error("kv_offload_dir is only supported on Linux and macOS");
-#endif
         // the memory of the model decides which layers go to the file, see the check after create_memory
         cparams.kv_offload_dir = params.kv_offload_dir;
     }

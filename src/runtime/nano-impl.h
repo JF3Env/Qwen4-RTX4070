@@ -6,15 +6,7 @@
 #include <type_traits>
 #include <vector>
 
-#ifdef __GNUC__
-#    if defined(__MINGW32__) && !defined(__clang__)
-#        define NANO_ATTRIBUTE_FORMAT(...) __attribute__((format(gnu_printf, __VA_ARGS__)))
-#    else
 #        define NANO_ATTRIBUTE_FORMAT(...) __attribute__((format(printf, __VA_ARGS__)))
-#    endif
-#else
-#    define NANO_ATTRIBUTE_FORMAT(...)
-#endif
 
 //
 // logging

@@ -4,7 +4,7 @@
 #include "moe-fast-q5k-asm.h"
 #include "moe-fast-q6k-asm.h"
 
-#if defined(__x86_64__) && defined(__AVX2__)
+#if defined(__AVX2__)
 #if !(defined(__AVXVNNI__) && defined(__F16C__))
 
 static inline __m256i moe_fast_k4_scale_bcast(const uint8_t * sc_bytes, int idx) {
@@ -460,4 +460,4 @@ static inline void moe_fast_weighted_reduce_avx2(float * dst, const float * cons
     }
 }
 
-#endif // defined(__x86_64__) && defined(__AVX2__)
+#endif // defined(__AVX2__)

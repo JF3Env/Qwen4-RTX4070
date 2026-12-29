@@ -15,10 +15,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(_WIN32)
-#include <malloc.h>
-#endif
-
 static constexpr size_t test_file_size = NANO_DIRECT_IO_BUFFER_SIZE + 3*1024*1024 + 1;
 static constexpr size_t test_io_size   = 1024*1024;
 
@@ -68,21 +64,13 @@ struct aligned_buffer {
 
     aligned_buffer(size_t alignment, size_t size) {
         alignment = std::max(alignment, alignof(std::max_align_t));
-#if defined(_WIN32)
-        data = _aligned_malloc(size, alignment);
-#else
         if (posix_memalign(&data, alignment, size) != 0) {
             data = nullptr;
         }
-#endif
     }
 
     ~aligned_buffer() {
-#if defined(_WIN32)
-        _aligned_free(data);
-#else
         free(data);
-#endif
     }
 
     aligned_buffer(const aligned_buffer &) = delete;
@@ -186,17 +174,10 @@ static void check_direct_io_fallback(testing & t, const std::filesystem::path & 
     file.seek(offset, SEEK_SET);
     file.read_raw_unsafe(unaligned, alignment);
 
-#ifdef _WIN32
-    t.assert_true("unaligned read disables direct I/O", !file.has_direct_io());
-    t.assert_equal(size_t(1), file.read_alignment());
-#endif
     t.assert_true("fallback read expected bytes", matches(unaligned, offset, alignment));
     t.assert_equal(offset + alignment, file.tell());
 
     file.read_raw(unaligned, alignment);
-#ifdef _WIN32
-    t.assert_true("subsequent read stays buffered", !file.has_direct_io());
-#endif
     t.assert_true("subsequent read expected bytes", matches(unaligned, offset + alignment, alignment));
     t.assert_equal(offset + 2 * alignment, file.tell());
 }

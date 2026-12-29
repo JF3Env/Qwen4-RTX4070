@@ -9,10 +9,7 @@
 
 // TODO: untested on avx512
 // These are in units of GGML_F32_EPR
-#ifdef __AVX512F__
-    static constexpr int GEMM_RM = 4;
-    static constexpr int GEMM_RN = 4; // 16+4+1 = 25/32
-#elif defined(__AVX2__) || defined(__AVX__)
+#if   defined(__AVX2__) || defined(__AVX__)
     static constexpr int GEMM_RM = 6;
     static constexpr int GEMM_RN = 2; // 12+2+1 = 15/16
 #else
@@ -63,22 +60,7 @@ static inline void simd_gemm_ukernel_tail(
     const float * GGML_RESTRICT B,
     int K, int N, int cols)
 {
-#if defined(__AVX512F__)
-    const __mmask16 mask = (1u << cols) - 1;
-    __m512 acc[RM];
-    for (int64_t i = 0; i < RM; i++) {
-        acc[i] = _mm512_maskz_loadu_ps(mask, C + i * N);
-    }
-    for (int64_t kk = 0; kk < K; kk++) {
-        const __m512 b = _mm512_maskz_loadu_ps(mask, B + kk * N);
-        for (int64_t i = 0; i < RM; i++) {
-            acc[i] = _mm512_mask3_fmadd_ps(_mm512_set1_ps(A[i * K + kk]), b, acc[i], mask);
-        }
-    }
-    for (int64_t i = 0; i < RM; i++) {
-        _mm512_mask_storeu_ps(C + i * N, mask, acc[i]);
-    }
-#elif defined(__AVX2__)
+#if   defined(__AVX2__)
     const __m256i mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(cols), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
     __m256 acc[RM];
     for (int64_t i = 0; i < RM; i++) {

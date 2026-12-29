@@ -13,52 +13,16 @@
 #include <set>
 #include <vector>
 
-#if defined(__GNUC__)
 #    define NANO_ATTRIBUTE_NOINLINE __attribute__((noinline))
-#else
-#    define NANO_ATTRIBUTE_NOINLINE
-#endif
-
-#if defined(_MSC_VER)
-#    include <intrin.h>
-#endif
 
 // index of the lowest set bit, x != 0
 static inline int ctz64(uint64_t x) {
-#if defined(_MSC_VER)
-    unsigned long i;
-#if defined(_WIN64)
-    _BitScanForward64(&i, x);
-    return (int) i;
-#else
-    if (_BitScanForward(&i, (unsigned long) x)) {
-        return (int) i;
-    }
-    _BitScanForward(&i, (unsigned long) (x >> 32));
-    return (int) i + 32;
-#endif
-#else
     return __builtin_ctzll(x);
-#endif
 }
 
 // index of the highest set bit, x != 0
 static inline int clz64(uint64_t x) {
-#if defined(_MSC_VER)
-    unsigned long i;
-#if defined(_WIN64)
-    _BitScanReverse64(&i, x);
-    return 63 - (int) i;
-#else
-    if (_BitScanReverse(&i, (unsigned long) (x >> 32))) {
-        return 31 - (int) i;
-    }
-    _BitScanReverse(&i, (unsigned long) x);
-    return 63 - (int) i;
-#endif
-#else
     return __builtin_clzll(x);
-#endif
 }
 
 // ============================================================================
@@ -68,7 +32,6 @@ static inline int clz64(uint64_t x) {
 //   Phase 1 (flat sorted vector C++):     0.38 us (59.1x, bit-exact)
 //   Phase 2 (x86-64 AVX2 inline ASM):     0.33 us (68.6x vs base, 1.16x vs P1, bit-exact)
 // ============================================================================
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2")))
 static inline void nano_kv_extract_cell_ids_avx2_asm(
         const std::pair<nano_pos, uint32_t> * src, int32_t * dst, size_t n) {
@@ -101,17 +64,14 @@ static inline void nano_kv_extract_cell_ids_avx2_asm(
         dst[i] = (int32_t) src[i].second;
     }
 }
-#endif
 
 static inline void nano_kv_extract_cell_ids(
         const std::pair<nano_pos, uint32_t> * src, int32_t * dst, size_t n) {
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
     static const bool has_avx2 = __builtin_cpu_supports("avx2");
     if (has_avx2 && n >= 8) {
         nano_kv_extract_cell_ids_avx2_asm(src, dst, n);
         return;
     }
-#endif
     // Phase 1 C++ fallback (0.38 us vs 0.33 us Phase 2 AVX2 ASM on i5-12600K)
     for (size_t i = 0; i < n; ++i) {
         dst[i] = (int32_t) src[i].second;

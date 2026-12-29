@@ -33,29 +33,11 @@
 #include <unordered_set>
 #include <vector>
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#   define NOMINMAX
-#endif
-#include <locale>
-#include <windows.h>
-#include <string.h>
-#include <fcntl.h>
-#include <io.h>
-#else
 #include <sys/ioctl.h>
 #include <unistd.h>
-#endif
 
-#if !defined(_WIN32)
 #include <sys/types.h>
 #include <pwd.h>
-#endif
-
-#if defined(_MSC_VER)
-#pragma warning(disable: 4244 4267) // possible loss of data
-#endif
 
 common_time_meas::common_time_meas(int64_t & t_acc, bool disable) : t_start_us(disable ? -1 : ggml_time_us()), t_acc(t_acc) {}
 
@@ -70,7 +52,6 @@ common_time_meas::~common_time_meas() {
 //
 
 int32_t common_cpu_get_num_physical_cores() {
-#ifdef __linux__
     // enumerate the set of thread siblings, num entries is num cores
     std::unordered_set<std::string> siblings;
     for (uint32_t cpu=0; cpu < UINT32_MAX; ++cpu) {
@@ -87,40 +68,10 @@ int32_t common_cpu_get_num_physical_cores() {
     if (!siblings.empty()) {
         return static_cast<int32_t>(siblings.size());
     }
-#elif defined(_WIN32) && (_WIN32_WINNT >= 0x0601) && !defined(__MINGW64__) // windows 7 and later
-    // TODO: windows + arm64 + mingw64
-    unsigned int n_threads_win = std::thread::hardware_concurrency();
-    unsigned int default_threads = n_threads_win > 0 ? (n_threads_win <= 4 ? n_threads_win : n_threads_win / 2) : 4;
-
-    DWORD buffer_size = 0;
-    if (!GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &buffer_size)) {
-        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
-            return default_threads;
-        }
-    }
-
-    std::vector<char> buffer(buffer_size);
-    if (!GetLogicalProcessorInformationEx(RelationProcessorCore, reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data()), &buffer_size)) {
-        return default_threads;
-    }
-
-    int32_t num_physical_cores = 0;
-    PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buffer.data());
-    while (buffer_size > 0) {
-        if (info->Relationship == RelationProcessorCore) {
-            num_physical_cores += info->Processor.GroupCount;
-        }
-        buffer_size -= info->Size;
-        info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(reinterpret_cast<char*>(info) + info->Size);
-    }
-
-    return num_physical_cores > 0 ? num_physical_cores : default_threads;
-#endif
     unsigned int n_threads = std::thread::hardware_concurrency();
     return n_threads > 0 ? (n_threads <= 4 ? n_threads : n_threads / 2) : 4;
 }
 
-#if defined(__x86_64__) && defined(__linux__)
 #include <pthread.h>
 
 static void cpuid(unsigned leaf, unsigned subleaf,
@@ -168,13 +119,10 @@ static int cpu_count_math_cpus(int n_cpu) {
     return result;
 }
 
-#endif // __x86_64__ && __linux__
-
 /**
  * Returns number of CPUs on system that are useful for math.
  */
 int32_t common_cpu_get_num_math() {
-#if defined(__x86_64__) && defined(__linux__)
     int n_cpu = sysconf(_SC_NPROCESSORS_ONLN);
     if (n_cpu < 1) {
         return common_cpu_get_num_physical_cores();
@@ -189,37 +137,11 @@ int32_t common_cpu_get_num_math() {
             }
         }
     }
-#endif
     return common_cpu_get_num_physical_cores();
 }
 
 // Helper for setting process priority
 
-#if defined(_WIN32)
-
-bool set_process_priority(enum ggml_sched_priority prio) {
-    if (prio == GGML_SCHED_PRIO_NORMAL) {
-        return true;
-    }
-
-    DWORD p = NORMAL_PRIORITY_CLASS;
-    switch (prio) {
-        case GGML_SCHED_PRIO_LOW:      p = BELOW_NORMAL_PRIORITY_CLASS; break;
-        case GGML_SCHED_PRIO_NORMAL:   p = NORMAL_PRIORITY_CLASS;       break;
-        case GGML_SCHED_PRIO_MEDIUM:   p = ABOVE_NORMAL_PRIORITY_CLASS; break;
-        case GGML_SCHED_PRIO_HIGH:     p = HIGH_PRIORITY_CLASS;         break;
-        case GGML_SCHED_PRIO_REALTIME: p = REALTIME_PRIORITY_CLASS;     break;
-    }
-
-    if (!SetPriorityClass(GetCurrentProcess(), p)) {
-        COM_WRN("failed to set process priority class %d : (%d)\n", prio, (int) GetLastError());
-        return false;
-    }
-
-    return true;
-}
-
-#else // MacOS and POSIX
 #include <sys/types.h>
 #include <sys/resource.h>
 
@@ -243,8 +165,6 @@ bool set_process_priority(enum ggml_sched_priority prio) {
     }
     return true;
 }
-
-#endif
 
 //
 // CLI argument parsing
@@ -348,10 +268,6 @@ bool parse_cpu_mask(const std::string & mask, bool (&boolmask)[GGML_MAX_N_THREAD
 }
 
 void common_init() {
-#if defined(_WIN32)
-    SetConsoleOutputCP(CP_UTF8);
-    SetConsoleCP(CP_UTF8);
-#endif
 
     common_log_set_prefix(common_log_main(), true);
     common_log_set_timestamps(common_log_main(), true);
@@ -390,13 +306,7 @@ std::string common_params_get_system_info(const common_params & params) {
     if (params.cpuparams_batch.n_threads != -1) {
         os << " (n_threads_batch = " << params.cpuparams_batch.n_threads << ")";
     }
-#if defined(_WIN32) && (_WIN32_WINNT >= 0x0601) && !defined(__MINGW64__) // windows 7 and later
-    // TODO: windows + arm64 + mingw64
-    DWORD logicalProcessorCount = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-    os << " / " << logicalProcessorCount << " | " << nano_print_system_info();
-#else
     os << " / " << std::thread::hardware_concurrency() << " | " << nano_print_system_info();
-#endif
 
     return os.str();
 }
@@ -839,25 +749,6 @@ bool fs_validate_filename(const std::string & filename, bool allow_subdirs) {
     return true;
 }
 
-#ifdef _WIN32
-std::string wstring_to_utf8(const std::wstring & str) {
-    if (str.empty()) {
-        return std::string();
-    }
-
-    int size = WideCharToMultiByte(CP_UTF8, 0, str.c_str(), (int)str.size(), NULL, 0, NULL, NULL);
-
-    if (size <= 0) {
-        return std::string();
-    }
-
-    std::string utf8(size, 0);
-    WideCharToMultiByte(CP_UTF8, 0, str.c_str(), (int)str.size(), &utf8[0], size, NULL, NULL);
-
-    return utf8;
-}
-#endif
-
 void fs_write_atomic(const std::filesystem::path & path, const std::string & data, bool owner_only) {
     // a random suffix gives every writer its own temporary file, across processes and containers
     std::random_device rd;
@@ -872,7 +763,6 @@ void fs_write_atomic(const std::filesystem::path & path, const std::string & dat
     }
 
     std::ofstream file(path_tmp, std::ios::binary);
-#if !defined(_WIN32)
     if (owner_only && file.is_open()) {
         // before the data is written, the rename keeps the permissions
         std::filesystem::permissions(path_tmp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write, ec);
@@ -880,9 +770,6 @@ void fs_write_atomic(const std::filesystem::path & path, const std::string & dat
             file.setstate(std::ios::failbit);
         }
     }
-#else
-    (void) owner_only;
-#endif
     file << data;
     file.close();
 
@@ -907,18 +794,13 @@ std::string common_get_env(const std::string & name) {
 }
 
 void common_set_env(const std::string & name, const std::string & value) {
-#if defined(_WIN32)
-    _putenv_s(name.c_str(), value.c_str());
-#else
     if (value.empty()) {
         unsetenv(name.c_str());
     } else {
         setenv(name.c_str(), value.c_str(), 1);
     }
-#endif
 }
 
-#if !defined(_WIN32)
 static std::filesystem::path get_home_directory() {
     std::filesystem::path home = common_get_env("HOME");
     if (!home.empty()) {
@@ -930,40 +812,25 @@ static std::filesystem::path get_home_directory() {
     }
     return pw->pw_dir;
 }
-#endif
 
 std::filesystem::path fs_get_cache_directory() {
     std::filesystem::path cache_directory = common_get_env("NANO_CACHE");
     if (!cache_directory.empty()) {
         return cache_directory;
     }
-#if defined(_WIN32)
-    cache_directory = common_get_env("LOCALAPPDATA");
-    if (cache_directory.empty()) {
-        throw std::runtime_error("Failed to find %LOCALAPPDATA% directory");
-    }
-#else
     cache_directory = common_get_env("XDG_CACHE_HOME");
     if (cache_directory.empty()) {
         cache_directory = get_home_directory() / ".cache";
     }
-#endif
     return cache_directory / "nano";
 }
 
 static std::filesystem::path fs_get_config_root() {
     std::filesystem::path config_directory;
-#if defined(_WIN32)
-    config_directory = common_get_env("APPDATA");
-    if (config_directory.empty()) {
-        throw std::runtime_error("Failed to find %APPDATA% directory");
-    }
-#else
     config_directory = common_get_env("XDG_CONFIG_HOME");
     if (config_directory.empty()) {
         config_directory = get_home_directory() / ".config";
     }
-#endif
     return config_directory;
 }
 
@@ -980,15 +847,7 @@ std::filesystem::path fs_get_data_directory() {
     if (!data_directory.empty()) {
         return data_directory;
     }
-#if defined(_WIN32)
-    data_directory = common_get_env("LOCALAPPDATA");
-    if (data_directory.empty()) {
-        throw std::runtime_error("Failed to find %LOCALAPPDATA% directory");
-    }
-    return data_directory / "nano";
-#else
     return get_home_directory() / ".nano";
-#endif
 }
 
 std::filesystem::path fs_get_cache_file(const std::string & filename) {
@@ -1007,11 +866,7 @@ std::filesystem::path fs_get_cache_file(const std::string & filename) {
 //
 
 bool common_is_tty(FILE * file) {
-#if defined(_WIN32)
-    return _isatty(_fileno(file));
-#else
     return isatty(fileno(file));
-#endif
 }
 
 bool tty_can_use_colors() {
@@ -1035,16 +890,6 @@ bool tty_can_use_colors() {
 }
 
 bool tty_enable_ansi() {
-#if defined(_WIN32)
-    // a Windows console renders ANSI sequences only in virtual terminal mode, pipes and files take them as is
-    for (DWORD id : { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE }) {
-        HANDLE h    = GetStdHandle(id);
-        DWORD  mode = 0;
-        if (GetConsoleMode(h, &mode) && !SetConsoleMode(h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) {
-            return false;
-        }
-    }
-#endif
     return true;
 }
 
@@ -1427,7 +1272,6 @@ void common_memory::seq_add(nano_seq_id seq_id, nano_pos p0, nano_pos p1, nano_p
     }
 }
 
-#if defined(__linux__)
 // size of the MoE experts in all splits of a model, 0 if a file cannot be read
 static uint64_t common_model_experts_size(const std::string & path) {
     static const std::regex re_split("^(.+)-[0-9]{5}-of-([0-9]{5})\\.gguf$");
@@ -1509,7 +1353,6 @@ static void common_pin_cpu_moe_experts(common_params & params) {
         LOG_INF("%s: MoE cache: the experts use %s, the other CPU tensors stay mapped\n", __func__, ggml_backend_buft_name(host_buft));
     }
 }
-#endif
 
 struct nano_model_params common_model_params_to_nano(common_params & params) {
     auto mparams = nano_model_default_params();
@@ -1552,9 +1395,7 @@ struct nano_model_params common_model_params_to_nano(common_params & params) {
     if (params.tensor_buft_overrides.empty()) {
         mparams.tensor_buft_overrides = NULL;
     } else {
-#if defined(__linux__)
         common_pin_cpu_moe_experts(params);
-#endif
         GGML_ASSERT(params.tensor_buft_overrides.back().pattern == nullptr && "Tensor buffer overrides not terminated with empty pattern");
         mparams.tensor_buft_overrides = params.tensor_buft_overrides.data();
     }

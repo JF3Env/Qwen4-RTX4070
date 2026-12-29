@@ -1,4 +1,4 @@
-// Backends can keep the launches of a graph and run them again (command graphs of SYCL, CUDA graphs). These tests compute a graph until its launches are kept, then change something that the graph itself does not show: another graph uses the same weight, or needs more memory in the backend, a weight is freed and another one gets its address, or a weight gets new data. Each run must still be right.
+// Backends can keep the launches of a graph and run them again (CUDA graphs). These tests compute a graph until its launches are kept, then change something that the graph itself does not show: another graph uses the same weight, or needs more memory in the backend, a weight is freed and another one gets its address, or a weight gets new data. Each run must still be right.
 
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
@@ -464,12 +464,6 @@ static bool test_device(ggml_backend_dev_t dev) {
 }
 
 int main() {
-    // the SYCL backend keeps launches only with this setting
-#ifdef _WIN32
-    _putenv_s("GGML_SYCL_ENABLE_GRAPH", "1");
-#else
-    setenv("GGML_SYCL_ENABLE_GRAPH", "1", 1);
-#endif
     ggml_backend_load_all();
 
     bool ok = true;

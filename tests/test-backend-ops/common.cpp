@@ -464,15 +464,9 @@ bool output_format_from_str(const std::string & s, output_formats & format) {
 static std::string test_time_now() {
     time_t t = time(NULL);
     struct tm tm_buf;
-#ifdef _WIN32
-    if (gmtime_s(&tm_buf, &t) != 0) {
-        return "";
-    }
-#else
     if (gmtime_r(&t, &tm_buf) == nullptr) {
         return "";
     }
-#endif
     char buf[32];
     if (std::strftime(buf, sizeof(buf), "%FT%TZ", &tm_buf) == 0) {
         return "";

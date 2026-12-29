@@ -12,11 +12,7 @@
 #include "ggml-quants.h"
 
 
-#if defined(_MSC_VER) || defined(__MINGW32__)
-#include <malloc.h> // using malloc.h with MSC/MINGW
-#else
 #include <alloca.h>
-#endif
 
 #include <assert.h>
 #include <errno.h>
@@ -31,59 +27,27 @@
 #include <limits.h>
 #include <stdarg.h>
 #include <signal.h>
-#if defined(__gnu_linux__)
 #include <syscall.h>
-#endif
 
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-    #define NOMINMAX
-#endif
-#include <windows.h>
-#endif
 
 #define UNUSED GGML_UNUSED
 
 static_assert(GGML_VERSION_MAJOR == 1, "major version update requires attending to all [TAG_GGML_VERSION_MAJOR_UPDATE] tags");
 
 uint64_t ggml_graph_next_uid(void) {
-#ifdef _MSC_VER
-#if defined(_WIN32)
-    static volatile LONG counter = 1;
-    return (uint64_t) InterlockedIncrement(&counter) - 1;
-#else
-    static volatile long long counter = 1;
-    return (uint64_t) _InterlockedIncrement64(&counter) - 1;
-#endif
-#else
     static uint64_t counter = 1;
     return __atomic_fetch_add(&counter, 1, __ATOMIC_RELAXED);
-#endif
 }
 
 // Needed for ggml_fp32_to_bf16_row()
-#if defined(__AVX512BF16__)
-#if defined(_MSC_VER) && !defined(__clang__)
-#define m512i(p) p
-#else
-#include <immintrin.h>
-#define m512i(p) (__m512i)(p)
-#endif // defined(_MSC_VER) && !defined(__clang__)
-#endif // defined(__AVX512BF16__)
-
-#ifdef __linux__
 
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#if defined(__linux__)
 #include <sys/prctl.h>
-#endif
 
-#if defined(__linux__) && defined(__GLIBC__)
+#if defined(__GLIBC__)
 #include <execinfo.h>
 static void ggml_print_backtrace_symbols(void) {
     void * trace[100];
@@ -101,7 +65,6 @@ void ggml_print_backtrace(void) {
     if (GGML_NO_BACKTRACE) {
         return;
     }
-#if defined(__linux__)
     FILE * f = fopen("/proc/self/status", "r");
     size_t size = 0;
     char * line = NULL;
@@ -119,23 +82,18 @@ void ggml_print_backtrace(void) {
     fclose(f);
     int lock[2] = { -1, -1 };
     (void) !pipe(lock); // Don't start gdb until after PR_SET_PTRACER
-#endif
     const int parent_pid = getpid();
     const int child_pid = fork();
     if (child_pid < 0) { // error
-#if defined(__linux__)
         close(lock[1]);
         close(lock[0]);
-#endif
         return;
     } else if (child_pid == 0) { // child
         char attach[32];
         snprintf(attach, sizeof(attach), "attach %d", parent_pid);
-#if defined(__linux__)
         close(lock[1]);
         (void) !read(lock[0], lock, 1);
         close(lock[0]);
-#endif
         // try gdb
         execlp("gdb", "gdb", "--batch",
             "-ex", "set style enabled on",
@@ -154,19 +112,12 @@ void ggml_print_backtrace(void) {
         ggml_print_backtrace_symbols();
         _Exit(0);
     } else { // parent
-#if defined(__linux__)
         prctl(PR_SET_PTRACER, child_pid);
         close(lock[1]);
         close(lock[0]);
-#endif
         waitpid(child_pid, NULL, 0);
     }
 }
-#else
-void ggml_print_backtrace(void) {
-    // platform not supported
-}
-#endif
 
 static ggml_abort_callback_t g_abort_callback = NULL;
 
@@ -263,9 +214,6 @@ void ggml_log_callback_default(enum ggml_log_level level, const char * text, voi
 void * ggml_aligned_malloc(size_t size) {
     const int alignment = 64;
 
-#if defined(_MSC_VER) || defined(__MINGW32__)
-    return _aligned_malloc(size, alignment);
-#else
     if (size == 0) {
         GGML_LOG_WARN("Behavior may be unexpected when allocating 0 bytes for ggml_aligned_malloc!\n");
         return NULL;
@@ -287,16 +235,11 @@ void * ggml_aligned_malloc(size_t size) {
         return NULL;
     }
     return aligned_memory;
-#endif
 }
 
 void ggml_aligned_free(void * ptr, size_t size) {
     GGML_UNUSED(size);
-#if defined(_MSC_VER) || defined(__MINGW32__)
-    _aligned_free(ptr);
-#else
     free(ptr);
-#endif
 }
 
 
@@ -389,15 +332,6 @@ void ggml_fp32_to_bf16_row_ref(const float * x, ggml_bf16_t * y, int64_t n) {
 
 void ggml_fp32_to_bf16_row(const float * x, ggml_bf16_t * y, int64_t n) {
     int64_t i = 0;
-#if defined(__AVX512BF16__)
-  // subnormals are flushed to zero on this platform
-  for (; i + 32 <= n; i += 32) {
-        _mm512_storeu_si512(
-            (__m512i *)(y + i),
-            m512i(_mm512_cvtne2ps_pbh(_mm512_loadu_ps(x + i + 16),
-                                _mm512_loadu_ps(x + i))));
-  }
-#endif
     for (; i < n; i++) {
         y[i] = GGML_FP32_TO_BF16(x[i]);
     }
@@ -419,37 +353,6 @@ const char * ggml_commit(void) {
 // timing
 //
 
-#if defined(_MSC_VER) || defined(__MINGW32__)
-static int64_t timer_freq, timer_start;
-static BOOL CALLBACK ggml_time_init_once(PINIT_ONCE once, PVOID param, PVOID *ctx) {
-    UNUSED(once);
-    UNUSED(param);
-    UNUSED(ctx);
-
-    LARGE_INTEGER t;
-    QueryPerformanceFrequency(&t);
-    timer_freq = t.QuadPart;
-
-    QueryPerformanceCounter(&t);
-    timer_start = t.QuadPart;
-
-    return TRUE;
-}
-void ggml_time_init(void) {
-    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
-    InitOnceExecuteOnce(&once, ggml_time_init_once, NULL, NULL);
-}
-int64_t ggml_time_ms(void) {
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return (int64_t) (((double) (t.QuadPart - timer_start) / timer_freq) * 1000);
-}
-int64_t ggml_time_us(void) {
-    LARGE_INTEGER t;
-    QueryPerformanceCounter(&t);
-    return (int64_t) (((double) (t.QuadPart - timer_start) / timer_freq) * 1000000);
-}
-#else
 void ggml_time_init(void) {}
 int64_t ggml_time_ms(void) {
     struct timespec ts;
@@ -462,7 +365,6 @@ int64_t ggml_time_us(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec*1000000 + (int64_t)ts.tv_nsec/1000;
 }
-#endif
 
 int64_t ggml_cycles(void) {
     return clock();
@@ -476,48 +378,8 @@ int64_t ggml_cycles_per_ms(void) {
 // cross-platform UTF-8 file paths
 //
 
-#ifdef _WIN32
-static wchar_t * ggml_mbstowcs(const char * mbs) {
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, mbs, -1, NULL, 0);
-    if (!wlen) {
-        errno = EINVAL;
-        return NULL;
-    }
-
-    wchar_t * wbuf = GGML_MALLOC(wlen * sizeof(wchar_t));
-    wlen = MultiByteToWideChar(CP_UTF8, 0, mbs, -1, wbuf, wlen);
-    if (!wlen) {
-        GGML_FREE(wbuf);
-        errno = EINVAL;
-        return NULL;
-    }
-
-    return wbuf;
-}
-#endif
-
 FILE * ggml_fopen(const char * fname, const char * mode) {
-#ifdef _WIN32
-    FILE * file = NULL;
-
-    // convert fname (UTF-8)
-    wchar_t * wfname = ggml_mbstowcs(fname);
-    if (wfname) {
-        // convert mode (UTF-8)
-        wchar_t * wmode = ggml_mbstowcs(mode);
-        if (wmode) {
-            // open file
-            file = _wfopen(wfname, wmode);
-            GGML_FREE(wmode);
-        }
-
-        GGML_FREE(wfname);
-    }
-
-    return file;
-#else
     return fopen(fname, mode);
-#endif
 
 }
 

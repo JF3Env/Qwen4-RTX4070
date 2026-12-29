@@ -46,10 +46,6 @@ struct soft_max_params {
 
 // When ncols_template == 0 the bounds for the loops in this function are not known and can't be unrolled.
 // As we want to keep pragma unroll for all other cases we suppress the clang transformation warning here.
-#ifdef __clang__
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wpass-failed"
-#endif // __clang__
 template <bool use_shared, int ncols_template, int block_size_template, typename T>
 static __global__ void soft_max_f32(
         const float * x, const T * mask, const float * sinks, float * dst, const soft_max_params p) {
@@ -361,10 +357,6 @@ static __device__ void soft_max_f32_parallelize_cols_single_row(const float * __
         }
     }
 }
-
-#ifdef __clang__
-#pragma clang diagnostic pop
-#endif // __clang__
 
 template<int... Ns, typename T>
 static void launch_soft_max_kernels(const float * x, const T * mask, const float * sinks, float * dst,

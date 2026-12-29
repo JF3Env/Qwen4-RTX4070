@@ -1,39 +1,15 @@
 #pragma once
 
 #ifdef GGML_SHARED
-#    if defined(_WIN32) && !defined(__MINGW32__) && !defined(GGML_IS_DEVICE_COMPILE)
-#        ifdef GGML_BUILD
-#            define GGML_API __declspec(dllexport) extern
-#        else
-#            define GGML_API __declspec(dllimport) extern
-#        endif
-#    else
 #        define GGML_API __attribute__ ((visibility ("default"))) extern
-#    endif
 #else
 #    define GGML_API extern
 #endif
 
 // TODO: support for clang
-#ifdef __GNUC__
 #    define GGML_DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
-#elif defined(_MSC_VER)
-#    define GGML_DEPRECATED(func, hint) __declspec(deprecated(hint)) func
-#else
-#    define GGML_DEPRECATED(func, hint) func
-#endif
 
-#ifndef __GNUC__
-#    define GGML_ATTRIBUTE_FORMAT(...)
-#elif defined(__MINGW32__) && !defined(__clang__)
-#    define GGML_ATTRIBUTE_FORMAT(...) __attribute__((format(gnu_printf, __VA_ARGS__)))
-#else
 #    define GGML_ATTRIBUTE_FORMAT(...) __attribute__((format(printf, __VA_ARGS__)))
-#endif
-
-#if defined(_WIN32) && !defined(_WIN32_WINNT)
-#    define _WIN32_WINNT 0x0A00
-#endif
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -90,18 +66,12 @@ __host__ __device__ constexpr inline void ggml_unused_vars_impl(Args&&...) noexc
 
 #ifndef NDEBUG
 #   define GGML_UNREACHABLE() do { fprintf(stderr, "statement should be unreachable\n"); abort(); } while(0)
-#elif defined(__GNUC__)
-#   define GGML_UNREACHABLE() __builtin_unreachable()
-#elif defined(_MSC_VER)
-#   define GGML_UNREACHABLE() __assume(0)
 #else
-#   define GGML_UNREACHABLE() ((void) 0)
+#   define GGML_UNREACHABLE() __builtin_unreachable()
 #endif
 
 #ifdef __cplusplus
 #   define GGML_NORETURN [[noreturn]]
-#elif defined(_MSC_VER)
-#   define GGML_NORETURN __declspec(noreturn)
 #else
 #   define GGML_NORETURN _Noreturn
 #endif
@@ -2310,21 +2280,9 @@ extern "C" {
 
 #ifdef __cplusplus
     // restrict not standard in C++
-#    if defined(__GNUC__)
 #        define GGML_RESTRICT __restrict__
-#    elif defined(__clang__)
-#        define GGML_RESTRICT __restrict
-#    elif defined(_MSC_VER)
-#        define GGML_RESTRICT __restrict
-#    else
-#        define GGML_RESTRICT
-#    endif
 #else
-#    if defined (_MSC_VER) && (__STDC_VERSION__ < 201112L)
-#        define GGML_RESTRICT __restrict
-#    else
 #        define GGML_RESTRICT restrict
-#    endif
 #endif
     typedef void (*ggml_to_float_t)  (const void  * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
     typedef void (*ggml_from_float_t)(const float * GGML_RESTRICT x, void  * GGML_RESTRICT y, int64_t k);

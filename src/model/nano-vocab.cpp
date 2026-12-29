@@ -2711,20 +2711,9 @@ void nano_vocab::impl::load(nano_model_loader & ml, const LLM_KV & kv) {
                     throw std::runtime_error("precompiled_charsmap too small for xcda_blob_size header!");
                 }
                 uint32_t * xcda_blob_size = (uint32_t *) &precompiled_charsmap[0];
-#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-                *xcda_blob_size = __builtin_bswap32(*xcda_blob_size);
-#endif
                 if (*xcda_blob_size + sizeof(uint32_t) >= precompiled_charsmap.size()) {
                     throw std::runtime_error("Index out of array bounds in precompiled charsmap!");
                 }
-#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-                // correct endianness of data in precompiled_charsmap binary blob
-                size_t xcda_array_size = *xcda_blob_size / sizeof(uint32_t);
-                uint32_t * xcda_array = (uint32_t *) &precompiled_charsmap[sizeof(uint32_t)];
-                for (size_t i = 0; i < xcda_array_size; ++i) {
-                    xcda_array[i] = __builtin_bswap32(xcda_array[i]);
-                }
-#endif
             }
         } else if (tokenizer_model == "rwkv") {
             type = NANO_VOCAB_TYPE_RWKV;

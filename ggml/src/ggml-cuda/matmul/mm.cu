@@ -204,8 +204,6 @@ static bool ggml_cuda_mul_mat_cublas_impl(ggml_backend_cuda_context & ctx, const
 
     bool scale_alpha = false;
     // a per-tensor weight scale is passed as alpha in device memory if the GEMM takes F32 scalars
-    // NVIDIA only: the HIP and MUSA headers do not map the pointer mode, and it is not tested there
-    // HGGC does not support device scalars
     const ggml_tensor * scale = ggml_get_src_scale(dst, 0);
     ggml_cuda_pool_alloc<float> beta_dev(ctx.pool());
     if (scale != nullptr && ggml_nelements(scale) == 1 && cu_compute_type == CUBLAS_COMPUTE_32F) {

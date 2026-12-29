@@ -954,11 +954,6 @@ static const ggml_type other_types[] = {
     GGML_TYPE_BF16,
 };
 
-#ifdef _MSC_VER
-// Workaround long compile time with msvc
-#pragma optimize("", off)
-#endif
-
 void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     // tiny inner dimension, e.g. NemoChonk hyper-connection read [3,1], mix [3,3], write [1,3]
     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
@@ -2043,9 +2038,6 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         }
     }
 }
-#ifdef _MSC_VER
-#pragma optimize("", on)
-#endif
 
 void add_perf_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     // NemoChonk hyper-connection shapes: n = n_embd (3072) x n_tokens (1 = decode, 512 = one prefill ubatch)

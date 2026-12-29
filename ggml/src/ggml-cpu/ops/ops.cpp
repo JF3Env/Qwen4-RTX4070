@@ -6080,10 +6080,6 @@ static void ggml_compute_forward_flash_attn_ext_f16(
                                 k_can_to_float &&
                                 v_can_to_float &&
                                 neq1 >= Q_TILE_SZ);
-#if defined(GGML_SIMD) && !defined(__x86_64__) && !defined(_M_X64)
-        const int64_t f32_epr = GGML_F32_EPR;
-        use_tiled &= (DV % f32_epr == 0);
-#endif
         int current_chunk = ith;
 
         while (current_chunk < nchunk) {

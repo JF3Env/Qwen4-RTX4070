@@ -24,47 +24,20 @@
 #include <iostream>
 #include <thread>
 
-#ifdef _WIN32
-// windows.h defines min and max as macros, which breaks std::min and std::max
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#   define NOMINMAX
-#endif
-#include <windows.h>
-#include <io.h>
-#else
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
-#endif
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#   define NOMINMAX
-#endif
-#include <windows.h>
-#else
 #include <unistd.h>
-#endif
 
 std::filesystem::path get_server_exec_path() {
-#if defined(_WIN32)
-    wchar_t buf[32768] = { 0 };  // Large buffer to handle long paths
-    DWORD len = GetModuleFileNameW(nullptr, buf, _countof(buf));
-    if (len == 0 || len >= _countof(buf)) {
-        throw std::runtime_error("GetModuleFileNameW failed or path too long");
-    }
-    return std::filesystem::path(buf);
-#else
     char path[FILENAME_MAX];
     ssize_t count = readlink("/proc/self/exe", path, FILENAME_MAX);
     if (count <= 0) {
         throw std::runtime_error("failed to resolve /proc/self/exe");
     }
     return std::filesystem::path(std::string(path, count));
-#endif
 }
 
 json format_error_response(const std::string & message, const enum error_type type) {

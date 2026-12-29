@@ -3048,11 +3048,6 @@ struct test_falcon : public test_llm {
     }
 };
 
-#ifdef _MSC_VER
-// Workaround long compile time with msvc
-#pragma optimize("", off)
-#endif
-
 void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) {
 
     // unary ops
@@ -3953,9 +3948,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
 
 
 }
-#ifdef _MSC_VER
-#pragma optimize("", on)
-#endif
 
 void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) {
 

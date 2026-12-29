@@ -756,11 +756,7 @@ static std::vector<std::string> parse_csv_row(const std::string& input) {
 }
 
 // skip optimization here to reduce compile time, especially with ASan
-#if defined(__clang__)
-__attribute__((optnone))
-#elif defined(__GNUC__)
 __attribute__((optimize("O0")))
-#endif
 common_params_context common_params_parser_init(common_params & params, nano_example ex, void(*print_usage)(int, char **)) {
     // per-example default params
     // we define here to make sure it's included in nano-gen-docs
