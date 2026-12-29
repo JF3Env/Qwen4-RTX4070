@@ -43,7 +43,7 @@ static std::string peak_source(const std::string & source, size_t pos, size_t ma
     return output;
 }
 
-static std::string fmt_error_with_source(const std::string & tag, const std::string & msg, const std::string & source, size_t pos) {
+static inline std::string fmt_error_with_source(const std::string & tag, const std::string & msg, const std::string & source, size_t pos) {
     std::ostringstream oss;
     oss << tag << ": " << msg << "\n";
     oss << peak_source(source, pos);

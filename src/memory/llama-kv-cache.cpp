@@ -20,10 +20,6 @@
 #include <unistd.h>
 #endif
 
-static bool ggml_is_power_of_2(int n) {
-    return (n & (n - 1)) == 0;
-}
-
 // orthonormal Walsh-Hadamard rotation matrix
 // note: res^2 == I
 static void ggml_gen_hadamard(ggml_tensor * tensor) {
@@ -31,7 +27,7 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
 
     const int n = tensor->ne[0];
 
-    assert(ggml_is_power_of_2(n));
+    assert((n & (n - 1)) == 0);
     assert(tensor->ne[1] == n);
     assert(tensor->ne[2] == 1);
     assert(tensor->ne[3] == 1);

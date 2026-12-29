@@ -38,11 +38,6 @@ static void test_until_common_prefix(testing & t);
 static void test_after_common_suffix_basic(testing & t);
 static void test_after_common_suffix(testing & t);
 
-static void test_analyze_tool_call_pure_json(testing & t);
-static void test_analyze_tool_call_function_name_markers(testing & t);
-static void test_analyze_tool_call_full_markers(testing & t);
-static void test_analyze_tool_call_edge_cases(testing & t);
-
 static void test_compare_variants_basic(testing & t);
 static void test_compare_variants_messages_modifier(testing & t);
 static void test_compare_variants_tools_modifier(testing & t);

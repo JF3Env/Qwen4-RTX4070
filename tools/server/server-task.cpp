@@ -234,11 +234,6 @@ json result_prompt_progress::to_json() const {
     };
 }
 
-static std::string string_lstrip_space(const std::string & str) {
-    const size_t start = str.find_first_not_of(" \t\n\r");
-    return start == std::string::npos ? std::string() : str.substr(start);
-}
-
 // Preserve the documented /completion stop_type values. Responses maps the detailed causes separately.
 static inline std::string stop_type_to_str(stop_type type) {
     switch (type) {

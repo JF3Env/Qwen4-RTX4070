@@ -97,10 +97,6 @@ struct buffer_address {
 
 static const struct buffer_address GGML_BUFFER_ADDRESS_INVALID = { -1, SIZE_MAX };
 
-static bool ggml_buffer_address_less(struct buffer_address a, struct buffer_address b) {
-    return a.chunk != b.chunk ? a.chunk < b.chunk : a.offset < b.offset;
-}
-
 struct free_block {
     size_t offset;
     size_t size;

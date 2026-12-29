@@ -428,13 +428,9 @@ struct common_params {
     std::set<std::string> model_tags;      // model tags (informational, not used for routing)              // NOLINT
     std::string prompt               = "";                                                                  // NOLINT
     std::string system_prompt        = "";                                                                  // NOLINT
-    std::string prompt_file          = ""; // store the external prompt file name                           // NOLINT
-    std::string input_prefix         = ""; // string to prefix user inputs with                             // NOLINT
-    std::string input_suffix         = ""; // string to suffix user inputs with                             // NOLINT
     std::string logits_file          = ""; // file for saving *all* logits                                  // NOLINT
     std::string path_prompts_log_dir = ""; // directory with logged prompts                                 // NOLINT
 
-    std::vector<std::string> in_files;   // all input files
     std::vector<std::string> antiprompt; // strings upon which more user input is prompted (a.k.a. reverse prompts)
     std::vector<llama_model_kv_override> kv_overrides;
     std::vector<llama_model_tensor_buft_override> tensor_buft_overrides;
@@ -461,7 +457,6 @@ struct common_params {
     bool usage             = false; // print usage
     bool completion        = false; // print source-able completion script
     bool special           = false; // enable special token output
-    bool interactive       = false; // interactive mode
 
     bool escape            = true;  // escape "\n", "\r", "\t", "\'", "\"", and "\\"
     bool cont_batching     = true;  // insert new sequences for decoding on-the-fly
@@ -489,7 +484,6 @@ struct common_params {
 
     // embedding
     bool embedding         = false; // get only sentence embedding
-    int32_t embd_normalize = 2;     // normalisation for embeddings (-1=none, 0=max absolute int16, 1=taxicab, 2=euclidean, >2=p-norm)
     std::string embd_out   = "";    // empty = default, "array" = [[],[]...], "json" = openai style, "json+" = same "json" + cosine similarity matrix
 
     // server params
@@ -507,7 +501,6 @@ struct common_params {
     int32_t kv_unified_per_slot = 0;     // max context per parallel slot; 0 = unset
     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
-    bool    cache_ram_explicit  = false; // set by --cache-ram
 
     std::string api_prefix    = "";                                                                         // NOLINT
     std::string chat_template = "";                                                                         // NOLINT
@@ -519,7 +512,6 @@ struct common_params {
     std::string cors_methods = "GET, POST, DELETE, OPTIONS";
     std::string cors_headers = "*";
     bool cors_credentials = true;
-    bool cors_origins_explicit = false; // for --agent option
 
     bool prompt_hints = true;
     bool force_pure_content_parser = false;
@@ -547,8 +539,6 @@ struct common_params {
     float slot_prompt_similarity = 0.1f;
 
     int32_t chunk_size = 64; // chunk size for context embedding
-
-    bool spm_infill = false; // suffix/prefix/middle pattern for infill
 
     // common params
     // optional callback for model loading progress and cancellation:
@@ -975,8 +965,6 @@ std::string common_detokenize(
 //
 
 // TODO: replace embd_norm with an enum
-void common_embd_normalize(const float * inp, float * out, int n, int embd_norm);
-
 float common_embd_similarity_cos(const float * embd1, const float * embd2, int n);
 
 //

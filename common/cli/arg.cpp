@@ -229,13 +229,6 @@ static void parse_tensor_buffer_overrides(const std::string & value, std::vector
     }
 }
 
-static std::string clean_file_name(const std::string & fname) {
-    std::string clean_fname = fname;
-    string_replace_all(clean_fname, "\\", "_");
-    string_replace_all(clean_fname, "/", "_");
-    return clean_fname;
-}
-
 const std::vector<ggml_type> kv_cache_types = {
     GGML_TYPE_F32,
     GGML_TYPE_F16,
@@ -1031,7 +1024,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             "[(more info)](https://github.com/ggml-org/llama.cpp/pull/16391)", params.cache_ram_mib),
         [](common_params & params, int value) {
             params.cache_ram_mib = value;
-            params.cache_ram_explicit = true;
         }
     ).set_env("LLAMA_ARG_CACHE_RAM").set_examples({LLAMA_EXAMPLE_SERVER}));
 
@@ -1126,8 +1118,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "a file containing the prompt (default: none)",
         [](common_params & params, const std::string & value) {
             params.prompt = read_file(value);
-            // store the external file name in params
-            params.prompt_file = value;
             if (!params.prompt.empty() && params.prompt.back() == '\n') {
                 params.prompt.pop_back();
             }
@@ -1142,8 +1132,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (!file) {
                 throw std::runtime_error(string_format("error: failed to open file '%s'\n", value.c_str()));
             }
-            // store the external file name in params
-            params.prompt_file = value;
             std::ostringstream ss;
             ss << file.rdbuf();
             params.prompt = ss.str();
@@ -1184,17 +1172,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.warmup = value;
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY}));
-
-    add_opt(common_arg(
-        {"--spm-infill"},
-        string_format(
-            "use Suffix/Prefix/Middle pattern for infill (instead of Prefix/Suffix/Middle) as some models prefer this. (default: %s)",
-            params.spm_infill ? "enabled" : "disabled"
-        ),
-        [](common_params & params) {
-            params.spm_infill = true;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--samplers"}, "SAMPLERS",
@@ -2056,14 +2033,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ).set_env("LLAMA_ARG_SHARD"));
 
     add_opt(common_arg(
-        {"--embd-normalize"}, "N",
-        string_format("normalisation for embeddings (default: %d) (-1=none, 0=max absolute int16, 1=taxicab, 2=euclidean, >2=p-norm)", params.embd_normalize),
-        [](common_params & params, int value) {
-            params.embd_normalize = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
         {"--host"}, "HOST",
         string_format("IP addresses to listen on, comma-separated, or UNIX socket paths ending in .sock; with multiple TCP addresses, :: binds IPv6 only; overlapping addresses result in undefined behavior (default: %s)", params.hostnames[0].c_str()),
         [](common_params & params, const std::string & value) {
@@ -2104,7 +2073,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         params.cors_origins.c_str()),
         [](common_params & params, const std::string & value) {
             params.cors_origins = value;
-            params.cors_origins_explicit = true;
         }
     ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CORS_ORIGINS"));
 

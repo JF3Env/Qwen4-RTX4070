@@ -534,9 +534,6 @@ bool ggml_is_numa(void) {
     return g_state.numa.n_nodes > 1;
 }
 
-
-static void ggml_init_riscv_arch_features(void) {}
-
 struct ggml_tensor * ggml_new_i32(struct ggml_context * ctx, int32_t value) {
     GGML_ASSERT(!ggml_get_no_alloc(ctx));
 
@@ -2070,8 +2067,6 @@ static int ggml_get_n_tasks(struct ggml_tensor * node, int n_threads) {
 
     return n_tasks;
 }
-
-static thread_ret_t ggml_graph_compute_secondary_thread(void* data);
 
 #if defined(_WIN32)
 #include "windows.h"

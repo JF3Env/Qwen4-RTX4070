@@ -55,26 +55,6 @@ server_http_context::~server_http_context() {
     }
 }
 
-static void log_server_request(const httplib::Request & req, const httplib::Response & res) {
-    // skip logging requests that are regularly sent, to avoid log spam
-    if (req.path == "/health"
-        || req.path == "/v1/health"
-        || req.path == "/models"
-        || req.path == "/v1/models"
-        || req.path == "/props"
-        || req.path == "/metrics"
-    ) {
-        return;
-    }
-
-    // reminder: this function is not covered by httplib's exception handler; if someone does more complicated stuff, think about wrapping it in try-catch
-
-    SRV_TRC("done request: %s %s %s %d\n", req.method.c_str(), req.path.c_str(), req.remote_addr.c_str(), res.status);
-
-    SRV_DBG("request:  %s\n", req.body.c_str());
-    SRV_DBG("response: %s\n", res.body.c_str());
-}
-
 static std::string ascii_lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
     return s;
