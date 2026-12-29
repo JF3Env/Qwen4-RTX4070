@@ -3,7 +3,6 @@
 #include "nano-impl.h"
 #include "nano-version.h"
 
-#include "nano-chat.h"
 #include "nano-context.h"
 #include "nano-mmap.h"
 #include "nano-vocab.h"
@@ -327,41 +326,6 @@ struct nano_model * nano_model_load_from_splits(
         splits.push_back(paths[i]);
     }
     return nano_model_load_from_file_impl(nullptr, nullptr, nullptr, splits.front(), splits, /*file*/ nullptr, params);
-}
-
-//
-// chat templates
-//
-
-int32_t nano_chat_apply_template(
-                              const char * tmpl,
-         const struct nano_chat_message * chat,
-                                  size_t   n_msg,
-                                    bool   add_ass,
-                                    char * buf,
-                                 int32_t   length) {
-    const std::string curr_tmpl(tmpl == nullptr ? "chatml" : tmpl);
-
-    // format the chat to string
-    std::vector<const nano_chat_message *> chat_vec;
-    chat_vec.resize(n_msg);
-    for (size_t i = 0; i < n_msg; i++) {
-        chat_vec[i] = &chat[i];
-    }
-
-    std::string formatted_chat;
-    llm_chat_template detected_tmpl = llm_chat_detect_template(curr_tmpl);
-    if (detected_tmpl == LLM_CHAT_TEMPLATE_UNKNOWN) {
-        return -1;
-    }
-    int32_t res = llm_chat_apply_template(detected_tmpl, chat_vec, formatted_chat, add_ass);
-    if (res < 0) {
-        return res;
-    }
-    if (buf && length > 0) {
-        strncpy(buf, formatted_chat.c_str(), length);
-    }
-    return res;
 }
 
 //

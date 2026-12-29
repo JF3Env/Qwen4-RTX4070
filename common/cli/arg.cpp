@@ -626,18 +626,6 @@ bool common_params_parse(int argc, char ** argv, common_params & params, nano_ex
     return true;
 }
 
-static std::string list_builtin_chat_templates() {
-    std::vector<const char *> supported_tmpl;
-    int32_t res = nano_chat_builtin_templates(nullptr, 0);
-    supported_tmpl.resize(res);
-    res = nano_chat_builtin_templates(supported_tmpl.data(), supported_tmpl.size());
-    std::ostringstream msg;
-    for (auto & tmpl : supported_tmpl) {
-        msg << tmpl << (&tmpl == &supported_tmpl.back() ? "" : ", ");
-    }
-    return msg.str();
-}
-
 bool common_arg_utils::is_truthy(const std::string & value) {
     return value == "on" || value == "enabled" || value == "true" || value == "1";
 }
@@ -2184,12 +2172,8 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
 
     add_opt(common_arg(
         {"--chat-template"}, "JINJA_TEMPLATE",
-        string_format(
-            "set custom jinja chat template (default: template taken from model's metadata)\n"
-            "if suffix/prefix are specified, template will be disabled\n"
-            "only commonly used templates are accepted (unless --jinja is set before this flag):\n"
-            "list of built-in templates:\n%s", list_builtin_chat_templates().c_str()
-        ),
+        "set custom jinja chat template (default: template taken from model's metadata)\n"
+        "if suffix/prefix are specified, template will be disabled",
         [](common_params & params, const std::string & value) {
             params.chat_template = value;
         }
@@ -2197,12 +2181,8 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
 
     add_opt(common_arg(
         {"--chat-template-file"}, "JINJA_TEMPLATE_FILE",
-        string_format(
-            "set custom jinja chat template file (default: template taken from model's metadata)\n"
-            "if suffix/prefix are specified, template will be disabled\n"
-            "only commonly used templates are accepted (unless --jinja is set before this flag):\n"
-            "list of built-in templates:\n%s", list_builtin_chat_templates().c_str()
-        ),
+        "set custom jinja chat template file (default: template taken from model's metadata)\n"
+        "if suffix/prefix are specified, template will be disabled",
         [](common_params & params, const std::string & value) {
             params.chat_template = read_file(value);
         }

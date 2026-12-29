@@ -60,11 +60,6 @@ add_library(${TARGET}
     cli/common.h
     cli/log.cpp
     cli/log.h
-    chat/chat-auto-parser-generator.cpp
-    chat/chat-auto-parser-helpers.cpp
-    chat/chat-auto-parser-helpers.h
-    chat/chat-auto-parser.h
-    chat/chat-diff-analyzer.cpp
     chat/chat-peg-parser.cpp
     chat/chat-peg-parser.h
     chat/chat.cpp

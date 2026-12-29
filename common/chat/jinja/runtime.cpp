@@ -11,13 +11,7 @@
 
 #define FILENAME "jinja-runtime"
 
-bool g_jinja_debug = false;
-
 namespace jinja {
-
-void enable_debug(bool enable) {
-    g_jinja_debug = enable;
-}
 
 static value_string exec_statements(const statements & stmts, context & ctx) {
     auto result = mk_val<value_array>();

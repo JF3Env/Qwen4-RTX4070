@@ -12,7 +12,7 @@
 
 #define JJ_DEBUG(msg, ...)  do { if (g_jinja_debug) printf("%s:%-3d : " msg "\n", FILENAME, __LINE__, __VA_ARGS__); } while (0)
 
-extern bool g_jinja_debug;
+inline constexpr bool g_jinja_debug = false;
 
 namespace jinja {
 
@@ -43,9 +43,6 @@ const T * cast_stmt(const statement_ptr & ptr) {
 }
 // End Helpers
 
-
-// not thread-safe
-void enable_debug(bool enable);
 
 // for visiting AST nodes
 // function signature: void(bool is_leaf, const statement * node, pair of <label, children>)

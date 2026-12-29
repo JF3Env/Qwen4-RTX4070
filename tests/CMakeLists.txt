@@ -113,7 +113,6 @@ nano_build_and_test(test-jinja.cpp LABEL behavior)
 nano_build_and_test(test-json-schema.cpp LABEL behavior)
 nano_build_and_test(test-json-schema-to-grammar.cpp LABEL behavior)
 nano_build_and_test(test-chat-peg-parser.cpp peg-parser/simple-tokenize.cpp LABEL behavior)
-nano_build_and_test(test-chat-auto-parser.cpp LABEL behavior WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 nano_build_and_test(
     test-peg-parser.cpp
     peg-parser/simple-tokenize.cpp

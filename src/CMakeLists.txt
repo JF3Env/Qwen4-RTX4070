@@ -10,7 +10,6 @@ file(GLOB NANO_MODELS_SOURCES "models/*.cpp")
 
 set(NANO_CORE_SOURCES
     model/nano-arch.cpp
-    model/nano-chat.cpp
     model/nano-hparams.cpp
     model/nano-mmap.cpp
     model/nano-model-loader.cpp

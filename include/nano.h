@@ -429,12 +429,6 @@ extern "C" {
         bool no_perf; // whether to measure performance timings
     } nano_sampler_chain_params;
 
-    // used in chat template
-    typedef struct nano_chat_message {
-        const char * role;
-        const char * content;
-    } nano_chat_message;
-
     NANO_API const char * nano_version(void);
 
     // Helpers for getting default parameters
@@ -1012,27 +1006,6 @@ extern "C" {
     //
     // Chat templates
     //
-
-    /// Apply chat template. Inspired by hf apply_chat_template() on python.
-    ///
-    /// NOTE: This function does not use a jinja parser. It only support a pre-defined list of template. See more: upstream
-    /// @param tmpl A Jinja template to use for this chat.
-    /// @param chat Pointer to a list of multiple nano_chat_message
-    /// @param n_msg Number of nano_chat_message in this chat
-    /// @param add_ass Whether to end the prompt with the token(s) that indicate the start of an assistant message.
-    /// @param buf A buffer to hold the output formatted prompt. The recommended alloc size is 2 * (total number of characters of all messages)
-    /// @param length The size of the allocated buffer
-    /// @return The total number of bytes of the formatted prompt. If is it larger than the size of buffer, you may need to re-alloc it and then re-apply the template.
-    NANO_API int32_t nano_chat_apply_template(
-                            const char * tmpl,
-       const struct nano_chat_message * chat,
-                                size_t   n_msg,
-                                  bool   add_ass,
-                                  char * buf,
-                               int32_t   length);
-
-    // Get list of built-in chat templates
-    NANO_API int32_t nano_chat_builtin_templates(const char ** output, size_t len);
 
     //
     // Sampling API

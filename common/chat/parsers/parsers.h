@@ -1,8 +1,6 @@
 #pragma once
 
 #include "chat.h"
-#include "chat-auto-parser.h"
-#include "chat-auto-parser-helpers.h"
 #include "chat-peg-parser.h"
 #include "common.h"
 #include "ggml.h"

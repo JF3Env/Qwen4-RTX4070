@@ -1,7 +1,5 @@
 #include "chat.h"
 
-#include "chat-auto-parser-helpers.h"
-#include "chat-auto-parser.h"
 #include "chat-peg-parser.h"
 #include "common.h"
 #include "ggml.h"
@@ -709,29 +707,25 @@ common_chat_continuation common_chat_continuation_parse(const common_json & valu
 }
 
 bool common_chat_verify_template(const std::string & tmpl, bool use_jinja) {
-    if (use_jinja) {
-        try {
-            common_chat_msg msg;
-            msg.role    = "user";
-            msg.content = "test";
-
-            auto tmpls = common_chat_templates_init(/* model= */ nullptr, tmpl);
-
-            common_chat_templates_inputs inputs;
-            inputs.messages = { msg };
-
-            common_chat_templates_apply(tmpls.get(), inputs);
-            return true;
-        } catch (const std::exception & e) {
-            LOG_ERR("%s: failed to apply template: %s\n", __func__, e.what());
-            return false;
-        }
+    if (!use_jinja) {
+        return false;
     }
-    nano_chat_message chat[] = {
-        { "user", "test" }
-    };
-    const int res = nano_chat_apply_template(tmpl.c_str(), chat, 1, true, nullptr, 0);
-    return res >= 0;
+    try {
+        common_chat_msg msg;
+        msg.role    = "user";
+        msg.content = "test";
+
+        auto tmpls = common_chat_templates_init(/* model= */ nullptr, tmpl);
+
+        common_chat_templates_inputs inputs;
+        inputs.messages = { msg };
+
+        common_chat_templates_apply(tmpls.get(), inputs);
+        return true;
+    } catch (const std::exception & e) {
+        LOG_ERR("%s: failed to apply template: %s\n", __func__, e.what());
+        return false;
+    }
 }
 
 std::string common_chat_format_single(const struct common_chat_templates * tmpls,
@@ -841,17 +835,6 @@ common_chat_templates_ptr common_chat_templates_init(const struct nano_model * m
         }
     }
 
-    // TODO @ngxson : this is a temporary hack to prevent chat template from throwing an error
-    // Ref: upstream PR #15230
-    if (default_template_src.find("<|channel|>") != std::string::npos
-        // search for the error message and patch it
-        && default_template_src.find("in message.content or") != std::string::npos) {
-        string_replace_all(default_template_src,
-                           "{%- if \"<|channel|>analysis<|message|>\" in message.content or "
-                           "\"<|channel|>final<|message|>\" in message.content %}",
-                           "{%- if false %}");
-    }
-
     std::string token_bos = bos_token_override;
     std::string token_eos = eos_token_override;
     bool        add_bos   = false;
@@ -905,14 +888,8 @@ const char * common_chat_format_name(common_chat_format format) {
     switch (format) {
         case COMMON_CHAT_FORMAT_CONTENT_ONLY:
             return "Content-only";
-        case COMMON_CHAT_FORMAT_PEG_SIMPLE:
-            return "peg-simple";
         case COMMON_CHAT_FORMAT_PEG_NATIVE:
             return "peg-native";
-        case COMMON_CHAT_FORMAT_PEG_GEMMA4:
-            return "peg-gemma4";
-        case COMMON_CHAT_FORMAT_PEG_MINIMAX_M3:
-            return "peg-minimax-m3";
         default:
             throw std::runtime_error("Unknown chat format");
     }
@@ -1273,23 +1250,8 @@ common_chat_template::common_chat_template(const std::string & src, const std::s
     this->dialect = common_chat_template_detect_dialect(*this);
     if (this->dialect) {
         this->dialect->adjust_caps(this->caps);
-        return;
-    }
-
-    // The analysis depends only on the template, so run it once here instead of on every apply.
-    // A failure is kept for apply to report, so a bad template still loads like it did before.
-    try {
-        analysis = std::make_unique<autoparser::autoparser>();
-        analysis->analyze_template(*this);
-    } catch (const std::exception & e) {
-        analysis.reset();
-        analysis_error = e.what();
     }
 }
-
-common_chat_template::~common_chat_template() = default;
-common_chat_template::common_chat_template(common_chat_template &&) = default;
-common_chat_template & common_chat_template::operator=(common_chat_template &&) = default;
 
 static common_chat_params common_chat_templates_apply_jinja(const struct common_chat_templates *        tmpls,
                                                             const struct common_chat_templates_inputs & inputs) {
@@ -1393,113 +1355,7 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
         return tmpl.dialect->init(tmpl, params);
     }
 
-    if (!tmpl.analysis) {
-        throw std::invalid_argument("Unable to generate parser for this template. Automatic parser generation failed: " + tmpl.analysis_error);
-    }
-
-    try {
-        LOG_DBG("%s: using differential autoparser\n", __func__);
-        const auto & autoparser = *tmpl.analysis;
-        auto auto_params = autoparser::peg_generator::generate_parser(tmpl, params, autoparser);
-
-        common_chat_msg_delimiters delimiters;
-        if (!autoparser.assistant_start.empty()) {
-            delimiters.add(COMMON_CHAT_ROLE_ASSISTANT, autoparser.assistant_start);
-        }
-        if (!autoparser.user_start.empty()) {
-            delimiters.add(COMMON_CHAT_ROLE_USER, autoparser.user_start);
-        }
-
-        auto_params.message_delimiters = std::move(delimiters);
-
-        auto_params.supports_thinking = autoparser.reasoning.mode != autoparser::reasoning_mode::NONE;
-        if (auto_params.supports_thinking) {
-            auto_params.thinking_start_tag = trim_whitespace(autoparser.reasoning.start);
-            auto end_tag = trim_whitespace(autoparser.reasoning.end);
-            if (!end_tag.empty()) {
-                auto_params.thinking_end_tags = {std::move(end_tag)};
-            }
-        }
-        const auto & arena = auto_params.parser;
-        LOG_DBG("%s: generated parser:\n%s\n\nparser generation prompt: %s\n", __func__, arena.dump(arena.root()).c_str(), auto_params.generation_prompt.c_str());
-        return auto_params;
-    } catch (const std::exception & e) {
-        throw std::invalid_argument(std::string("Unable to generate parser for this template. Automatic parser generation failed: ") + e.what());
-    }
-}
-
-// Legacy template route (adhoc C++ implementation of known templates), forward to nano_chat_apply_template.
-static common_chat_params common_chat_templates_apply_legacy(const struct common_chat_templates *        tmpls,
-                                                             const struct common_chat_templates_inputs & inputs) {
-    size_t                          alloc_size = 0;
-    std::vector<nano_chat_message> chat;
-    std::vector<std::string>        contents;
-
-    const std::vector<std::string> media_markers = chat_collect_media_markers(inputs.messages);
-
-    for (const auto & msg : inputs.messages) {
-        auto content = msg.content;
-        for (const auto & part : msg.content_parts) {
-            if (part.type != "text" && part.type != "media_marker") {
-                LOG_WRN("Ignoring non-text content part: %s\n", part.type.c_str());
-                continue;
-            }
-            if (!content.empty()) {
-                content += "\n";
-                ;
-            }
-            content += part.text;
-        }
-        contents.emplace_back(std::move(content));
-    }
-    for (size_t i = 0; i < contents.size(); ++i) {
-        const auto & msg     = inputs.messages[i];
-        const auto & content = contents[i];
-        chat.push_back({ msg.role.c_str(), content.c_str() });
-        size_t msg_size = msg.role.size() + content.size();
-        alloc_size += msg_size + (msg_size / 4);  // == msg_size * 1.25 but avoiding float ops
-    }
-
-    std::vector<char> buf(alloc_size);
-
-    // run the first time to get the total output length
-    const auto & src = tmpls->template_default->source();
-    int32_t      res = nano_chat_apply_template(src.c_str(), chat.data(), chat.size(), inputs.add_generation_prompt,
-                                                 buf.data(), buf.size());
-
-    // error: chat template is not supported
-    if (res < 0) {
-        // if the custom "tmpl" is not supported, we throw an error
-        // this is a bit redundant (for good), since we're not sure if user validated the custom template with nano_chat_verify_template()
-        throw std::runtime_error("this custom template is not supported, try using --jinja");
-    }
-
-    // if it turns out that our buffer is too small, we resize it
-    if ((size_t) res > buf.size()) {
-        buf.resize(res);
-        res = nano_chat_apply_template(src.c_str(), chat.data(), chat.size(), inputs.add_generation_prompt, buf.data(),
-                                        buf.size());
-    }
-
-    // for safety, we check the result again
-    if (res < 0 || (size_t) res > buf.size()) {
-        throw std::runtime_error("failed to apply chat template, try using --jinja");
-    }
-
-    common_chat_params params;
-    if (media_markers.empty()) {
-        params.prompt = common_chat_prompt(std::string(buf.data(), res));
-    } else {
-        chat_split_media_markers(std::string(buf.data(), res), 0, media_markers, [&](std::string text, uint32_t mark) {
-            params.prompt.parts.push_back({ std::move(text), mark });
-        });
-    }
-    if (!inputs.json_schema.empty()) {
-        params.grammar = json_schema_to_grammar(json::parse(inputs.json_schema));
-    } else {
-        params.grammar = inputs.grammar;
-    }
-    return params;
+    throw std::invalid_argument("Unable to generate parser for this template: no matching dialect");
 }
 
 // the parsers append the continued message to the prompt as part of generation_prompt, with mark 0
@@ -1551,7 +1407,7 @@ common_chat_params common_chat_templates_apply(const struct common_chat_template
                                                const struct common_chat_templates_inputs & inputs) {
     GGML_ASSERT(tmpls != nullptr);
     if (!inputs.use_jinja) {
-        return common_chat_templates_apply_legacy(tmpls, inputs);
+        throw std::runtime_error("legacy chat templates are not supported; use --jinja");
     }
     auto params = common_chat_templates_apply_jinja(tmpls, inputs);
     if (inputs.continue_final_message != COMMON_CHAT_CONTINUATION_NONE && !inputs.messages.empty()) {
@@ -1743,15 +1599,8 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
             // Try to extract any partial results from what was successfully parsed
             common_chat_msg msg;
             msg.role = "assistant";
-            std::unique_ptr<common_chat_peg_mapper> mapper;
-            if (params.format == COMMON_CHAT_FORMAT_PEG_GEMMA4) {
-                mapper = std::make_unique<common_chat_peg_gemma4_mapper>(msg);
-            } else if (params.format == COMMON_CHAT_FORMAT_PEG_MINIMAX_M3) {
-                mapper = std::make_unique<common_chat_peg_minimax_m3_mapper>(msg);
-            } else {
-                mapper = std::make_unique<common_chat_peg_mapper>(msg);
-            }
-            mapper->from_ast(ctx.ast, result);
+            common_chat_peg_mapper mapper(msg);
+            mapper.from_ast(ctx.ast, result);
 
             if (ctx.is_debug()) {
                 fprintf(stderr, "\nAST for partial parse (fail):\n%s\n", ctx.ast.dump().c_str());
@@ -1767,15 +1616,8 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
     common_chat_msg msg;
     msg.role = "assistant";
 
-    std::unique_ptr<common_chat_peg_mapper> mapper;
-    if (params.format == COMMON_CHAT_FORMAT_PEG_GEMMA4) {
-        mapper = std::make_unique<common_chat_peg_gemma4_mapper>(msg);
-    } else if (params.format == COMMON_CHAT_FORMAT_PEG_MINIMAX_M3) {
-        mapper = std::make_unique<common_chat_peg_minimax_m3_mapper>(msg);
-    } else {
-        mapper = std::make_unique<common_chat_peg_mapper>(msg);
-    }
-    mapper->from_ast(ctx.ast, result);
+    common_chat_peg_mapper mapper(msg);
+    mapper.from_ast(ctx.ast, result);
 
     if (ctx.is_debug()) {
         fprintf(stderr, "\nAST for %s parse:\n%s\n", is_partial ? "partial" : "full", ctx.ast.dump().c_str());
