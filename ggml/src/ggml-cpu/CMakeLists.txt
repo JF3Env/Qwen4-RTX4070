@@ -12,7 +12,7 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
         ggml-cpu/runtime/ggml-cpu.cpp
         ggml-cpu/runtime/ggml-cpu-impl.h
         ggml-cpu/runtime/simd-mappings.h
-        ggml-cpu/runtime/common.h
+        ggml-cpu/runtime/cpu-common.h
         ggml-cpu/ops/ops.h
         ggml-cpu/ops/ops.cpp
         ggml-cpu/ops/binary-ops.h

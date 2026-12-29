@@ -15,6 +15,19 @@ class nano_batch_allocr;
 class nano_io_write_i;
 class nano_io_read_i;
 
+// "memory" as in physical memory for a buffer type, in bytes
+struct nano_memory_breakdown_data {
+    size_t model   = 0; // memory allocated for the model
+    size_t context = 0; // memory allocated for the context
+    size_t compute = 0; // memory allocated for temporary compute buffers
+
+    size_t total() const {
+        return model + context + compute;
+    }
+};
+
+using nano_memory_breakdown = std::map<ggml_backend_buffer_type_t, nano_memory_breakdown_data>;
+
 struct nano_memory_params {
     // kv cache
     ggml_type type_k;

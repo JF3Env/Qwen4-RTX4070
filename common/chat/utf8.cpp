@@ -1,4 +1,4 @@
-#include "unicode.h"
+#include "utf8.h"
 
 #include <algorithm>
 #include <cassert>
@@ -80,14 +80,6 @@ bool common_utf8_is_complete(const std::string & s) {
         }
     }
     return false;
-}
-
-std::string common_unicode_cpts_to_utf8(const std::vector<uint32_t> & cps) {
-    std::string result;
-    for (size_t i = 0; i < cps.size(); ++i) {
-        result.append(common_unicode_cpt_to_utf8(cps[i]));
-    }
-    return result;
 }
 
 std::string common_unicode_cpt_to_utf8(uint32_t cpt) {

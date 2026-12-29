@@ -593,6 +593,8 @@ protected:
 nano_model * nano_model_create(llm_arch arch, const nano_model_params & params);
 nano_model * nano_model_create(nano_model_loader & ml, const nano_model_params & params);
 
+uint32_t nano_model_n_layer_offload(const struct nano_model * model);
+
 // model must inherit from this
 struct nano_model_base : public nano_model {
     friend struct nano_model;

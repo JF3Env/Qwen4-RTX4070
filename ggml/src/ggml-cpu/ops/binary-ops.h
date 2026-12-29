@@ -1,6 +1,6 @@
 #pragma once
 
-#include "common.h"
+#include "cpu-common.h"
 
 #ifdef __cplusplus
 extern "C" {

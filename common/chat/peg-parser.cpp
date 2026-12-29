@@ -4,7 +4,7 @@
 #include "json-schema-to-grammar.h"
 #include "log.h"
 #include "trie.h"
-#include "unicode.h"
+#include "utf8.h"
 
 #include <algorithm>
 #include <initializer_list>

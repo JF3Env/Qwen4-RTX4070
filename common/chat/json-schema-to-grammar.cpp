@@ -1,7 +1,7 @@
 #include "json-schema-to-grammar.h"
 #include "common.h"
 #include "trie.h"
-#include "unicode.h"
+#include "utf8.h"
 
 #include <algorithm>
 #include <limits>

@@ -1,6 +1,5 @@
 #include "nano-memory.h"
 
-#include "nano-ext.h"
 #include "nano-io.h"
 
 #include <set>

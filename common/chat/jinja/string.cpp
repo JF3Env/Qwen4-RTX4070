@@ -1,6 +1,6 @@
 #include "jinja/string.h"
 #include "jinja/value.h"
-#include "unicode.h"
+#include "utf8.h"
 
 #include <algorithm>
 #include <functional>

@@ -2,7 +2,6 @@
 
 #include "nano-moe-cache.h"
 
-#include "nano-ext.h"
 #include "nano-graph.h"
 #include "nano-impl.h"
 #include "nano-memory.h"

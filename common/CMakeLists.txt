@@ -77,8 +77,8 @@ add_library(${TARGET}
     chat/peg-parser.h
     chat/trie.cpp
     chat/trie.h
-    chat/unicode.cpp
-    chat/unicode.h
+    chat/utf8.cpp
+    chat/utf8.h
     chat/jinja/lexer.cpp
     chat/jinja/lexer.h
     chat/jinja/parser.cpp

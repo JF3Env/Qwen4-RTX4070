@@ -1,7 +1,6 @@
 #include "nano-model.h"
 
 #include "nano-arch.h"
-#include "nano-ext.h"
 #include "nano-hparams.h"
 #include "nano-impl.h"
 #include "nano-mmap.h"

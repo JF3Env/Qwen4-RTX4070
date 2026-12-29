@@ -3,7 +3,6 @@
 #include "nano-arch.h"
 #include "nano-batch.h"
 #include "nano-hparams.h"
-#include "nano-ext.h"
 
 #include <cstdint>
 #include <cstdlib>

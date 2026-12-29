@@ -5,13 +5,13 @@
 #include "build-info.h"
 #include "common.h"
 
-#include "../../src/runtime/nano-ext.h"
+#include "nano-ext.h"
 
 #include "log.h"
 #include "nano.h"
 #include "sampling.h"
 #include "speculative.h"
-#include "unicode.h"
+#include "utf8.h"
 
 #include <algorithm>
 #include <cinttypes>

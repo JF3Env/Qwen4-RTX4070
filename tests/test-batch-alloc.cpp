@@ -3,7 +3,7 @@
 #include "nano.h"
 
 #include "../src/runtime/nano-batch.h"
-#include "../src/runtime/nano-ext.h"
+#include "nano-ext.h"
 #include "../src/model/nano-arch.h"
 #include "../src/model/nano-hparams.h"
 #include "../src/memory/nano-memory.h"

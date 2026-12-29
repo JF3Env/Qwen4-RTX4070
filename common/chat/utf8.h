@@ -23,5 +23,4 @@ bool common_utf8_is_complete(const std::string & s);
 // Parse a single UTF-8 codepoint from input
 utf8_parse_result common_parse_utf8_codepoint(std::string_view input, size_t offset);
 
-std::string common_unicode_cpts_to_utf8(const std::vector<uint32_t> & cps);
 std::string common_unicode_cpt_to_utf8(uint32_t cpt);

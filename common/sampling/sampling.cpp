@@ -4,7 +4,7 @@
 #include "log.h"
 #include "reasoning-budget.h"
 
-#include "../../src/runtime/nano-ext.h"
+#include "nano-ext.h"
 
 #include "ggml.h"
 

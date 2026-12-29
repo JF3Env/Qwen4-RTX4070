@@ -1,7 +1,7 @@
 #include "reasoning-budget.h"
 #include "common.h"
 #include "trie.h"
-#include "unicode.h"
+#include "utf8.h"
 
 #include "log.h"
 

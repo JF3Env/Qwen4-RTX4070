@@ -14,7 +14,7 @@
 #include "build-info.h"
 #include "common.h"
 #include "nano.h"
-#include "../../src/runtime/nano-ext.h"
+#include "nano-ext.h"
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"

@@ -321,12 +321,8 @@ bool nano_batch_allocr::init(
         const auto & tok = batch_inp.tokens[i];
         if (tok.span != 0) {
             span.resize(n_tok, 0);
-            span_type.resize(n_tok, NANO_POOL_SPAN_TYPE_DEFAULT);
+            span_type.resize(n_tok, 0);
             span[i] = tok.span;
-            const auto it = batch_inp.span_types.find(tok.span);
-            if (it != batch_inp.span_types.end()) {
-                span_type[i] = it->second;
-            }
         }
         if (tok.attn_scope != 0) {
             attn_scope.resize(n_tok, 0);
@@ -1301,7 +1297,6 @@ void nano_batch_ext::clear() {
     tokens.clear();
     embd  .clear();
     state .clear();
-    span_types.clear();
     n_embd = 0;
     embd_tensor = nullptr;
 }
@@ -1489,14 +1484,6 @@ bool nano_batch_ext::set_span(int32_t idx, int32_t span) {
         return false;
     }
     tokens[idx].span = span;
-    return true;
-}
-
-bool nano_batch_ext::set_span_type(int32_t span, int32_t type) {
-    if (span <= 0 || type < NANO_POOL_SPAN_TYPE_DEFAULT || type > NANO_POOL_SPAN_TYPE_DECISION_OPTION) {
-        return false;
-    }
-    span_types[span] = type;
     return true;
 }
 

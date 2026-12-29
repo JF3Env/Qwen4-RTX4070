@@ -1,4 +1,5 @@
 #include "moe-cache-internal.h"
+#include "nano-ext.h"
 
 nano_moe_cache::impl::impl(const nano_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends, const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share) :
         n_expert_used(model.hparams.n_expert_used_max()), layers(model.layers.size()), cpu_share(std::clamp(cpu_share, 0.0f, 1.0f)),

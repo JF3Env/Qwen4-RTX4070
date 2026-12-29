@@ -1,6 +1,6 @@
 #include "trie.h"
 
-#include "unicode.h"
+#include "utf8.h"
 
 #include <deque>
 

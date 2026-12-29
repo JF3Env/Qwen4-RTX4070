@@ -156,7 +156,6 @@ struct nano_batch_ext {
     }
     std::vector<float> embd;
     std::vector<float> state;
-    std::unordered_map<int32_t, int32_t> span_types; // span id -> nano_pool_span_type, default if missing
 
     nano_batch_ext(nano_context * ctx);
 
@@ -185,7 +184,6 @@ struct nano_batch_ext {
     bool set_token_pos(int32_t idx, const nano_pos * pos_in);
     bool set_output(int32_t idx, bool output_last);
     bool set_span(int32_t idx, int32_t span);
-    bool set_span_type(int32_t span, int32_t type);
     bool set_attn_scope(int32_t idx, int32_t scope);
 };
 

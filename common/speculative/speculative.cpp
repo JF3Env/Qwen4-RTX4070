@@ -7,7 +7,7 @@
 #include "log.h"
 #include "common.h"
 #include "sampling.h"
-#include "../../src/runtime/nano-ext.h"
+#include "nano-ext.h"
 
 #include <algorithm>
 #include <cmath>

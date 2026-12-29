@@ -1,7 +1,6 @@
 #pragma once
 
 #include "nano.h"
-#include "nano-ext.h"
 #include "nano-cparams.h"
 #include "nano-graph.h"
 #include "nano-impl.h"

@@ -7,7 +7,7 @@
 #include "ggml-cpp.h"
 #include "gguf.h"
 #include "nano-cpp.h"
-#include "../src/runtime/nano-ext.h"
+#include "nano-ext.h"
 
 #include <algorithm>
 #include <array>

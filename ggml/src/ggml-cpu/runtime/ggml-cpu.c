@@ -9,7 +9,7 @@
 #include "vec.h"
 #include "ops.h"
 #include "ggml.h"
-#include "common.h"
+#include "cpu-common.h"
 #include "tiled/tiled.h"
 
 #include <alloca.h>

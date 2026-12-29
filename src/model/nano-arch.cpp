@@ -1,6 +1,5 @@
 #include "nano-arch.h"
 
-#include "nano-ext.h"
 #include "nano-impl.h"
 
 #include <map>
@@ -427,9 +426,5 @@ bool llm_arch_supports_act_bf16(const llm_arch & arch) {
         default:
             return false;
     }
-}
-
-llm_arch nano_arch_from_string(const std::string & name) {
-    return llm_arch_from_string(name);
 }
 

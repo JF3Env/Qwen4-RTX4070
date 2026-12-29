@@ -144,7 +144,8 @@ set(NANO_BIN_INSTALL_DIR     ${CMAKE_INSTALL_BINDIR}     CACHE PATH "Location of
 
 set(NANO_PUBLIC_HEADERS
     ${CMAKE_CURRENT_SOURCE_DIR}/include/nano.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/nano-cpp.h)
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/nano-cpp.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/nano-ext.h)
 
 set_target_properties(nano
     PROPERTIES

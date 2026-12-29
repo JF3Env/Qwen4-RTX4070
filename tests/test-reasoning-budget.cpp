@@ -1,5 +1,5 @@
 #include "reasoning-budget.h"
-#include "unicode.h"
+#include "utf8.h"
 
 #include "nano.h"
 #include "ggml.h"
