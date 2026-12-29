@@ -1,7 +1,6 @@
 #include "server-context.h"
 #include <atomic>
 #include <thread>
-#include "base64.hpp"
 #include "server-chat.h"
 #include "server-common.h"
 #include "server-http.h"
@@ -13,13 +12,11 @@
 
 #include "build-info.h"
 #include "common.h"
-#include "fit.h"
 #include "llama.h"
 #include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
-#include "base64.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -1173,10 +1170,7 @@ private:
         params_base.n_outputs_max_per_seq = output_limits.per_seq;
 
         const bool has_draft = params.speculative.has_dft();
-        const bool spec_mtp = std::find(params_base.speculative.types.begin(),
-                                        params_base.speculative.types.end(),
-                                        COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params_base.speculative.types.end();
-        const bool has_spec = has_draft || spec_mtp;
+        const bool has_spec  = has_draft;
 
         SRV_INF("loading model '%s'\n", params.model.get_name().c_str());
         SRV_TRC("local path '%s'\n", params.model.path.c_str());

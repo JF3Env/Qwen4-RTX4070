@@ -1,10 +1,8 @@
 #include "arg.h"
 #include "common.h"
-#include "download.h"
 #include "log.h"
 #include "llama.h"
 #include "chat.h"
-#include "base64.hpp"
 
 #include "server-common.h"
 
@@ -1097,15 +1095,7 @@ json format_embeddings_response_oaicompat(
         json embedding_obj;
 
         if (use_base64) {
-            const auto& vec = json_value(elem, "embedding", json::array()).get<std::vector<float>>();
-            const char* data_ptr = reinterpret_cast<const char*>(vec.data());
-            size_t data_size = vec.size() * sizeof(float);
-            embedding_obj = {
-                {"embedding", base64::encode(data_ptr, data_size)},
-                {"index", i++},
-                {"object", "embedding"},
-                {"encoding_format", "base64"}
-            };
+            throw std::runtime_error("base64 embedding encoding is not supported");
         } else {
             embedding_obj = {
                 {"embedding", json_value(elem, "embedding", json::array())},
@@ -1537,10 +1527,6 @@ std::string server_get_model_name(const common_params & params) {
     }
     if (!params.model.get_name().empty()) {
         return params.model.get_name();
-    }
-    if (!params.model.url.empty()) {
-        // -mu before the download: the path the model will be stored at
-        return common_get_default_local_path(params.model.url);
     }
     // fallback: derive model name from file name
     return std::filesystem::path(params.model.path).filename().string();

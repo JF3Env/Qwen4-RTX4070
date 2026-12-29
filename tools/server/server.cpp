@@ -4,7 +4,6 @@
 
 #include "arg.h"
 #include "common.h"
-#include "fit.h"
 #include "llama.h"
 #include "log.h"
 
@@ -131,8 +130,8 @@ struct server_signal_thread {
 };
 
 static bool server_prepare_params(common_params & params) {
-    if (params.model.path.empty() && params.model.url.empty() && params.model.hf_repo.empty()) {
-        SRV_ERR("%s", "no model is given, use -m or -hf\n");
+    if (params.model.path.empty()) {
+        SRV_ERR("%s", "no model is given, use -m\n");
         return false;
     }
 
@@ -148,8 +147,7 @@ static bool server_prepare_params(common_params & params) {
         params.kv_unified = true;
     }
 
-    // size the KV pool from --kv-unified-per-slot, unless the user pinned it with -c or asked for the max context with -c 0
-    if (params.kv_unified_per_slot > 0 && params.n_ctx == 0 && (uint32_t) params.fit_params_min_ctx != UINT32_MAX) {
+    if (params.kv_unified_per_slot > 0 && params.n_ctx == 0) {
         params.n_ctx = params.n_parallel * params.kv_unified_per_slot;
         SRV_INF("--kv-unified-per-slot: KV pool size = %d * %d = %d\n", params.n_parallel, params.kv_unified_per_slot, params.n_ctx);
     }
@@ -196,15 +194,6 @@ static int server_run(common_params & params, server_signal_thread & signals) {
     // unblocks start_loop(), also when the model is still loading
     signals.start([&]() { ctx_server.terminate(); });
 
-    try {
-        common_models_handler models_handler = common_models_handler_init(params, LLAMA_EXAMPLE_SERVER);
-        common_models_handler_apply(models_handler, params);
-    } catch (const std::exception & e) {
-        SRV_ERR("failed to get the model: %s\n", e.what());
-        clean_up();
-        return 1;
-    }
-
     if (!ctx_server.load_model(params)) {
         SRV_ERR("%s", "exiting due to model loading error\n");
         clean_up();
@@ -223,9 +212,6 @@ static int server_run(common_params & params, server_signal_thread & signals) {
 
     clean_up();
 
-    if (const auto * ctx = ctx_server.get_llama_context()) {
-        common_memory_breakdown_print(ctx);
-    }
     return 0;
 }
 

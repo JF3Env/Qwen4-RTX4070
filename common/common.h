@@ -91,7 +91,6 @@ enum llama_example {
     LLAMA_EXAMPLE_COMMON,
     LLAMA_EXAMPLE_SERVER,
     LLAMA_EXAMPLE_PERPLEXITY,
-    LLAMA_EXAMPLE_IMATRIX,
 
     LLAMA_EXAMPLE_COUNT,
 };
@@ -154,17 +153,7 @@ enum common_params_sampling_config : uint64_t {
 
 enum common_speculative_type {
     COMMON_SPECULATIVE_TYPE_NONE,           // no speculative decoding
-    COMMON_SPECULATIVE_TYPE_DRAFT_MTP,      // Multi-token prediction
-    COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH,   // DFlash speculative decoding
-    COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK,   // DSpark speculative decoding (DFlash + Markov head)
     COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2,  // DFlash2 speculative decoding (DFlash + selector)
-    COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR, // LiliCorr speculative decoding (DFlash + scorer)
-    COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE,   // simple self-speculative decoding based on n-grams
-    COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K,    // self-speculative decoding with n-gram keys only
-    COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V,  // self-speculative decoding with n-gram keys and 4 m-gram values
-    COMMON_SPECULATIVE_TYPE_NGRAM_MOD,
-    COMMON_SPECULATIVE_TYPE_NGRAM_CACHE,    // self-speculative decoding with 3-level n-gram cache
-    COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX,   // self-speculative decoding with online suffix automaton (SAM)
     COMMON_SPECULATIVE_TYPE_COUNT           // number of types, unknown type
 };
 
@@ -285,11 +274,7 @@ struct common_params_sampling {
 };
 
 struct common_params_model {
-    std::string path        = ""; // model local path
-    std::string url         = ""; // model url to download
-    std::string hf_repo     = ""; // HF repo
-    std::string hf_file     = ""; // HF file
-    std::string docker_repo = ""; // Docker repo
+    std::string path = ""; // model local path
 
     std::vector<std::string> shards;
 
@@ -304,17 +289,11 @@ struct common_params_model {
     }
 
     std::string get_name() const {
-        if (!hf_repo.empty()) {
-            return hf_repo;
-        }
-        if (!docker_repo.empty()) {
-            return docker_repo;
-        }
         return path;
     }
 
     bool empty() const {
-        return get_name().empty();
+        return path.empty();
     }
 };
 
@@ -357,46 +336,13 @@ struct common_params_speculative_draft {
     std::vector<llama_model_tensor_buft_override> tensor_buft_overrides;
 };
 
-struct common_params_speculative_ngram_mod {
-    int32_t n_match = 24;
-
-    int32_t n_max = 64;
-    int32_t n_min = 48;
-};
-
-struct common_params_speculative_ngram_map {
-    uint16_t size_n   = 12; // ngram size for lookup
-    uint16_t size_m   = 48; // mgram size for speculative tokens
-    uint16_t min_hits = 1;  // minimum hits at ngram/mgram lookup for mgram to be proposed
-};
-
-struct common_params_speculative_ngram_cache {
-    std::string lookup_cache_static;  // path of static ngram cache file for lookup decoding
-    std::string lookup_cache_dynamic; // path of dynamic ngram cache file for lookup decoding
-};
-
-struct common_params_speculative_ngram_suffix {
-    int32_t n_min   = 3;
-    int32_t n_max   = 15;
-    int32_t n_match = 64;
-};
-
 struct common_params_speculative {
     std::vector<enum common_speculative_type> types = { COMMON_SPECULATIVE_TYPE_NONE };
 
     double synth_len = -1.0;
     std::vector<double> synth_rates;
 
-    // used by Simple, MTP, Eagle3, etc. - all methods that require some kind of draft model
     common_params_speculative_draft draft;
-
-    common_params_speculative_ngram_mod ngram_mod;
-    common_params_speculative_ngram_map ngram_simple;
-    common_params_speculative_ngram_map ngram_map_k;
-    common_params_speculative_ngram_map ngram_map_k4v;
-
-    common_params_speculative_ngram_cache ngram_cache;
-    common_params_speculative_ngram_suffix ngram_suffix;
 
     bool has_dft() const {
         return !draft.mparams.empty();
@@ -406,45 +352,13 @@ struct common_params_speculative {
         return synth_len != -1.0 || !synth_rates.empty();
     }
 
-    // LLAMA_SPEC_SUFFIX_EXT in [0, 16]: the max tokens of the suffix extension of model drafts, off by default.
-    // It helps repetitive text such as code edits; elsewhere it only makes the recurrent replay buffers larger.
-    static int32_t suffix_ext_max() {
-        static const int32_t val = [] {
-            const char * env = std::getenv("LLAMA_SPEC_SUFFIX_EXT");
-            if (env == nullptr) {
-                return 0;
-            }
-            const int v = std::atoi(env);
-            return v < 0 ? 0 : (v > 16 ? 16 : v);
-        }();
-        return val;
-    }
-
     uint32_t need_n_rs_seq() const {
-        uint32_t n_rs = 0;
-        const int32_t ext = !has_synth() ? suffix_ext_max() : 0;
-
         for (const auto t : types) {
-            if (t == COMMON_SPECULATIVE_TYPE_DRAFT_MTP     ||
-                t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH  ||
-                t == COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK  ||
-                t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2 ||
-                t == COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR) {
-                n_rs = std::max<uint32_t>(n_rs, (uint32_t) (std::max(0, draft.n_max) + ext));
-            } else if (t == COMMON_SPECULATIVE_TYPE_NGRAM_SUFFIX) {
-                n_rs = std::max<uint32_t>(n_rs, (uint32_t) std::max(0, ngram_suffix.n_max));
-            } else if (t == COMMON_SPECULATIVE_TYPE_NGRAM_MOD) {
-                n_rs = std::max<uint32_t>(n_rs, (uint32_t) std::max(0, ngram_mod.n_max));
-            } else if (t == COMMON_SPECULATIVE_TYPE_NGRAM_SIMPLE) {
-                n_rs = std::max<uint32_t>(n_rs, std::min<uint32_t>(ngram_simple.size_m, 16));
-            } else if (t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K) {
-                n_rs = std::max<uint32_t>(n_rs, std::min<uint32_t>(ngram_map_k.size_m, 16));
-            } else if (t == COMMON_SPECULATIVE_TYPE_NGRAM_MAP_K4V) {
-                n_rs = std::max<uint32_t>(n_rs, std::min<uint32_t>(ngram_map_k4v.size_m, 16));
+            if (t == COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2) {
+                return (uint32_t) std::max(0, draft.n_max);
             }
         }
-
-        return n_rs;
+        return 0;
     }
 };
 
@@ -516,11 +430,6 @@ struct common_params {
     int32_t n_gpu_layers       = -1;    // number of layers to store in VRAM, -1 is auto, <= -2 is all
     int32_t main_gpu           = 0;     // the GPU that is used for scratch and small tensors
     float   tensor_split[128]  = {0};   // how split tensors should be distributed across GPUs
-    bool    fit_params         = true;  // whether to fit unset model/context parameters to free device memory
-    int32_t fit_params_min_ctx = 4096;  // minimum context size to set when trying to reduce memory use
-
-    // margin per device in bytes for fitting parameters to free memory:
-    std::vector<size_t> fit_params_target = std::vector<size_t>(llama_max_devices(), 1024 * 1024*1024);
 
     enum llama_split_mode split_mode = LLAMA_SPLIT_MODE_LAYER; // how to split the model across GPUs
     enum llama_load_mode  load_mode  = LLAMA_LOAD_MODE_AUTO; // how to load the model
@@ -548,7 +457,6 @@ struct common_params {
 
     std::set<std::string> model_alias;     // model aliases                                                 // NOLINT
     std::set<std::string> model_tags;      // model tags (informational, not used for routing)              // NOLINT
-    std::string hf_token             = ""; // HF token (aka bearer token)                                   // NOLINT
     std::string prompt               = "";                                                                  // NOLINT
     std::string system_prompt        = "";                                                                  // NOLINT
     std::string prompt_file          = ""; // store the external prompt file name                           // NOLINT
@@ -570,7 +478,6 @@ struct common_params {
     int32_t verbosity                  = 3;  // LOG_LEVEL_INFO
     int32_t control_vector_layer_start = -1; // layer range for control vector
     int32_t control_vector_layer_end   = -1; // layer range for control vector
-    bool    offline                    = false;
 
     int32_t ppl_stride      = 0;     // stride for perplexity calculations. If left at 0, the pre-existing approach will be used.
     int32_t ppl_output_type = 0;     // = 0 -> ppl output is as usual, = 1 -> ppl output is num_tokens, ppl, one per line
@@ -615,19 +522,8 @@ struct common_params {
 
     size_t moe_cache_size      = 0;     // GPU cache size in bytes for the MoE experts kept in the CPU, split among the GPUs like the layers
     float  moe_cache_cpu_share = 0.0f;  // share of the MoE cache misses computed on the CPU instead of uploaded
-    bool   moe_cache_fit       = false; // pick the MoE cache parameters that are not set, see common_moe_cache_fit
 
     std::string kv_offload_dir; // directory for the mapped K/V file of the sparse attention layers, empty = off
-
-    // parameters set by the user, which moe_cache_fit keeps
-    struct {
-        bool load_mode     = false;
-        bool threads       = false;
-        bool threads_batch = false;
-        bool n_ubatch      = false;
-        bool n_batch       = false;
-        bool cpu_share     = false;
-    } moe_cache_fit_keep;
 
     // finetune
     struct lr_opt lr;
@@ -694,23 +590,9 @@ struct common_params {
 
     int32_t chunk_size = 64; // chunk size for context embedding
 
-    // imatrix params
-    int32_t n_out_freq     = 10; // output the imatrix every n_out_freq iterations
-    int32_t n_save_freq    =  0; // save the imatrix every n_save_freq iterations
-    int32_t i_chunk        =  0; // start processing from this chunk
-    int8_t  imat_dat       =  0; // whether the legacy imatrix.dat format should be output (gguf <= 0 < dat)
-    int32_t n_probe_chunks =  2; // chunks the dkl probe scores per tensor
-
-    bool process_output         = false; // collect data for the output tensor
-    bool compute_ppl            = true;  // whether to compute perplexity
-    bool show_statistics        = false; // show imatrix statistics per tensor
-    bool parse_special          = false; // whether to parse special tokens during imatrix tokenization
-    bool dkl_probe              = false; // measure the degrade-one delta-KL of each tensor
-
     bool spm_infill = false; // suffix/prefix/middle pattern for infill
 
     // common params
-    std::string out_file; // output filename for all example programs
     // optional callback for model loading progress and cancellation:
     // called with a progress value between 0.0 and 1.0.
     // return false from callback to abort model loading or true to continue
@@ -928,13 +810,6 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
 
 struct llama_model_params   common_model_params_to_llama  (      common_params & params);
 struct llama_context_params common_context_params_to_llama(const common_params & params);
-
-// --moe-cache-fit: pick the MoE cache params that the user did not set (experts in the CPU, cache size, load mode, threads, ubatch)
-// from the free memory and the CPUs, no-op if params.moe_cache_fit is false
-void common_moe_cache_fit(common_params & params);
-
-// apply --fit to mparams and cparams, no-op if params.fit_params is false
-void common_fit_apply(common_params & params, struct llama_model_params & mparams, struct llama_context_params & cparams);
 
 struct llama_model * common_model_load(const std::vector<std::string> & paths, const struct llama_model_params & mparams);
 

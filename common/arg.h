@@ -1,7 +1,6 @@
 #pragma once
 
 #include "common.h"
-#include "download.h"
 
 #include <set>
 #include <map>
@@ -121,20 +120,5 @@ bool common_params_parse(int argc, char ** argv, common_params & params, llama_e
 // load all backends and print the list of available (non-CPU) devices to stdout
 void common_print_available_devices();
 
-struct common_models_handler {
-    common_download_hf_plan plan;
-    common_download_hf_plan plan_spec;
-    common_download_opts opts;
-};
-
-// initialize downloading opts and hf_plan if needed, but does not download anything yet
-common_models_handler common_models_handler_init(const common_params & params, llama_example ex);
-
-// the cache path a model downloaded from a plain url is stored at
-std::string common_get_default_local_path(const std::string & url);
-
-// download and update params with the downloaded model path
-void common_models_handler_apply(common_models_handler & handler, common_params & params, common_download_callback * callback = nullptr);
-
-// initialize argument parser context - used by test-arg-parser and preset
+// initialize argument parser context
 common_params_context common_params_parser_init(common_params & params, llama_example ex, void(*print_usage)(int, char **) = nullptr);

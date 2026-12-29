@@ -56,7 +56,6 @@ set(TARGET llama-common)
 add_library(${TARGET}
     arg.cpp
     arg.h
-    base64.hpp
     chat-auto-parser-generator.cpp
     chat-auto-parser-helpers.cpp
     chat-auto-parser.h
@@ -69,17 +68,6 @@ add_library(${TARGET}
     common.h
     debug.cpp
     debug.h
-    download.cpp
-    download.h
-    fit.cpp
-    fit.h
-    file-lock.cpp
-    file-lock.h
-    hf-cache.cpp
-    hf-cache.h
-    http.h
-    imatrix-loader.cpp
-    imatrix-loader.h
     json-schema-to-grammar.cpp
     json-schema.cpp
     json-schema.h
@@ -87,12 +75,6 @@ add_library(${TARGET}
     json.h
     log.cpp
     log.h
-    ngram-cache.cpp
-    ngram-cache.h
-    ngram-map.cpp
-    ngram-map.h
-    ngram-mod.cpp
-    ngram-mod.h
     parsers/parsers.cpp
     parsers/parsers.h
     parsers/qwen3-coder.cpp
@@ -104,8 +86,6 @@ add_library(${TARGET}
     sampling.h
     speculative.cpp
     speculative.h
-    subproc.cpp
-    subproc.h
     trie.cpp
     trie.h
     unicode.cpp
@@ -127,25 +107,14 @@ add_library(${TARGET}
 set_target_properties(${TARGET} PROPERTIES
     VERSION ${LLAMA_VERSION_BASE}
     SOVERSION ${LLAMA_VERSION_MAJOR}
-    MACHO_CURRENT_VERSION 0 # keep macOS linker from seeing oversized version number
 )
 
 target_include_directories(${TARGET} PUBLIC .)
-target_link_libraries     (${TARGET} PUBLIC vendor::nlohmann vendor::sheredom)
+target_link_libraries     (${TARGET} PUBLIC vendor::nlohmann)
 target_compile_features   (${TARGET} PUBLIC cxx_std_17)
-
-if (LLAMA_SUBPROCESS)
-    target_compile_definitions(${TARGET} PUBLIC LLAMA_SUBPROCESS)
-endif()
 
 if (BUILD_SHARED_LIBS)
     set_target_properties(${TARGET} PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-    # TODO: make fine-grained exports in the future
-    set_target_properties(${TARGET} PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
-target_link_libraries(${TARGET} PUBLIC  llama-common-base)
-target_link_libraries(${TARGET} PRIVATE cpp-httplib)
-
-target_link_libraries(${TARGET} PUBLIC llama Threads::Threads)
+target_link_libraries(${TARGET} PUBLIC llama-common-base llama Threads::Threads)

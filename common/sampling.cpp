@@ -1,7 +1,6 @@
 #include "sampling.h"
 
 #include "common.h"
-#include "fit.h"
 #include "log.h"
 #include "reasoning-budget.h"
 
@@ -670,8 +669,6 @@ void common_perf_print(const struct llama_context * ctx, const struct common_sam
         LOG_INF("%s: unaccounted time = %10.2f ms / %5.1f %%      (total - sampling - prompt eval - eval) / (total)\n", __func__, t_unacc_ms, t_unacc_pc);
         LOG_INF("%s:    graphs reused = %10d\n", __func__, data.n_reused);
         LOG_INF("%s:   graph reallocs = %10d    / %5d        (same size) / (changed size)\n", __func__, data.n_reallocs_same, data.n_reallocs_diff);
-
-        common_memory_breakdown_print(ctx);
     }
 }
 

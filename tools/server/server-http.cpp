@@ -1,5 +1,4 @@
 #include "common.h"
-#include "http.h"
 #include "server-http.h"
 #include "server-common.h"
 
@@ -461,7 +460,7 @@ bool server_http_context::start() {
             listening_addresses.clear();
             return false;
         }
-        std::string display_host = common_http_format_host(host);
+        std::string display_host = (host.find(':') != std::string::npos) ? ("[" + host + "]") : host;
         if (host == "127.0.0.1" || host == "::1") {
             std::vector<std::string> addrs;
             httplib::hosted_at("localhost", addrs);

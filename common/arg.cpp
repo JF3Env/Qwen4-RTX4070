@@ -3,8 +3,6 @@
 #include "build-info.h"
 #include "chat.h"
 #include "common.h"
-#include "download.h"
-#include "http.h"
 #include "json-schema-to-grammar.h"
 #include "json.h"
 #include "llama.h"
@@ -27,8 +25,6 @@
 #include <system_error>
 #include <thread> // for hardware_concurrency
 #include <vector>
-
-#define LLAMA_MAX_URL_LENGTH 2084 // Maximum URL Length in Chrome: 2083
 
 using json = common_json;
 using namespace common_arg_utils;
@@ -289,330 +285,6 @@ static bool parse_bool_value(const std::string & value) {
 }
 
 //
-// common_models_handler
-//
-
-std::string common_get_default_local_path(const std::string & url) {
-    auto f = string_split<std::string>(url, '#').front();
-    f = string_split<std::string>(f, '?').front();
-    return fs_get_cache_file(string_split<std::string>(f, '/').back()).string();
-}
-
-static bool spec_types_is_default(const common_params & params) {
-    return params.speculative.types == std::vector<enum common_speculative_type>{COMMON_SPECULATIVE_TYPE_NONE};
-}
-
-common_models_handler common_models_handler_init(const common_params & params, llama_example ex) {
-    common_download_hf_plan plan;
-    common_download_hf_plan plan_spec;
-    common_download_opts opts;
-
-    const bool spec_type_draft_mtp = std::find(params.speculative.types.begin(),
-                                        params.speculative.types.end(),
-                                        COMMON_SPECULATIVE_TYPE_DRAFT_MTP) != params.speculative.types.end();
-
-    const bool spec_type_draft_dflash = std::find(params.speculative.types.begin(),
-                                           params.speculative.types.end(),
-                                           COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH) != params.speculative.types.end();
-
-    const bool spec_type_draft_dflash2 = std::find(params.speculative.types.begin(),
-                                            params.speculative.types.end(),
-                                            COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2) != params.speculative.types.end();
-
-    const bool spec_type_draft_lilicorr = std::find(params.speculative.types.begin(),
-                                             params.speculative.types.end(),
-                                             COMMON_SPECULATIVE_TYPE_DRAFT_LILICORR) != params.speculative.types.end();
-
-    const bool spec_type_draft_dspark = std::find(params.speculative.types.begin(),
-                                           params.speculative.types.end(),
-                                           COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK) != params.speculative.types.end();
-
-    opts.bearer_token    = params.hf_token;
-    opts.offline         = params.offline;
-    opts.download_mtp    = spec_type_draft_mtp;
-    opts.download_dflash = spec_type_draft_dflash || spec_type_draft_dflash2 || spec_type_draft_lilicorr;
-    opts.download_dspark = spec_type_draft_dspark;
-
-    if (!params.model.hf_repo.empty()) {
-        plan = common_download_get_hf_plan(params.model, opts);
-    }
-
-    if (!params.speculative.draft.mparams.hf_repo.empty()) {
-        // without a requested type, discover every sidecar the draft repo ships to infer the type later
-        auto opts_spec = opts;
-        if (spec_types_is_default(params)) {
-            opts_spec.download_mtp    = true;
-            opts_spec.download_dflash = true;
-            opts_spec.download_dspark = true;
-        }
-        plan_spec = common_download_get_hf_plan(params.speculative.draft.mparams, opts_spec);
-    }
-
-    return common_models_handler{plan, plan_spec, opts};
-}
-
-static common_download_opts download_opts_for_url(const common_download_opts & opts, const std::string & url) {
-    common_download_opts result = opts;
-    try {
-        const auto hf    = common_http_parse_url(common_get_model_endpoint());
-        const auto parts = common_http_parse_url(url);
-
-        if (parts.scheme == hf.scheme &&
-            parts.host   == hf.host &&
-            parts.port   == hf.port &&
-            string_starts_with(result.bearer_token, "hf_")) {
-            return result;
-        }
-    } catch (const std::exception &) {
-    }
-    result.bearer_token.clear();
-    return result;
-}
-
-static std::vector<common_download_task> build_url_tasks(const common_params_model & model, common_download_opts opts) {
-    opts = download_opts_for_url(opts, model.url);
-    auto parts = common_download_get_all_parts(model.url);
-    std::vector<common_download_task> tasks;
-
-    // single-part: download straight to model.path if the user gave one (-m), else the cache default
-    if (parts.size() == 1) {
-        common_download_task task;
-        task.url        = parts[0];
-        task.local_path = model.path.empty() ? common_get_default_local_path(parts[0]) : model.path;
-        task.opts       = opts;
-        tasks.push_back(std::move(task));
-        return tasks;
-    }
-
-    // multi-part: place each part under the user's -m directory (if given), else the cache default
-    std::string base_dir;
-    if (!model.path.empty()) {
-        auto pos = model.path.rfind('/');
-        base_dir = pos == std::string::npos ? std::string(".") : model.path.substr(0, pos);
-    }
-
-    for (const auto & part : parts) {
-        common_download_task task;
-        task.url  = part;
-        task.opts = opts;
-
-        std::string local = common_get_default_local_path(part);
-        if (!base_dir.empty()) {
-            auto pos = local.rfind('/');
-            std::string name = pos == std::string::npos ? local : local.substr(pos + 1);
-            local = base_dir + "/" + name;
-        }
-        task.local_path = local;
-        tasks.push_back(std::move(task));
-    }
-    return tasks;
-}
-
-void common_models_handler_apply(common_models_handler & handler, common_params & params, common_download_callback * callback) {
-    std::vector<common_download_task> tasks;
-
-    auto & plan      = handler.plan;
-    auto & plan_spec = handler.plan_spec;
-
-    auto opts = handler.opts; // copy
-    opts.callback = callback;
-
-    // another process may hold the cache lock during finalization:
-    // let the download callback cancel that wait too
-    auto finalize = [callback](const hf_cache::hf_file & f) {
-        return hf_cache::finalize_file(f, [callback]() {
-            return !(callback && callback->is_cancelled());
-        });
-    };
-
-    // handle plain "url" if needed
-    auto handle_url = [&](common_params_model & model) {
-        if (!model.url.empty()) {
-            if (model.path.empty()) {
-                model.path = common_get_default_local_path(model.url);
-            }
-        }
-    };
-    handle_url(params.model);
-    handle_url(params.speculative.draft.mparams);
-
-    // handle plain "url" tasks (non-hf)
-    if (!params.model.url.empty()) {
-        auto url_tasks = build_url_tasks(params.model, opts);
-        // the first part is what gets loaded, so point params.model.path at it
-        if (!url_tasks.empty()) {
-            std::string first_path = url_tasks.front().local_path;
-            url_tasks.front().on_done = [&, first_path]() { params.model.path = first_path; };
-        }
-        for (auto & task : url_tasks) {
-            tasks.push_back(std::move(task));
-        }
-    }
-    bool had_spec_url = false;
-    if (!params.speculative.draft.mparams.url.empty()) {
-        common_download_task task;
-        task.url        = params.speculative.draft.mparams.url;
-        task.local_path = params.speculative.draft.mparams.path;
-        task.opts       = download_opts_for_url(opts, task.url);
-        tasks.push_back(task);
-        had_spec_url = true;
-    }
-
-    // handle hf_plan tasks
-    auto add_tasks = [&opts, &tasks, &finalize](const hf_cache::hf_files  & model_files,
-                                    const hf_cache::hf_file    & primary,
-                                    common_params_model        & model) {
-        for (size_t i = 0; i < model_files.size(); ++i) {
-            auto & model_file = model_files[i];
-            bool is_primary = (model_file.path == primary.path);
-            tasks.emplace_back(model_file, opts, [&, is_primary]() {
-                if (is_primary) {
-                    // the primary file is the first split (00001-of), use it as model path
-                    model.path = finalize(model_file);
-                } else {
-                    finalize(model_file);
-                }
-            });
-        }
-    };
-
-    // an explicit draft file selection (e.g. -md with -hfd) disables the sidecar resolution of the draft repo
-    if (!params.speculative.draft.mparams.hf_file.empty()) {
-        plan_spec.mtp    = {};
-        plan_spec.dflash = {};
-        plan_spec.dspark = {};
-    }
-
-    // infer the speculative type from the sidecar shipped by the draft repo when none is requested
-    if (spec_types_is_default(params)) {
-        if (!plan_spec.mtp.local_path.empty()) {
-            params.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_MTP };
-            plan_spec.dspark = {};
-            plan_spec.dflash = {};
-        } else if (!plan_spec.dspark.local_path.empty()) {
-            // dspark outranks dflash, its sidecar carries the extra Markov head
-            params.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_DSPARK };
-            plan_spec.dflash = {};
-        } else if (!plan_spec.dflash.local_path.empty()) {
-            params.speculative.types = { COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH };
-        }
-    }
-
-    // infer the speculative type from the draft GGUF metadata when none is requested
-    // note: reads only the first split - sharded drafts need an explicit --spec-type
-    if (spec_types_is_default(params) && !params.speculative.draft.mparams.path.empty()) {
-        const auto types_gguf = common_speculative_types_from_gguf(params.speculative.draft.mparams.path);
-        if (!types_gguf.empty()) {
-            params.speculative.types = types_gguf;
-        }
-    }
-
-    // when a sidecar type is requested, the draft repo resolves to its sidecar instead of a full model
-    const bool spec_sidecar_found = !plan_spec.mtp.local_path.empty() ||
-                                    !plan_spec.dflash.local_path.empty() ||
-                                    !plan_spec.dspark.local_path.empty();
-    if (!plan_spec.mtp.local_path.empty() && !had_spec_url) {
-        tasks.emplace_back(plan_spec.mtp, opts, [&]() {
-            // only use the discovered MTP head when no draft path is set yet
-            if (params.speculative.draft.mparams.path.empty()) {
-                params.speculative.draft.mparams.path = finalize(plan_spec.mtp);
-            } else {
-                finalize(plan_spec.mtp);
-            }
-        });
-    }
-    if (!plan_spec.dflash.local_path.empty() && !had_spec_url) {
-        tasks.emplace_back(plan_spec.dflash, opts, [&]() {
-            // only use the discovered DFlash sidecar when no draft path is set yet
-            if (params.speculative.draft.mparams.path.empty()) {
-                params.speculative.draft.mparams.path = finalize(plan_spec.dflash);
-            } else {
-                finalize(plan_spec.dflash);
-            }
-        });
-    }
-    if (!plan_spec.dspark.local_path.empty() && !had_spec_url) {
-        tasks.emplace_back(plan_spec.dspark, opts, [&]() {
-            // only use the discovered DSpark sidecar when no draft path is set yet
-            if (params.speculative.draft.mparams.path.empty()) {
-                params.speculative.draft.mparams.path = finalize(plan_spec.dspark);
-            } else {
-                finalize(plan_spec.dspark);
-            }
-        });
-    }
-
-    // a wired draft sidecar counts as an explicit draft for the main plan fallback below
-    if (spec_sidecar_found) {
-        had_spec_url = true;
-    }
-
-    // handle plan_spec (e.g. --spec-draft-hf)
-    if (!plan_spec.model_files.empty() && !had_spec_url && !spec_sidecar_found) {
-        add_tasks(plan_spec.model_files, plan_spec.primary, params.speculative.draft.mparams);
-        had_spec_url = true;
-    }
-
-    if (!plan.model_files.empty()) {
-        add_tasks(plan.model_files, plan.primary, params.model);
-    }
-    if (!plan.mtp.local_path.empty() && !had_spec_url) {
-        tasks.emplace_back(plan.mtp, opts, [&]() {
-            // only fall back to the discovered MTP head when no draft was explicitly provided
-            if (params.speculative.draft.mparams.empty()) {
-                params.speculative.draft.mparams.path = finalize(plan.mtp);
-            } else {
-                finalize(plan.mtp);
-            }
-        });
-    }
-    if (!plan.dflash.local_path.empty() && !had_spec_url) {
-        tasks.emplace_back(plan.dflash, opts, [&]() {
-            // only fall back to the discovered DFlash sidecar when no draft was explicitly provided
-            if (params.speculative.draft.mparams.empty()) {
-                params.speculative.draft.mparams.path = finalize(plan.dflash);
-            } else {
-                finalize(plan.dflash);
-            }
-        });
-    }
-    if (!plan.dspark.local_path.empty() && !had_spec_url) {
-        tasks.emplace_back(plan.dspark, opts, [&]() {
-            // only fall back to the discovered DSpark sidecar when no draft was explicitly provided
-            if (params.speculative.draft.mparams.empty()) {
-                params.speculative.draft.mparams.path = finalize(plan.dspark);
-            } else {
-                finalize(plan.dspark);
-            }
-        });
-    }
-    // run all tasks in parallel
-    if (!params.offline) {
-        // if duplicated files are found, only download once (but still call on_done for each task)
-        std::unordered_map<std::string, common_download_task *> unique_tasks;
-        for (auto & task : tasks) {
-            auto it = unique_tasks.find(task.local_path);
-            if (it == unique_tasks.end()) {
-                unique_tasks[task.local_path] = &task;
-            }
-        }
-        std::vector<common_download_task> unique_tasks_vec;
-        for (auto & pair : unique_tasks) {
-            LOG_DBG("download task: %s -> %s\n", pair.second->url.c_str(), pair.second->local_path.c_str());
-            unique_tasks_vec.push_back(*pair.second);
-        }
-        common_download_run_tasks(unique_tasks_vec);
-    }
-
-    // download successful, update params with the downloaded paths
-    for (const auto & task : tasks) {
-        if (task.on_done) {
-            task.on_done();
-        }
-    }
-}
-
-//
 // CLI argument parsing functions
 //
 
@@ -741,13 +413,17 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
         throw std::invalid_argument("error: --ignore-eos is not supported with --grammar or --json-schema\n");
     }
 
-    // the server gets the model itself, /health answers while it is downloaded
     if (ctx_arg.ex != LLAMA_EXAMPLE_SERVER) {
-        common_models_handler handler = common_models_handler_init(params, ctx_arg.ex);
-        common_models_handler_apply(handler, params);
-
         if (!params.usage && !params.completion && params.model.path.empty()) {
-            throw std::invalid_argument("error: --model or -hf is required\n");
+            throw std::invalid_argument("error: --model is required\n");
+        }
+    }
+
+    if (params.speculative.types == std::vector<enum common_speculative_type>{COMMON_SPECULATIVE_TYPE_NONE} &&
+        !params.speculative.draft.mparams.path.empty()) {
+        const auto types_gguf = common_speculative_types_from_gguf(params.speculative.draft.mparams.path);
+        if (!types_gguf.empty()) {
+            params.speculative.types = types_gguf;
         }
     }
 
@@ -1150,19 +826,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ));
 
     add_opt(common_arg(
-        {"-cl", "--cache-list"},
-        "show list of models in cache",
-        [](common_params &) {
-            auto models = common_list_cached_models();
-            printf("number of models in cache: %zu\n", models.size());
-            for (size_t i = 0; i < models.size(); i++) {
-                printf("%4zu. %s\n", i + 1, models[i].to_string().c_str());
-            }
-            exit(0);
-        }
-    ));
-
-    add_opt(common_arg(
         {"--completion-bash"},
         "print source-able bash completion script for llama.cpp",
         [](common_params & params) {
@@ -1178,7 +841,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (params.cpuparams.n_threads <= 0) {
                 params.cpuparams.n_threads = std::thread::hardware_concurrency();
             }
-            params.moe_cache_fit_keep.threads = true;
         }
     ).set_env("LLAMA_ARG_THREADS"));
 
@@ -1190,7 +852,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (params.cpuparams_batch.n_threads <= 0) {
                 params.cpuparams_batch.n_threads = std::thread::hardware_concurrency();
             }
-            params.moe_cache_fit_keep.threads_batch = true;
         }
     ));
 
@@ -1293,30 +954,10 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ));
 
     add_opt(common_arg(
-        {"-lcs", "--lookup-cache-static"}, "FNAME",
-        "path to static lookup cache to use for lookup decoding (not updated by generation)",
-        [](common_params & params, const std::string & value) {
-            params.speculative.ngram_cache.lookup_cache_static = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"-lcd", "--lookup-cache-dynamic"}, "FNAME",
-        "path to dynamic lookup cache to use for lookup decoding (updated by generation)",
-        [](common_params & params, const std::string & value) {
-            params.speculative.ngram_cache.lookup_cache_dynamic = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
         {"-c", "--ctx-size"}, "N",
         string_format("size of the prompt context (default: %d, 0 = loaded from model)", params.n_ctx),
         [](common_params & params, int value) {
             params.n_ctx = value;
-            if (value == 0) {
-                // disable context reduction in llama_params_fit if the user explicitly requests the full context size:
-                params.fit_params_min_ctx = UINT32_MAX;
-            }
         }
     ).set_env("LLAMA_ARG_CTX_SIZE"));
 
@@ -1342,7 +983,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         string_format("logical maximum batch size (default: %d)", params.n_batch),
         [](common_params & params, int value) {
             params.n_batch = value;
-            params.moe_cache_fit_keep.n_batch = true;
         }
     ).set_env("LLAMA_ARG_BATCH"));
 
@@ -1351,7 +991,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         string_format("physical maximum batch size (default: %d)", params.n_ubatch),
         [](common_params & params, int value) {
             params.n_ubatch = value;
-            params.moe_cache_fit_keep.n_ubatch = true;
         }
     ).set_env("LLAMA_ARG_UBATCH"));
 
@@ -1444,7 +1083,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.ctx_shift = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_IMATRIX}).set_env("LLAMA_ARG_CONTEXT_SHIFT"));
+    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY}).set_env("LLAMA_ARG_CONTEXT_SHIFT"));
 
     add_opt(common_arg(
         {"--chunks"}, "N",
@@ -1452,7 +1091,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.n_chunks = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY, LLAMA_EXAMPLE_IMATRIX}));
+    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg({ "-fa", "--flash-attn" }, "[on|off|auto]",
                        string_format("set Flash Attention use ('on', 'off', or 'auto', default: '%s')",
@@ -1500,20 +1139,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
         }
     ));
-
-    add_opt(common_arg(
-        {"--in-file"}, "FNAME",
-        "an input file (use comma-separated values to specify multiple files)",
-        [](common_params & params, const std::string & value) {
-            for (const auto & item : parse_csv_row(value)) {
-                std::ifstream file(item);
-                if (!file) {
-                    throw std::runtime_error(string_format("error: failed to open file '%s'\n", item.c_str()));
-                }
-                params.in_files.push_back(item);
-            }
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
 
     add_opt(common_arg(
         {"-bf", "--binary-file"}, "FNAME",
@@ -2230,7 +1855,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             else if (value == "mmap+mlock") { params.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK; }
             else if (value == "dio")        { params.load_mode = LLAMA_LOAD_MODE_DIRECT_IO;  }
             else { throw std::invalid_argument("invalid value"); }
-            params.moe_cache_fit_keep.load_mode = true;
         }
     ).set_env("LLAMA_ARG_LOAD_MODE"));
 
@@ -2328,17 +1952,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid value");
             }
             params.moe_cache_cpu_share = share;
-            params.moe_cache_fit_keep.cpu_share = true;
         }
     ).set_env("LLAMA_ARG_MOE_CACHE_CPU_SHARE"));
-
-    add_opt(common_arg(
-        {"--moe-cache-fit"},
-        "pick the MoE cache arguments that are not given from the free memory and the CPUs: the experts kept in the CPU, --moe-cache-mib, --load-mode, --threads, --threads-batch, --ubatch-size and --batch-size",
-        [](common_params & params) {
-            params.moe_cache_fit = true;
-        }
-    ).set_env("LLAMA_ARG_MOE_CACHE_FIT"));
 
     add_opt(common_arg(
         {"-ncffn", "--n-cpu-ffn"}, "N",
@@ -2370,55 +1985,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
         }
     ).set_env("LLAMA_ARG_N_GPU_LAYERS"));
-
-    add_opt(common_arg(
-        { "-fit", "--fit" }, "[on|off]",
-        string_format("whether to adjust unset arguments to fit in device memory ('on' or 'off', default: '%s')", params.fit_params ? "on" : "off"),
-        [](common_params & params, const std::string & value) {
-            if (is_truthy(value)) {
-                params.fit_params = true;
-            } else if (is_falsey(value)) {
-                params.fit_params = false;
-            } else {
-                throw std::runtime_error(
-                    string_format("error: unknown value for --fit: '%s'\n", value.c_str()));
-            }
-        }
-    ).set_env("LLAMA_ARG_FIT"));
-
-    add_opt(common_arg(
-        { "-fitt", "--fit-target" }, "MiB0,MiB1,MiB2,...",
-        string_format("target margin per device for --fit, comma-separated list of values, "
-            "single value is broadcast across all devices, default: %zu", params.fit_params_target[0]/(1024*1024)),
-        [](common_params & params, const std::string & value) {
-            std::string arg_next = value;
-
-            // split string by , and /
-            const std::regex regex{ R"([,/]+)" };
-            std::sregex_token_iterator it{ arg_next.begin(), arg_next.end(), regex, -1 };
-            std::vector<std::string> split_arg{ it, {} };
-            if (split_arg.size() > llama_max_devices()) {
-                throw std::invalid_argument(
-                    string_format("got %zu input configs, but system only has %zu devices", split_arg.size(), llama_max_devices())
-                );
-            }
-            if (split_arg.size() == 1) {
-                std::fill(params.fit_params_target.begin(), params.fit_params_target.end(), std::stoull(split_arg[0]) * 1024*1024);
-                return;
-            }
-            for (size_t i = 0; i < split_arg.size(); i++) {
-                params.fit_params_target[i] = std::stoull(split_arg[i]) * 1024*1024;
-            }
-        }
-    ).set_env("LLAMA_ARG_FIT_TARGET"));
-
-    add_opt(common_arg(
-        { "-fitc", "--fit-ctx" }, "N",
-        string_format("minimum ctx size that can be set by --fit option, default: %" PRIu32, params.fit_params_min_ctx),
-        [](common_params & params, int value) {
-            params.fit_params_min_ctx = value;
-        }
-    ).set_env("LLAMA_ARG_FIT_CTX"));
 
     add_opt(common_arg(
         {"--check-tensors"},
@@ -2555,140 +2121,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
         }
     ).set_env("LLAMA_ARG_SHARD"));
-
-    add_opt(common_arg(
-        {"-mu", "--model-url"}, "MODEL_URL",
-        "model download url (default: unused)",
-        [](common_params & params, const std::string & value) {
-            params.model.url = value;
-        }
-    ).set_env("LLAMA_ARG_MODEL_URL"));
-
-    add_opt(common_arg(
-        {"-hf", "-hfr", "--hf-repo"}, "<user>/<model>[:quant]",
-        "Hugging Face model repository; quant is optional, case-insensitive, default to Q4_K_M, or falls back to the first file in the repo if Q4_K_M doesn't exist.\n"
-        "mmproj is also downloaded automatically if available. to disable, add --no-mmproj\n"
-        "example: ggml-org/GLM-4.7-Flash-GGUF:Q4_K_M\n"
-        "(default: unused)",
-        [](common_params & params, const std::string & value) {
-            params.model.hf_repo = value;
-        }
-    ).set_env("LLAMA_ARG_HF_REPO"));
-
-    add_opt(common_arg(
-        {"-hff", "--hf-file"}, "FILE",
-        "Hugging Face model file. If specified, it will override the quant in --hf-repo (default: unused)",
-        [](common_params & params, const std::string & value) {
-            params.model.hf_file = value;
-        }
-    ).set_env("LLAMA_ARG_HF_FILE"));
-
-    add_opt(common_arg(
-        {"-hft", "--hf-token"}, "TOKEN",
-        "Hugging Face access token (default: value from HF_TOKEN environment variable)",
-        [](common_params & params, const std::string & value) {
-            params.hf_token = value;
-        }
-    ).set_env("HF_TOKEN"));
-
-    add_opt(common_arg(
-        {"-o", "--output", "--output-file"}, "FNAME",
-        string_format("output file (default: '%s')", params.out_file.c_str()),
-        [](common_params & params, const std::string & value) {
-            params.out_file = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"-ofreq", "--output-frequency"}, "N",
-        string_format("output the imatrix every N iterations (default: %d)", params.n_out_freq),
-        [](common_params & params, int value) {
-            params.n_out_freq = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--output-format"}, "{gguf,dat}",
-        string_format("output format for imatrix file (default: %s)", params.imat_dat > 0 ? "dat" : "gguf"),
-        [](common_params & params, const std::string & value) {
-            /**/ if (value == "gguf") { params.imat_dat = -1; }
-            else if (value == "dat")  { params.imat_dat = 1;  }
-            else { throw std::invalid_argument("invalid output format"); }
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--save-frequency"}, "N",
-        string_format("save an imatrix copy every N iterations (default: %d)", params.n_save_freq),
-        [](common_params & params, int value) {
-            params.n_save_freq = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--process-output"},
-        string_format("collect data for the output tensor (default: %s)", params.process_output ? "true" : "false"),
-        [](common_params & params) {
-            params.process_output = true;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--nextn"},
-        string_format("collect data for MTP/NextN layers (default: %s)", params.load_mtp ? "true" : "false"),
-        [](common_params & params) {
-            params.load_mtp = true;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--ppl"},
-        {"--no-ppl"},
-        string_format("whether to compute perplexity (default: %s)", params.compute_ppl ? "true" : "false"),
-        [](common_params & params, bool value) {
-            params.compute_ppl = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--chunk", "--from-chunk"}, "N",
-        string_format("start processing the input from chunk N (default: %d)", params.i_chunk),
-        [](common_params & params, int value) {
-            params.i_chunk = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--show-statistics"},
-        string_format("show imatrix statistics and then exit (default: %s)", params.show_statistics ? "true" : "false"),
-        [](common_params & params) {
-            params.show_statistics = true;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--parse-special"},
-        string_format("parse special tokens (chat, tool, etc) (default: %s)", params.parse_special ? "true" : "false"),
-        [](common_params & params) {
-            params.parse_special = true;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--dkl-probe"},
-        string_format("measure the degrade-one delta-KL of each tensor (default: %s)", params.dkl_probe ? "true" : "false"),
-        [](common_params & params) {
-            params.dkl_probe = true;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
-
-    add_opt(common_arg(
-        {"--probe-chunks"}, "N",
-        string_format("number of chunks the probe scores per tensor (default: %d)", params.n_probe_chunks),
-        [](common_params & params, int value) {
-            params.n_probe_chunks = value;
-        }
-    ).set_examples({LLAMA_EXAMPLE_IMATRIX}));
 
     add_opt(common_arg(
         {"--embd-normalize"}, "N",
@@ -3199,14 +2631,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     ));
 
     add_opt(common_arg(
-        {"--offline"},
-        "Offline mode: forces use of cache, prevents network access",
-        [](common_params & params) {
-            params.offline = true;
-        }
-    ).set_env("LLAMA_ARG_OFFLINE"));
-
-    add_opt(common_arg(
         {"-lv", "--verbosity", "--log-verbosity"}, "N",
         string_format("Set the verbosity threshold. Messages with a higher verbosity will be ignored. Values:\n"
             " - 0: generic output\n"
@@ -3243,14 +2667,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     //
     // speculative parameters
     //
-
-    add_opt(common_arg(
-        {"--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft"}, "<user>/<model>[:quant]",
-        "Same as --hf-repo, but for the draft model (default: unused)",
-        [](common_params & params, const std::string & value) {
-            params.speculative.draft.mparams.hf_repo = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_HF_REPO"));
 
     add_opt(common_arg(
         {"--spec-draft-threads", "-td", "--threads-draft"}, "N",
@@ -3563,9 +2979,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "draft model for speculative decoding (default: unused)",
         [](common_params & params, const std::string & value) {
             params.speculative.draft.mparams.path = value;
-            params.speculative.draft.mparams.hf_file = value; // will be used if --spec-draft-hf is set
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_IMATRIX}).set_env("LLAMA_ARG_SPEC_DRAFT_MODEL"));
+    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_MODEL"));
 
     add_opt(common_arg(
         {"--spec-type"}, common_speculative_all_types_str(),
@@ -3577,175 +2992,6 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.speculative.types.insert(params.speculative.types.end(), types.begin(), types.end());
         }
     ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_TYPE"));
-
-    add_opt(common_arg(
-        {"--spec-ngram-mod-n-min"}, "N",
-        string_format("minimum number of ngram tokens to use for ngram-based speculative decoding (default: %d)", params.speculative.ngram_mod.n_min),
-        [](common_params & params, int value) {
-            if (value < 0 || value > 1024) {
-                throw std::invalid_argument("ngram n-min must be between 0 and 1024 inclusive");
-            }
-            params.speculative.ngram_mod.n_min = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-mod-n-max"}, "N",
-        string_format("maximum number of ngram tokens to use for ngram-based speculative decoding (default: %d)", params.speculative.ngram_mod.n_max),
-        [](common_params & params, int value) {
-            if (value < 0 || value > 1024) {
-                throw std::invalid_argument("ngram n-max must be between 0 and 1024 inclusive");
-            }
-            params.speculative.ngram_mod.n_max = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-mod-n-match"}, "N",
-        string_format("ngram-mod lookup length (default: %d)", params.speculative.ngram_mod.n_match),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram size N must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_mod.n_match = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-suffix-n-min"}, "N",
-        string_format("minimum suffix match length for ngram-suffix SAM (default: %d)", params.speculative.ngram_suffix.n_min),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram-suffix n-min must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_suffix.n_min = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-suffix-n-max"}, "N",
-        string_format("maximum draft length for ngram-suffix SAM (default: %d)", params.speculative.ngram_suffix.n_max),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram-suffix n-max must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_suffix.n_max = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-suffix-n-match"}, "N",
-        string_format("maximum suffix match window for ngram-suffix SAM (default: %d)", params.speculative.ngram_suffix.n_match),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram-suffix n-match must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_suffix.n_match = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-simple-size-n"}, "N",
-        string_format("ngram size N for ngram-simple speculative decoding, length of lookup n-gram (default: %d)", params.speculative.ngram_simple.size_n),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram size N must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_simple.size_n = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-simple-size-m"}, "N",
-        string_format("ngram size M for ngram-simple speculative decoding, length of draft m-gram (default: %d)", params.speculative.ngram_simple.size_m),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram size M must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_simple.size_m = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-simple-min-hits"}, "N",
-        string_format("minimum hits for ngram-simple speculative decoding (default: %d)", params.speculative.ngram_simple.min_hits),
-        [](common_params & params, int value) {
-            if (value < 1) {
-                throw std::invalid_argument("ngram min hits must be at least 1");
-            }
-            params.speculative.ngram_simple.min_hits = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-map-k-size-n"}, "N",
-        string_format("ngram size N for ngram-map-k speculative decoding, length of lookup n-gram (default: %d)", params.speculative.ngram_map_k.size_n),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram size N must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_map_k.size_n = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-map-k-size-m"}, "N",
-        string_format("ngram size M for ngram-map-k speculative decoding, length of draft m-gram (default: %d)", params.speculative.ngram_map_k.size_m),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram size M must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_map_k.size_m = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-map-k-min-hits"}, "N",
-        string_format("minimum hits for ngram-map-k speculative decoding (default: %d)", params.speculative.ngram_map_k.min_hits),
-        [](common_params & params, int value) {
-            if (value < 1) {
-                throw std::invalid_argument("ngram min hits must be at least 1");
-            }
-            params.speculative.ngram_map_k.min_hits = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-map-k4v-size-n"}, "N",
-        string_format("ngram size N for ngram-map-k4v speculative decoding, length of lookup n-gram (default: %d)", params.speculative.ngram_map_k4v.size_n),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram size N must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_map_k4v.size_n = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-map-k4v-size-m"}, "N",
-        string_format("ngram size M for ngram-map-k4v speculative decoding, length of draft m-gram (default: %d)", params.speculative.ngram_map_k4v.size_m),
-        [](common_params & params, int value) {
-            if (value < 1 || value > 1024) {
-                throw std::invalid_argument("ngram size M must be between 1 and 1024 inclusive");
-            }
-            params.speculative.ngram_map_k4v.size_m = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-ngram-map-k4v-min-hits"}, "N",
-        string_format("minimum hits for ngram-map-k4v speculative decoding (default: %d)", params.speculative.ngram_map_k4v.min_hits),
-        [](common_params & params, int value) {
-            if (value < 1) {
-                throw std::invalid_argument("ngram min hits must be at least 1");
-            }
-            params.speculative.ngram_map_k4v.min_hits = value;
-        }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
-
-    //
-    // removed params
-    //
 
     return ctx_arg;
 }
