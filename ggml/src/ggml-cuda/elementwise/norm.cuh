@@ -18,11 +18,6 @@ static __device__ __forceinline__ float4 rms_norm_load4(const T * x, const int i
     }
 }
 
-void ggml_cuda_op_norm(ggml_backend_cuda_context & ctx,
-                       ggml_tensor *               dst,
-                       ggml_tensor *               mul = nullptr,
-                       ggml_tensor *               add = nullptr);
-
 void ggml_cuda_op_rms_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 
 void ggml_cuda_op_rms_norm_scale_fused(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * scale_tensor);
@@ -31,8 +26,6 @@ void ggml_cuda_op_rms_norm_fused_add(ggml_backend_cuda_context & ctx,
                                      ggml_tensor *               dst,
                                      ggml_tensor *               mul_tensor,
                                      ggml_tensor *               add_tensor);
-
-void ggml_cuda_op_l2_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 
 struct ggml_cuda_q8_1_targets;
 

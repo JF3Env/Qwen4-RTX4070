@@ -296,7 +296,6 @@ extern "C" {
         GGML_OP_SUB,
         GGML_OP_MUL,
         GGML_OP_DIV,
-        GGML_OP_SQR,
         GGML_OP_SQRT,
         GGML_OP_LOG,
         GGML_OP_SUM,
@@ -305,9 +304,7 @@ extern "C" {
         GGML_OP_ARGMAX,
         GGML_OP_REPEAT,
         GGML_OP_CONCAT,
-        GGML_OP_NORM, // normalize
         GGML_OP_RMS_NORM,
-        GGML_OP_L2_NORM,
 
         GGML_OP_MUL_MAT,
         GGML_OP_MUL_MAT_ID,
@@ -336,7 +333,6 @@ extern "C" {
         GGML_OP_SSM_CONV,
         GGML_OP_GATED_DELTA_NET,
         GGML_OP_LIGHTNING_INDEXER,
-        GGML_OP_DSV4_HC_COMB,
         GGML_OP_DSV4_HC_PRE,
         GGML_OP_DSV4_HC_POST,
         GGML_OP_TOP_K_MASK,
@@ -351,38 +347,18 @@ extern "C" {
     enum ggml_unary_op {
         GGML_UNARY_OP_ABS,
         GGML_UNARY_OP_SGN,
-        GGML_UNARY_OP_NEG,
         GGML_UNARY_OP_STEP,
         GGML_UNARY_OP_TANH,
-        GGML_UNARY_OP_ELU,
-        GGML_UNARY_OP_RELU,
         GGML_UNARY_OP_SIGMOID,
-        GGML_UNARY_OP_GELU,
-        GGML_UNARY_OP_GELU_QUICK,
         GGML_UNARY_OP_SILU,
-        GGML_UNARY_OP_HARDSWISH,
-        GGML_UNARY_OP_HARDSIGMOID,
         GGML_UNARY_OP_EXP,
-        GGML_UNARY_OP_EXPM1,
         GGML_UNARY_OP_SOFTPLUS,
-        GGML_UNARY_OP_GELU_ERF,
-        GGML_UNARY_OP_XIELU,
-        GGML_UNARY_OP_FLOOR,
-        GGML_UNARY_OP_CEIL,
-        GGML_UNARY_OP_ROUND,
-        GGML_UNARY_OP_TRUNC,
 
         GGML_UNARY_OP_COUNT,
     };
 
     enum ggml_glu_op {
-        GGML_GLU_OP_REGLU,
-        GGML_GLU_OP_GEGLU,
         GGML_GLU_OP_SWIGLU,
-        GGML_GLU_OP_SWIGLU_OAI,
-        GGML_GLU_OP_GEGLU_ERF,
-        GGML_GLU_OP_GEGLU_QUICK,
-        GGML_GLU_OP_SWIGLU_CLAMP,
 
         GGML_GLU_OP_COUNT,
     };
@@ -696,11 +672,6 @@ extern "C" {
             struct ggml_tensor  * a,
             struct ggml_tensor  * b);
 
-    GGML_API struct ggml_tensor * ggml_sqr(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
     GGML_API struct ggml_tensor * ggml_sqrt(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
@@ -793,91 +764,17 @@ extern "C" {
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
 
-
-
-
-    GGML_API struct ggml_tensor * ggml_relu(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-
     GGML_API struct ggml_tensor * ggml_sigmoid(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
-
-
-    GGML_API struct ggml_tensor * ggml_gelu(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-    // GELU using erf (error function) when possible
-    // some backends may fallback to approximation based on Abramowitz and Stegun formula
-    GGML_API struct ggml_tensor * ggml_gelu_erf(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-
 
     GGML_API struct ggml_tensor * ggml_silu(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
 
-
-    // a - dy
-    // b - x
-
-    // a - dy
-    // b - x
-
-    // hardswish(x) = x * relu6(x + 3) / 6
-
-    // hardsigmoid(x) = relu6(x + 3) / 6
-
     GGML_API struct ggml_tensor * ggml_exp(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
-
-
-    GGML_API struct ggml_tensor * ggml_floor(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-    GGML_API struct ggml_tensor * ggml_ceil(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-    GGML_API struct ggml_tensor * ggml_round(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-     /**
-     * Truncates the fractional part of each element in the tensor (towards zero).
-     * For example: trunc(3.7) = 3.0, trunc(-2.9) = -2.0
-     * Similar to std::trunc in C/C++.
-     */
-
-    GGML_API struct ggml_tensor * ggml_trunc(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-    // xIELU activation function
-    // x = x * (c_a(alpha_n) + c_b(alpha_p, beta) * sigmoid(beta * x)) + eps * (x > 0)
-    // where c_a = softplus and c_b(a, b) = softplus(a) + b are constraining functions
-    // that constrain the positive and negative source alpha values respectively
-    GGML_API struct ggml_tensor * ggml_xielu(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a,
-            float alpha_n,
-            float alpha_p,
-            float beta,
-            float eps);
 
     // gated linear unit ops
     // A: n columns, r rows,
@@ -889,27 +786,9 @@ extern "C" {
              enum ggml_glu_op     op,
              bool                 swapped);
 
-    GGML_API struct ggml_tensor * ggml_reglu(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-    GGML_API struct ggml_tensor * ggml_geglu(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
     GGML_API struct ggml_tensor * ggml_swiglu(
             struct ggml_context * ctx,
             struct ggml_tensor  * a);
-
-
-    GGML_API struct ggml_tensor * ggml_geglu_erf(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a);
-
-
-
 
     // A: n columns, r rows,
     // B: n columns, r rows,
@@ -919,46 +798,10 @@ extern "C" {
              struct ggml_tensor * b,
              enum ggml_glu_op     op);
 
-    GGML_API struct ggml_tensor * ggml_reglu_split(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a,
-            struct ggml_tensor  * b);
-
-    GGML_API struct ggml_tensor * ggml_geglu_split(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a,
-            struct ggml_tensor  * b);
-
     GGML_API struct ggml_tensor * ggml_swiglu_split(
             struct ggml_context * ctx,
             struct ggml_tensor  * a,
             struct ggml_tensor  * b);
-
-    GGML_API struct ggml_tensor * ggml_geglu_erf_split(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a,
-            struct ggml_tensor  * b);
-
-
-    GGML_API struct ggml_tensor * ggml_swiglu_oai(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a,
-            struct ggml_tensor  * b,
-            float                 alpha,
-            float                 limit);
-
-    GGML_API struct ggml_tensor * ggml_swiglu_clamp(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a,
-            struct ggml_tensor  * b,
-            float                 limit);
-
-    // normalize along rows
-    GGML_API struct ggml_tensor * ggml_norm(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a,
-            float                 eps);
-
 
     GGML_API struct ggml_tensor * ggml_rms_norm(
             struct ggml_context * ctx,
@@ -966,17 +809,6 @@ extern "C" {
             float                 eps);
 
     GGML_API struct ggml_tensor * ggml_rms_norm_inplace(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * a,
-            float                 eps);
-
-    // group normalize along ne0*ne1*n_groups
-    // used in stable-diffusion
-
-
-    // l2 normalize along rows
-    // used in rwkv v7
-    GGML_API struct ggml_tensor * ggml_l2_norm(
             struct ggml_context * ctx,
             struct ggml_tensor  * a,
             float                 eps);
@@ -1822,20 +1654,6 @@ extern "C" {
     // In short these operations are replacements for the original residual connection (x = transformer(x) + x)
     // using a richer representation through streams.
     //
-    // hc_comb: mixes [(2 + hc)*hc, n_tokens], scale [3], base [(2 + hc)*hc]
-    //          -> [dst_hc, src_hc, n_tokens]
-    // logits[dst, src, t] = mixes[2*hc + dst + hc*src, t]*scale[2]
-    //                         + base[2*hc + dst + hc*src]
-    // Softmax over dst, add eps, normalize over src, then repeat normalization
-    // over dst followed by src for iterations 1 through n_iter - 1.
-    GGML_API struct ggml_tensor * ggml_dsv4_hc_comb(
-            struct ggml_context * ctx,
-            struct ggml_tensor  * mixes,
-            struct ggml_tensor  * scale,
-            struct ggml_tensor  * base,
-            float                 eps,
-            int32_t               n_iter);
-
     // hc_pre: x [n_embd, hc, n_tokens], weights [hc, n_tokens] -> [n_embd, n_tokens]
     //   result[i, t] = sum_h x[i, h, t]*weights[h, t]
     //

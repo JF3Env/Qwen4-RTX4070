@@ -182,15 +182,12 @@ static bool ggml_cuda_op_writes_only_dst(enum ggml_op op) {
         case GGML_OP_MUL:
         case GGML_OP_DIV:
         case GGML_OP_SCALE:
-        case GGML_OP_SQR:
         case GGML_OP_SQRT:
         case GGML_OP_CLAMP:
         case GGML_OP_LOG:
         case GGML_OP_UNARY:
         case GGML_OP_GLU:
         case GGML_OP_RMS_NORM:
-        case GGML_OP_NORM:
-        case GGML_OP_L2_NORM:
         case GGML_OP_ROPE:
         case GGML_OP_SOFT_MAX:
         case GGML_OP_GET_ROWS:
@@ -208,7 +205,6 @@ static bool ggml_cuda_op_writes_only_dst(enum ggml_op op) {
         case GGML_OP_ARANGE:
         case GGML_OP_CONV_2D_DW:
         case GGML_OP_LIGHTNING_INDEXER:
-        case GGML_OP_DSV4_HC_COMB:
         case GGML_OP_DSV4_HC_PRE:
         case GGML_OP_DSV4_HC_POST:
         case GGML_OP_TOP_K_MASK:

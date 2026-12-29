@@ -409,8 +409,6 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
         case GGML_OP_TOP_K:
         case GGML_OP_SUM_ROWS:
         case GGML_OP_ARGMAX:
-        case GGML_OP_NORM:
-        case GGML_OP_L2_NORM:
         case GGML_OP_PAD:
             // the kernels take an F32 src0 only
             return src0->type == GGML_TYPE_F32;

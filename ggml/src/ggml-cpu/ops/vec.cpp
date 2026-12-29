@@ -2,12 +2,6 @@
 
 #include <cassert>
 
-// precomputed gelu table for f16 (128 KB)
-ggml_fp16_t ggml_table_gelu_f16[1 << 16];
-
-// precomputed quick gelu table for f16 (128 KB)
-ggml_fp16_t ggml_table_gelu_quick_f16[1 << 16];
-
 void ggml_vec_dot_f32(int n, float * GGML_RESTRICT s, size_t bs, const float * GGML_RESTRICT x, size_t bx, const float * GGML_RESTRICT y, size_t by, int nrc) {
     assert(nrc == 1);
     GGML_UNUSED(nrc);
@@ -127,46 +121,6 @@ void ggml_vec_swiglu_f32(const int n, float * y, const float * x, const float * 
     for (; i < n; ++i) {
         y[i] = ggml_silu_f32(x[i]) * g[i];
     }
-}
-
-void ggml_vec_gelu_quick_f32(const int n, float * y, const float * x) {
-    int i = 0;
-    for (; i + 7 < n; i += 8) {
-        _mm256_storeu_ps(y + i, ggml_v_gelu_quick(_mm256_loadu_ps(x + i)));
-    }
-    for (; i < n; ++i) {
-        y[i] = ggml_gelu_quick_f32(x[i]);
-    }
-}
-
-void ggml_vec_geglu_quick_f32(const int n, float * y, const float * x, const float * g) {
-    int i = 0;
-    for (; i + 7 < n; i += 8) {
-        _mm256_storeu_ps(y + i, _mm256_mul_ps(ggml_v_gelu_quick(_mm256_loadu_ps(x + i)), _mm256_loadu_ps(g + i)));
-    }
-    for (; i < n; ++i) {
-        y[i] = ggml_gelu_quick_f32(x[i]) * g[i];
-    }
-}
-
-ggml_float ggml_vec_cvar_f32(const int n, float * y, const float * x, const float mean) {
-    int i = 0;
-    ggml_float sum = 0;
-    for (; i + 7 < n; i += 8) {
-        __m256 val = _mm256_sub_ps(_mm256_loadu_ps(x + i), _mm256_set1_ps(mean));
-        _mm256_storeu_ps(y + i, val);
-        val = _mm256_mul_ps(val, val);
-        __m128 val2 = _mm_add_ps(_mm256_extractf128_ps(val, 1), _mm256_castps256_ps128(val));
-        val2 = _mm_add_ps(val2, _mm_movehl_ps(val2, val2));
-        val2 = _mm_add_ss(val2, _mm_movehdup_ps(val2));
-        sum += (ggml_float)_mm_cvtss_f32(val2);
-    }
-    for (; i < n; ++i) {
-        float val = x[i] - mean;
-        y[i] = val;
-        sum += (ggml_float)(val * val);
-    }
-    return sum/n;
 }
 
 ggml_float ggml_vec_soft_max_f32(const int n, float * y, const float * x, float max) {

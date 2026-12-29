@@ -53,12 +53,6 @@ static const llm_fused_op_probe llm_fused_op_dsv4_hc_pre_probe = {
     /*.n_tokens_per_seq =*/ 1,
 };
 
-static const llm_fused_op_probe llm_fused_op_dsv4_hc_comb_probe = {
-    /*.op               =*/ LLM_FUSED_OP_DSV4_HC_COMB,
-    /*.name             =*/ "fused DeepSeek V4 HC comb",
-    /*.n_tokens_per_seq =*/ 1,
-};
-
 static const llm_fused_op_probe llm_fused_op_dsv4_hc_post_probe = {
     /*.op               =*/ LLM_FUSED_OP_DSV4_HC_POST,
     /*.name             =*/ "fused DeepSeek V4 HC post",
@@ -239,7 +233,6 @@ nano_context::nano_context(
     cparams.auto_fa    = params.flash_attn_type == NANO_FLASH_ATTN_TYPE_AUTO;
 
     cparams.fused_dsv4_hc_pre  = true;
-    cparams.fused_dsv4_hc_comb = true;
     cparams.fused_dsv4_hc_post = true;
     cparams.auto_fhc           = true;
 
@@ -647,7 +640,6 @@ bool nano_context::resolve_fused_ops(const nano_memory_context_i * mctx, uint32_
     if (cparams.auto_fhc) {
         NANO_LOG_INFO("%s: resolving fused DeepSeek V4 HC support:\n", func);
         resolve(llm_fused_op_dsv4_hc_pre_probe,  cparams.fused_dsv4_hc_pre);
-        resolve(llm_fused_op_dsv4_hc_comb_probe, cparams.fused_dsv4_hc_comb);
         resolve(llm_fused_op_dsv4_hc_post_probe, cparams.fused_dsv4_hc_post);
         cparams.auto_fhc = false;
     }

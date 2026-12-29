@@ -8,65 +8,6 @@
 #include "q8_1-store.cuh"
 #include <cstdint>
 
-template <int block_size, bool do_multiply = false, bool do_add = false>
-static __global__ void __launch_bounds__(block_size, 1) norm_f32(const float * x,
-                                float *       dst,
-                                const int     ncols,
-                                const int     nchannels,
-                                const int     nsamples,
-                                const int64_t stride_row,
-                                const int64_t stride_channel,
-                                const int64_t stride_sample,
-                                const float   eps,
-                                const float * mul,
-                                const float * add) {
-    const int nrows = gridDim.x;
-    const int row   = blockIdx.x;
-    const int tid   = threadIdx.x;
-
-    extern __shared__ float2 s_sum2[];
-
-
-    // grid.y and grid.z are clamped to the CUDA limit, iterate over the excess channels/samples
-    for (int sample = blockIdx.z; sample < nsamples; sample += gridDim.z) {
-        for (int channel = blockIdx.y; channel < nchannels; channel += gridDim.y) {
-            const float * xc   = x   + sample*stride_sample + channel*stride_channel + row*stride_row;
-            float       * dstc = dst + ((sample*nchannels + channel)*nrows + row)*ncols;
-
-            float2 mean_var = make_float2(0.0f, 0.0f);
-
-            for (int col = tid; col < ncols; col += block_size) {
-                const float xi = xc[col];
-                mean_var.x += xi;
-                mean_var.y += xi * xi;
-            }
-
-            // sum up partial sums
-            mean_var = block_reduce<block_reduce_method::SUM, block_size>(mean_var, s_sum2);
-
-            const float mean = mean_var.x / ncols;
-            const float var = mean_var.y / ncols - mean * mean;
-            const float inv_std = rsqrtf(var + eps);
-
-            for (int col = tid; col < ncols; col += block_size) {
-                float v = (xc[col] - mean) * inv_std;
-                if constexpr (do_multiply) {
-                    v *= mul[col];
-                }
-                if constexpr (do_add) {
-                    v += add[col];
-                }
-                dstc[col] = v;
-            }
-
-            if constexpr (block_size > WARP_SIZE) {
-                // sync is needed as we reuse s_sum2 across block_reduce invocations, see #26385
-                __syncthreads();
-            }
-        }
-    }
-}
-
 template <typename T>
 static __device__ __forceinline__ void rms_norm_store4(T * dst, const int i, const float4 r) {
     if constexpr (std::is_same_v<T, nv_bfloat16>) {
@@ -354,80 +295,6 @@ static __global__ void __launch_bounds__(block_size, 1) rms_norm_f32(const T *  
 //     }
 // }
 
-template <int block_size>
-static __global__ void __launch_bounds__(block_size, 1) l2_norm_f32(
-        const float * x, float * dst, const int ncols, const int nchannels, const int nsamples,
-        const int64_t stride_row, const int64_t stride_channel, const int64_t stride_sample, const float eps) {
-    const int nrows = gridDim.x;
-    const int row   = blockIdx.x;
-    const int tid   = threadIdx.x;
-
-    extern __shared__ float s_sum[];
-
-
-    // grid.y and grid.z are clamped to the CUDA limit, iterate over the excess channels/samples
-    for (int sample = blockIdx.z; sample < nsamples; sample += gridDim.z) {
-        for (int channel = blockIdx.y; channel < nchannels; channel += gridDim.y) {
-            const float * xc   = x   + sample*stride_sample + channel*stride_channel + row*stride_row;
-            float       * dstc = dst + ((sample*nchannels + channel)*nrows + row)*ncols;
-
-            float tmp = 0.0f; // partial sum for thread in warp
-
-            for (int col = tid; col < ncols; col += block_size) {
-                const float xi = xc[col];
-                tmp += xi * xi;
-            }
-
-            // sum up partial sums
-            tmp = block_reduce<block_reduce_method::SUM, block_size>(tmp, s_sum);
-
-            // from https://pytorch.org/docs/stable/generated/torch.nn.functional.normalize.html
-            const float scale = rsqrtf(fmaxf(tmp, eps * eps));
-
-            for (int col = tid; col < ncols; col += block_size) {
-                dstc[col] = scale * xc[col];
-            }
-
-            if constexpr (block_size > WARP_SIZE) {
-                // sync is only needed when reusing s_sum across another block_reduce iteration, see #26385
-                if (channel + gridDim.y < nchannels || sample + gridDim.z < nsamples) {
-                    __syncthreads();
-                }
-            }
-        }
-    }
-}
-
-template <bool do_multiply = false, bool do_add = false>
-static void norm_f32_cuda(const float * x,
-                          float *       dst,
-                          const int     ncols,
-                          const int     nrows,
-                          const int     nchannels,
-                          const int     nsamples,
-                          const int64_t stride_row,
-                          const int64_t stride_channel,
-                          const int64_t stride_sample,
-                          const float   eps,
-                          cudaStream_t  stream,
-                          const float * mul = nullptr,
-                          const float * add = nullptr) {
-    const dim3 blocks_num(nrows, MIN(nchannels, UINT16_MAX), MIN(nsamples, UINT16_MAX));
-    if (do_multiply && ncols <= 2048) {
-        const dim3 block_dims(256, 1, 1);
-        norm_f32<256, do_multiply, do_add><<<blocks_num, block_dims, 32 * sizeof(float2), stream>>>(
-            x, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps, mul, add);
-    } else if (!do_multiply && ncols < 1024) {
-        const dim3 block_dims(WARP_SIZE, 1, 1);
-        norm_f32<WARP_SIZE, do_multiply, do_add><<<blocks_num, block_dims, 0, stream>>>(
-            x, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps, mul, add);
-    } else {
-        const dim3 block_dims(1024, 1, 1);
-        norm_f32<1024, do_multiply, do_add><<<blocks_num, block_dims, 32 * sizeof(float2), stream>>>(
-            x, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps, mul, add);
-    }
-}
-
 #define RMS_NORM_LAUNCH(BLOCK_SIZE, VPT, VEC) \
     do { \
         const dim3 block_dims(BLOCK_SIZE, 1, 1); \
@@ -650,57 +517,6 @@ static void rms_norm_launch_typed(ggml_tensor * dst, const F & launch) {
         launch((nv_bfloat16 *) dst->data);
     } else {
         launch((float *) dst->data);
-    }
-}
-
-static void l2_norm_f32_cuda(
-        const float * x, float * dst, const int ncols, const int nrows, const int nchannels, const int nsamples,
-        const int64_t stride_row, const int64_t stride_channel, const int64_t stride_sample, const float eps, cudaStream_t stream) {
-    const dim3 blocks_num(nrows, MIN(nchannels, UINT16_MAX), MIN(nsamples, UINT16_MAX));
-    if (ncols < 1024) {
-        const dim3 block_dims(WARP_SIZE, 1, 1);
-        const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params{blocks_num, block_dims, 0, stream};
-        ggml_cuda_kernel_launch(l2_norm_f32<WARP_SIZE>, launch_params, x, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps);
-    } else {
-        const dim3 block_dims(1024, 1, 1);
-        const ggml_cuda_kernel_launch_params launch_params = ggml_cuda_kernel_launch_params{blocks_num, block_dims, block_dims.x > WARP_SIZE ? 32 * sizeof(float): 0, stream};
-        ggml_cuda_kernel_launch(l2_norm_f32<1024>, launch_params, x, dst, ncols, nchannels, nsamples, stride_row, stride_channel, stride_sample, eps);
-    }
-}
-
-void ggml_cuda_op_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst, ggml_tensor * mul, ggml_tensor * add) {
-    const ggml_tensor * src0 = dst->src[0];
-    const float * src0_d = (const float *) src0->data;
-    float *             dst_d  = (float *) (add ? add : mul ? mul : dst)->data;
-    cudaStream_t stream = ctx.stream();
-
-    GGML_ASSERT(src0->type == GGML_TYPE_F32);
-    GGML_ASSERT( dst->type == GGML_TYPE_F32);
-
-    GGML_TENSOR_UNARY_OP_LOCALS;
-
-    float eps;
-    memcpy(&eps, dst->op_params, sizeof(float));
-    GGML_ASSERT(eps >= 0.0f);
-
-    const size_t ts0 = ggml_type_size(src0->type);
-    GGML_ASSERT(nb00 == ts0);
-    const int64_t s01 = nb01 / ts0;
-    const int64_t s02 = nb02 / ts0;
-    const int64_t s03 = nb03 / ts0;
-
-    if (mul) {
-        const ggml_tensor * weight   = mul->src[0] == dst ? mul->src[1] : mul->src[0];
-        const float *       weight_d = (const float *) weight->data;
-        if (add) {
-            const ggml_tensor * bias = add->src[0] == mul ? add->src[1] : add->src[0];
-            norm_f32_cuda<true, true>(src0_d, dst_d, ne00, ne01, ne02, ne03, s01, s02, s03, eps, stream, weight_d,
-                                      (const float *) bias->data);
-        } else {
-            norm_f32_cuda<true, false>(src0_d, dst_d, ne00, ne01, ne02, ne03, s01, s02, s03, eps, stream, weight_d);
-        }
-    } else {
-        norm_f32_cuda(src0_d, dst_d, ne00, ne01, ne02, ne03, s01, s02, s03, eps, stream);
     }
 }
 
@@ -929,30 +745,6 @@ void ggml_cuda_op_rms_norm_fused_add(ggml_backend_cuda_context & ctx,
                               add_ncols, add_nrows, add_nchannels, add_nsamples,
                               eps, stream);
     });
-}
-
-void ggml_cuda_op_l2_norm(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-    const ggml_tensor * src0 = dst->src[0];
-    const float * src0_d = (const float *) src0->data;
-    float * dst_d = (float *) dst->data;
-    cudaStream_t stream = ctx.stream();
-
-    GGML_ASSERT(src0->type == GGML_TYPE_F32);
-    GGML_ASSERT( dst->type == GGML_TYPE_F32);
-
-    GGML_TENSOR_UNARY_OP_LOCALS;
-
-    float eps;
-    memcpy(&eps, dst->op_params, sizeof(float));
-    GGML_ASSERT(eps >= 0.0f);
-
-    const size_t ts0 = ggml_type_size(src0->type);
-    GGML_ASSERT(nb00 == ts0);
-    const int64_t s01 = nb01 / ts0;
-    const int64_t s02 = nb02 / ts0;
-    const int64_t s03 = nb03 / ts0;
-
-    l2_norm_f32_cuda(src0_d, dst_d, ne00, ne01, ne02, ne03, s01, s02, s03, eps, stream);
 }
 
 static __device__ __forceinline__ float norm_gate_sigmoid(float x) {

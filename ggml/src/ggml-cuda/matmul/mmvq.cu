@@ -435,15 +435,6 @@ static __global__ void mul_mat_vec_q(
                         case GGML_GLU_OP_SWIGLU:
                             result *= ggml_cuda_op_silu_single(gate_value);
                             break;
-                        case GGML_GLU_OP_GEGLU:
-                            result *= ggml_cuda_op_gelu_single(gate_value);
-                            break;
-                        case GGML_GLU_OP_SWIGLU_OAI:
-                            result = ggml_cuda_op_swiglu_oai_single(gate_value, result);
-                            break;
-                        case GGML_GLU_OP_SWIGLU_CLAMP:
-                            result = ggml_cuda_op_swiglu_clamp_single(gate_value, result, glu_limit);
-                            break;
                         default:
                             result = result * gate_value;
                             break;
@@ -590,15 +581,6 @@ static __global__ void mul_mat_vec_q(
                         switch (active_glu) {
                             case GGML_GLU_OP_SWIGLU:
                                 result *= ggml_cuda_op_silu_single(gate_value);
-                                break;
-                            case GGML_GLU_OP_GEGLU:
-                                result *= ggml_cuda_op_gelu_single(gate_value);
-                                break;
-                            case GGML_GLU_OP_SWIGLU_OAI:
-                                result = ggml_cuda_op_swiglu_oai_single(gate_value, result);
-                                break;
-                            case GGML_GLU_OP_SWIGLU_CLAMP:
-                                result = ggml_cuda_op_swiglu_clamp_single(gate_value, result, glu_limit);
                                 break;
                             default:
                                 result = result * gate_value;
@@ -751,15 +733,6 @@ static __global__ void mul_mat_vec_q(
                             switch (active_glu) {
                                 case GGML_GLU_OP_SWIGLU:
                                     result *= ggml_cuda_op_silu_single(gate_value);
-                                    break;
-                                case GGML_GLU_OP_GEGLU:
-                                    result *= ggml_cuda_op_gelu_single(gate_value);
-                                    break;
-                                case GGML_GLU_OP_SWIGLU_OAI:
-                                    result = ggml_cuda_op_swiglu_oai_single(gate_value, result);
-                                    break;
-                                case GGML_GLU_OP_SWIGLU_CLAMP:
-                                    result = ggml_cuda_op_swiglu_clamp_single(gate_value, result, glu_limit);
                                     break;
                                 default:
                                     result = result * gate_value;
@@ -922,15 +895,6 @@ static __global__ void mul_mat_vec_q_moe(
                                 case GGML_GLU_OP_SWIGLU:
                                     result *= ggml_cuda_op_silu_single(gate_value);
                                     break;
-                                case GGML_GLU_OP_GEGLU:
-                                    result *= ggml_cuda_op_gelu_single(gate_value);
-                                    break;
-                                case GGML_GLU_OP_SWIGLU_OAI:
-                                    result = ggml_cuda_op_swiglu_oai_single(gate_value, result);
-                                    break;
-                                case GGML_GLU_OP_SWIGLU_CLAMP:
-                                    result = ggml_cuda_op_swiglu_clamp_single(gate_value, result, glu_limit);
-                                    break;
                                 default:
                                     result = result * gate_value;
                                     break;
@@ -1005,15 +969,6 @@ static __global__ void mul_mat_vec_q_moe(
                 switch (active_glu) {
                     case GGML_GLU_OP_SWIGLU:
                         result *= ggml_cuda_op_silu_single(gate_value);
-                        break;
-                    case GGML_GLU_OP_GEGLU:
-                        result *= ggml_cuda_op_gelu_single(gate_value);
-                        break;
-                    case GGML_GLU_OP_SWIGLU_OAI:
-                        result = ggml_cuda_op_swiglu_oai_single(gate_value, result);
-                        break;
-                    case GGML_GLU_OP_SWIGLU_CLAMP:
-                        result = ggml_cuda_op_swiglu_clamp_single(gate_value, result, glu_limit);
                         break;
                     default:
                         result = result * gate_value;

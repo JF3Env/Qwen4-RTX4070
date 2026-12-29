@@ -125,8 +125,8 @@ struct test_gated_delta_net : public test_case {
         ggml_set_name(beta,  "beta");
         ggml_set_name(state, "state");
         // q/k are L2-normalised in qwen35/kimi-linear before delta_net
-        q = ggml_l2_norm(ctx, q, 1e-6f);
-        k = ggml_l2_norm(ctx, k, 1e-6f);
+        q = ggml_scale(ctx, ggml_rms_norm(ctx, q, 1e-6f / (float) q->ne[0]), 1.0f / sqrtf((float) q->ne[0]));
+        k = ggml_scale(ctx, ggml_rms_norm(ctx, k, 1e-6f / (float) k->ne[0]), 1.0f / sqrtf((float) k->ne[0]));
         if (type_qkv != type) {
             q = ggml_cast(ctx, q, type_qkv);
             k = ggml_cast(ctx, k, type_qkv);
@@ -228,8 +228,8 @@ struct test_gated_delta_net_replay : public test_case {
         ggml_set_name(pgb,   "pend_gb");
         ggml_set_name(n_rep, "n_rep");
 
-        q = ggml_l2_norm(ctx, q, 1e-6f);
-        k = ggml_l2_norm(ctx, k, 1e-6f);
+        q = ggml_scale(ctx, ggml_rms_norm(ctx, q, 1e-6f / (float) q->ne[0]), 1.0f / sqrtf((float) q->ne[0]));
+        k = ggml_scale(ctx, ggml_rms_norm(ctx, k, 1e-6f / (float) k->ne[0]), 1.0f / sqrtf((float) k->ne[0]));
         if (type_qkv != GGML_TYPE_F32) {
             q = ggml_cast(ctx, q, type_qkv);
             k = ggml_cast(ctx, k, type_qkv);
@@ -354,8 +354,8 @@ struct test_gated_delta_net_state : public test_gated_delta_net_replay {
         ggml_set_name(g,    "g");
         ggml_set_name(beta, "beta");
 
-        q = ggml_l2_norm(ctx, q, 1e-6f);
-        k = ggml_l2_norm(ctx, k, 1e-6f);
+        q = ggml_scale(ctx, ggml_rms_norm(ctx, q, 1e-6f / (float) q->ne[0]), 1.0f / sqrtf((float) q->ne[0]));
+        k = ggml_scale(ctx, ggml_rms_norm(ctx, k, 1e-6f / (float) k->ne[0]), 1.0f / sqrtf((float) k->ne[0]));
 
         ggml_tensor * pk    = nullptr;
         ggml_tensor * pv    = nullptr;

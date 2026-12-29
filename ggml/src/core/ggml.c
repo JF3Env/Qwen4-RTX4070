@@ -698,7 +698,6 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "SUB",
     "MUL",
     "DIV",
-    "SQR",
     "SQRT",
     "LOG",
     "SUM",
@@ -707,9 +706,7 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "ARGMAX",
     "REPEAT",
     "CONCAT",
-    "NORM",
     "RMS_NORM",
-    "L2_NORM",
 
     "MUL_MAT",
     "MUL_MAT_ID",
@@ -738,7 +735,6 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "SSM_CONV",
     "GATED_DELTA_NET",
     "LIGHTNING_INDEXER",
-    "DSV4_HC_COMB",
     "DSV4_HC_PRE",
     "DSV4_HC_POST",
     "TOP_K_MASK",
@@ -748,48 +744,26 @@ static const char * GGML_OP_NAME[GGML_OP_COUNT] = {
     "GLU",
 };
 
-static_assert(GGML_OP_COUNT == 51, "GGML_OP_COUNT != 51");
-
-static_assert(GGML_OP_COUNT == 51, "GGML_OP_COUNT != 51");
+static_assert(GGML_OP_COUNT == 47, "GGML_OP_COUNT != 47");
 
 static const char * GGML_UNARY_OP_NAME[GGML_UNARY_OP_COUNT] = {
     "ABS",
     "SGN",
-    "NEG",
     "STEP",
     "TANH",
-    "ELU",
-    "RELU",
     "SIGMOID",
-    "GELU",
-    "GELU_QUICK",
     "SILU",
-    "HARDSWISH",
-    "HARDSIGMOID",
     "EXP",
-    "EXPM1",
     "SOFTPLUS",
-    "GELU_ERF",
-    "XIELU",
-    "FLOOR",
-    "CEIL",
-    "ROUND",
-    "TRUNC",
 };
 
-static_assert(GGML_UNARY_OP_COUNT == 22, "GGML_UNARY_OP_COUNT != 22");
+static_assert(GGML_UNARY_OP_COUNT == 8, "GGML_UNARY_OP_COUNT != 8");
 
 static const char * GGML_GLU_OP_NAME[GGML_GLU_OP_COUNT] = {
-    "REGLU",
-    "GEGLU",
     "SWIGLU",
-    "SWIGLU_OAI",
-    "GEGLU_ERF",
-    "GEGLU_QUICK",
-    "SWIGLU_CLAMP",
 };
 
-static_assert(GGML_GLU_OP_COUNT == 7, "GGML_GLU_OP_COUNT != 7");
+static_assert(GGML_GLU_OP_COUNT == 1, "GGML_GLU_OP_COUNT != 1");
 
 static_assert(sizeof(struct ggml_object)%GGML_MEM_ALIGN == 0, "ggml_object size must be a multiple of GGML_MEM_ALIGN");
 static_assert(sizeof(struct ggml_tensor)%GGML_MEM_ALIGN == 0, "ggml_tensor size must be a multiple of GGML_MEM_ALIGN");
@@ -1705,26 +1679,6 @@ struct ggml_tensor * ggml_div_inplace(
     return ggml_div_impl(ctx, a, b, true);
 }
 
-// ggml_sqr
-
-static struct ggml_tensor * ggml_sqr_impl(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        bool                  inplace) {
-    struct ggml_tensor * result = inplace ? ggml_view_tensor(ctx, a) : ggml_dup_tensor(ctx, a);
-
-    result->op     = GGML_OP_SQR;
-    result->src[0] = a;
-
-    return result;
-}
-
-struct ggml_tensor * ggml_sqr(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_sqr_impl(ctx, a, false);
-}
-
 // ggml_sqrt
 
 static struct ggml_tensor * ggml_sqrt_impl(
@@ -1934,16 +1888,6 @@ struct ggml_tensor * ggml_tanh(
     return ggml_unary(ctx, a, GGML_UNARY_OP_TANH);
 }
 
-// ggml_elu
-
-// ggml_relu
-
-struct ggml_tensor * ggml_relu(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_unary(ctx, a, GGML_UNARY_OP_RELU);
-}
-
 // ggml_sigmoid
 
 struct ggml_tensor * ggml_sigmoid(
@@ -1952,24 +1896,6 @@ struct ggml_tensor * ggml_sigmoid(
     return ggml_unary(ctx, a, GGML_UNARY_OP_SIGMOID);
 }
 
-// ggml_gelu
-
-struct ggml_tensor * ggml_gelu(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_unary(ctx, a, GGML_UNARY_OP_GELU);
-}
-
-// ggml_gelu_erf
-
-struct ggml_tensor * ggml_gelu_erf(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_unary(ctx, a, GGML_UNARY_OP_GELU_ERF);
-}
-
-// ggml_gelu_quick
-
 // ggml_silu
 
 struct ggml_tensor * ggml_silu(
@@ -1977,33 +1903,6 @@ struct ggml_tensor * ggml_silu(
         struct ggml_tensor  * a) {
     return ggml_unary(ctx, a, GGML_UNARY_OP_SILU);
 }
-
-// ggml_xielu
-
-struct ggml_tensor * ggml_xielu(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        float alpha_n,
-        float alpha_p,
-        float beta,
-        float eps) {
-    struct ggml_tensor * result = ggml_dup_tensor(ctx, a);
-
-    ggml_set_op_params_i32(result, 0, (int32_t) GGML_UNARY_OP_XIELU);
-    ggml_set_op_params_f32(result, 1, beta + ggml_compute_softplus_f32(alpha_n));
-    ggml_set_op_params_f32(result, 2, ggml_compute_softplus_f32(alpha_p));
-    ggml_set_op_params_f32(result, 3, beta);
-    ggml_set_op_params_f32(result, 4, eps);
-
-    result->op     = GGML_OP_UNARY;
-    result->src[0] = a;
-
-    return result;
-}
-
-// ggml hardswish
-
-// ggml hardsigmoid
 
 // ggml exp
 
@@ -2042,38 +1941,6 @@ static struct ggml_tensor * ggml_glu_impl(
     return result;
 }
 
-// ggml_floor
-
-struct ggml_tensor * ggml_floor(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_unary(ctx, a, GGML_UNARY_OP_FLOOR);
-}
-
-// ggml_ceil
-
-struct ggml_tensor * ggml_ceil(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_unary(ctx, a, GGML_UNARY_OP_CEIL);
-}
-
-//ggml_round
-
-struct ggml_tensor * ggml_round(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_unary(ctx, a, GGML_UNARY_OP_ROUND);
-}
-
-//ggml_trunc
-
-struct ggml_tensor * ggml_trunc(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_unary(ctx, a, GGML_UNARY_OP_TRUNC);
-}
-
 struct ggml_tensor * ggml_glu(
         struct ggml_context * ctx,
         struct ggml_tensor  * a,
@@ -2090,36 +1957,6 @@ struct ggml_tensor * ggml_glu_split(
     return ggml_glu_impl(ctx, a, b, op, false);
 }
 
-// ggml_reglu
-
-struct ggml_tensor * ggml_reglu(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_glu_impl(ctx, a, NULL, GGML_GLU_OP_REGLU, false);
-}
-
-struct ggml_tensor * ggml_reglu_split(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        struct ggml_tensor  * b) {
-    return ggml_glu_impl(ctx, a, b, GGML_GLU_OP_REGLU, false);
-}
-
-// ggml_geglu
-
-struct ggml_tensor * ggml_geglu(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_glu_impl(ctx, a, NULL, GGML_GLU_OP_GEGLU, false);
-}
-
-struct ggml_tensor * ggml_geglu_split(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        struct ggml_tensor  * b) {
-    return ggml_glu_impl(ctx, a, b, GGML_GLU_OP_GEGLU, false);
-}
-
 // ggml_swiglu
 
 struct ggml_tensor * ggml_swiglu(
@@ -2133,71 +1970,6 @@ struct ggml_tensor * ggml_swiglu_split(
         struct ggml_tensor  * a,
         struct ggml_tensor  * b) {
     return ggml_glu_impl(ctx, a, b, GGML_GLU_OP_SWIGLU, false);
-}
-
-// ggml_geglu_erf
-
-struct ggml_tensor * ggml_geglu_erf(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a) {
-    return ggml_glu_impl(ctx, a, NULL, GGML_GLU_OP_GEGLU_ERF, false);
-}
-
-struct ggml_tensor * ggml_geglu_erf_split(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        struct ggml_tensor  * b) {
-    return ggml_glu_impl(ctx, a, b, GGML_GLU_OP_GEGLU_ERF, false);
-}
-
-// ggml_geglu_quick
-
-struct ggml_tensor * ggml_swiglu_oai(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        struct ggml_tensor  * b,
-        float                 alpha,
-        float                 limit) {
-    struct ggml_tensor * result = ggml_glu_impl(ctx, a, b, GGML_GLU_OP_SWIGLU_OAI, false);
-    ggml_set_op_params_f32(result, 2, alpha);
-    ggml_set_op_params_f32(result, 3, limit);
-
-    return result;
-}
-
-struct ggml_tensor * ggml_swiglu_clamp(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        struct ggml_tensor  * b,
-        float                 limit) {
-    struct ggml_tensor * result = ggml_glu_impl(ctx, a, b, GGML_GLU_OP_SWIGLU_CLAMP, false);
-    ggml_set_op_params_f32(result, 3, limit);
-
-    return result;
-}
-
-// ggml_norm
-
-static struct ggml_tensor * ggml_norm_impl(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        float                 eps,
-        bool                  inplace) {
-    struct ggml_tensor * result = inplace ? ggml_view_tensor(ctx, a) : ggml_dup_tensor(ctx, a);
-
-    ggml_set_op_params(result, &eps, sizeof(eps));
-
-    result->op     = GGML_OP_NORM;
-    result->src[0] = a;
-
-    return result;
-}
-
-struct ggml_tensor * ggml_norm(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        float                 eps) {
-    return ggml_norm_impl(ctx, a, eps, false);
 }
 
 // ggml_rms_norm
@@ -2229,30 +2001,6 @@ struct ggml_tensor * ggml_rms_norm_inplace(
         struct ggml_tensor  * a,
         float                 eps) {
     return ggml_rms_norm_impl(ctx, a, eps, true);
-}
-
-// ggml_l2_norm
-
-static struct ggml_tensor * ggml_l2_norm_impl(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        float                 eps,
-        bool                  inplace) {
-    struct ggml_tensor * result = inplace ? ggml_view_tensor(ctx, a) : ggml_dup_tensor(ctx, a);
-
-    ggml_set_op_params_f32(result, 0, eps);
-
-    result->op     = GGML_OP_L2_NORM;
-    result->src[0] = a;
-
-    return result;
-}
-
-struct ggml_tensor * ggml_l2_norm(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * a,
-        float                 eps) {
-    return ggml_l2_norm_impl(ctx, a, eps, false);
 }
 
 // ggml_prec
@@ -3996,57 +3744,6 @@ struct ggml_tensor * ggml_lightning_indexer(
     result->src[1] = k;
     result->src[2] = weights;
     result->src[3] = mask;
-
-    return result;
-}
-
-// ggml_dsv4_hc_comb
-
-struct ggml_tensor * ggml_dsv4_hc_comb(
-        struct ggml_context * ctx,
-        struct ggml_tensor  * mixes,
-        struct ggml_tensor  * scale,
-        struct ggml_tensor  * base,
-        float                 eps,
-        int32_t               n_iter) {
-    GGML_ASSERT(mixes->type == GGML_TYPE_F32);
-    GGML_ASSERT(scale->type == GGML_TYPE_F32);
-    GGML_ASSERT(base->type == GGML_TYPE_F32);
-    GGML_ASSERT(n_iter > 0);
-
-    const int64_t hc_mix_dim = mixes->ne[0];
-    const int64_t n_tokens   = mixes->ne[1];
-
-    int64_t hc = 0;
-    for (int64_t i = 1; i*i + 2*i <= hc_mix_dim; ++i) {
-        if ((2 + i)*i == hc_mix_dim) {
-            hc = i;
-            break;
-        }
-    }
-
-    GGML_ASSERT(hc > 0);
-    GGML_ASSERT(hc == 4);
-    GGML_ASSERT(mixes->ne[2] == 1);
-    GGML_ASSERT(mixes->ne[3] == 1);
-    GGML_ASSERT(scale->ne[0] >= 3);
-    GGML_ASSERT(scale->ne[1] == 1);
-    GGML_ASSERT(scale->ne[2] == 1);
-    GGML_ASSERT(scale->ne[3] == 1);
-    GGML_ASSERT(base->ne[0] == hc_mix_dim);
-    GGML_ASSERT(base->ne[1] == 1);
-    GGML_ASSERT(base->ne[2] == 1);
-    GGML_ASSERT(base->ne[3] == 1);
-
-    struct ggml_tensor * result = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, hc, hc, n_tokens);
-
-    ggml_set_op_params_f32(result, 0, eps);
-    ggml_set_op_params_i32(result, 1, n_iter);
-
-    result->op     = GGML_OP_DSV4_HC_COMB;
-    result->src[0] = mixes;
-    result->src[1] = scale;
-    result->src[2] = base;
 
     return result;
 }

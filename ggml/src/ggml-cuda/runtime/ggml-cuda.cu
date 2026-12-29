@@ -1092,62 +1092,20 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
                 case GGML_UNARY_OP_SGN:
                     ggml_cuda_op_sgn(ctx, dst);
                     break;
-                case GGML_UNARY_OP_NEG:
-                    ggml_cuda_op_neg(ctx, dst);
-                    break;
                 case GGML_UNARY_OP_STEP:
                     ggml_cuda_op_step(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_GELU:
-                    ggml_cuda_op_gelu(ctx, dst);
                     break;
                 case GGML_UNARY_OP_SILU:
                     ggml_cuda_op_silu(ctx, dst);
                     break;
-                case GGML_UNARY_OP_GELU_ERF:
-                    ggml_cuda_op_gelu_erf(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_GELU_QUICK:
-                    ggml_cuda_op_gelu_quick(ctx, dst);
-                    break;
                 case GGML_UNARY_OP_TANH:
                     ggml_cuda_op_tanh(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_RELU:
-                    ggml_cuda_op_relu(ctx, dst);
                     break;
                 case GGML_UNARY_OP_SIGMOID:
                     ggml_cuda_op_sigmoid(ctx, dst);
                     break;
-                case GGML_UNARY_OP_HARDSIGMOID:
-                    ggml_cuda_op_hardsigmoid(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_HARDSWISH:
-                    ggml_cuda_op_hardswish(ctx, dst);
-                    break;
                 case GGML_UNARY_OP_EXP:
                     ggml_cuda_op_exp(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_ELU:
-                    ggml_cuda_op_elu(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_XIELU:
-                    ggml_cuda_op_xielu(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_FLOOR:
-                    ggml_cuda_op_floor(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_CEIL:
-                    ggml_cuda_op_ceil(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_ROUND:
-                    ggml_cuda_op_round(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_TRUNC:
-                    ggml_cuda_op_trunc(ctx, dst);
-                    break;
-                case GGML_UNARY_OP_EXPM1:
-                    ggml_cuda_op_expm1(ctx, dst);
                     break;
                 case GGML_UNARY_OP_SOFTPLUS:
                     ggml_cuda_op_softplus(ctx, dst);
@@ -1158,36 +1116,12 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_GLU:
             switch (ggml_get_glu_op(dst)) {
-                case GGML_GLU_OP_REGLU:
-                    ggml_cuda_op_reglu(ctx, dst);
-                    break;
-                case GGML_GLU_OP_GEGLU:
-                    ggml_cuda_op_geglu(ctx, dst);
-                    break;
                 case GGML_GLU_OP_SWIGLU:
                     ggml_cuda_op_swiglu(ctx, dst);
-                    break;
-                case GGML_GLU_OP_SWIGLU_OAI:
-                    ggml_cuda_op_swiglu_oai(ctx, dst);
-                    break;
-                case GGML_GLU_OP_GEGLU_ERF:
-                    ggml_cuda_op_geglu_erf(ctx, dst);
-                    break;
-                case GGML_GLU_OP_GEGLU_QUICK:
-                    ggml_cuda_op_geglu_quick(ctx, dst);
-                    break;
-                case GGML_GLU_OP_SWIGLU_CLAMP:
-                    ggml_cuda_op_swiglu_clamp(ctx, dst);
                     break;
                 default:
                     return false;
             }
-            break;
-        case GGML_OP_NORM:
-            ggml_cuda_op_norm(ctx, dst);
-            break;
-        case GGML_OP_L2_NORM:
-            ggml_cuda_op_l2_norm(ctx, dst);
             break;
         case GGML_OP_CONCAT:
             ggml_cuda_op_concat(ctx, dst);
@@ -1207,9 +1141,6 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_SCALE:
             ggml_cuda_op_scale(ctx, dst);
-            break;
-        case GGML_OP_SQR:
-            ggml_cuda_op_sqr(ctx, dst);
             break;
         case GGML_OP_SQRT:
             ggml_cuda_op_sqrt(ctx, dst);
@@ -1261,9 +1192,6 @@ static bool ggml_cuda_compute_forward(ggml_backend_cuda_context & ctx, struct gg
             break;
         case GGML_OP_GATED_DELTA_NET:
             ggml_cuda_op_gated_delta_net(ctx, dst);
-            break;
-        case GGML_OP_DSV4_HC_COMB:
-            ggml_cuda_op_dsv4_hc_comb(ctx, dst);
             break;
         case GGML_OP_DSV4_HC_PRE:
             ggml_cuda_op_dsv4_hc_pre(ctx, dst);
@@ -2103,50 +2031,19 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             switch (ggml_get_unary_op(op)) {
                 case GGML_UNARY_OP_ABS:
                 case GGML_UNARY_OP_SGN:
-                case GGML_UNARY_OP_NEG:
                 case GGML_UNARY_OP_STEP:
-                case GGML_UNARY_OP_GELU:
                 case GGML_UNARY_OP_SILU:
-                case GGML_UNARY_OP_RELU:
                 case GGML_UNARY_OP_SIGMOID:
-                case GGML_UNARY_OP_HARDSIGMOID:
-                case GGML_UNARY_OP_HARDSWISH:
-                case GGML_UNARY_OP_GELU_ERF:
-                case GGML_UNARY_OP_GELU_QUICK:
                 case GGML_UNARY_OP_TANH:
                 case GGML_UNARY_OP_EXP:
-                case GGML_UNARY_OP_EXPM1:
                 case GGML_UNARY_OP_SOFTPLUS:
-                case GGML_UNARY_OP_ELU:
-                case GGML_UNARY_OP_XIELU:
-                case GGML_UNARY_OP_FLOOR:
-                case GGML_UNARY_OP_CEIL:
-                case GGML_UNARY_OP_ROUND:
-                case GGML_UNARY_OP_TRUNC:
-                    if (ggml_get_unary_op(op) == GGML_UNARY_OP_XIELU &&
-                            (op->src[0]->type == GGML_TYPE_BF16 || !ggml_is_contiguous(op->src[0]))) {
-                        return false;
-                    }
                     return op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_BF16;
                 default:
                     return false;
             }
         case GGML_OP_GLU:
             switch (ggml_get_glu_op(op)) {
-                case GGML_GLU_OP_REGLU:
-                case GGML_GLU_OP_GEGLU:
                 case GGML_GLU_OP_SWIGLU:
-                case GGML_GLU_OP_SWIGLU_OAI:
-                case GGML_GLU_OP_GEGLU_ERF:
-                case GGML_GLU_OP_GEGLU_QUICK:
-                case GGML_GLU_OP_SWIGLU_CLAMP:
-                    if (op->src[0]->type == GGML_TYPE_BF16 &&
-                            (ggml_get_glu_op(op) == GGML_GLU_OP_SWIGLU_OAI || ggml_get_glu_op(op) == GGML_GLU_OP_SWIGLU_CLAMP)) {
-                        return false;
-                    }
-                    if (op->src[0]->type == GGML_TYPE_F16 && ggml_get_glu_op(op) == GGML_GLU_OP_SWIGLU_OAI) {
-                        return false;
-                    }
                     return ggml_is_contiguous_1(op->src[0]);
                 default:
                     return false;
@@ -2299,9 +2196,6 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
                            )
                        );
             }
-        case GGML_OP_NORM:
-        case GGML_OP_L2_NORM:
-            return op->src[0]->type == GGML_TYPE_F32 && ggml_is_contiguous_rows(op->src[0]);
         case GGML_OP_RMS_NORM:
             return (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_BF16) && op->type == op->src[0]->type &&
                    ggml_is_contiguous_rows(op->src[0]);
@@ -2312,7 +2206,6 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
         case GGML_OP_VIEW:
         case GGML_OP_PERMUTE:
         case GGML_OP_TRANSPOSE:
-        case GGML_OP_SQR:
         case GGML_OP_SQRT:
         case GGML_OP_LOG:
             return true;
@@ -2374,9 +2267,6 @@ static bool ggml_backend_cuda_device_supports_op(ggml_backend_dev_t dev, const g
             return true;
         case GGML_OP_GATED_DELTA_NET:
             return ggml_are_same_stride(op->src[0], op->src[1]);
-        case GGML_OP_DSV4_HC_COMB:
-            return op->src[0]->type == GGML_TYPE_F32 && op->src[1]->type == GGML_TYPE_F32 &&
-                op->src[2]->type == GGML_TYPE_F32 && op->type == GGML_TYPE_F32;
         case GGML_OP_DSV4_HC_PRE:
             return (op->type == GGML_TYPE_F32 || op->type == GGML_TYPE_BF16) &&
                 op->src[0]->type == op->type && op->src[1]->type == op->type;
