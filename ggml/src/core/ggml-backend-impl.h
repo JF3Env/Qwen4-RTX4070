@@ -41,7 +41,6 @@ extern "C" {
     // [TAG_ALLOC_SIZE_EXPAND]
     // returns true for ops that may require additional memory for fleeting data on some backends,
     // i.e. the backend buffer type's get_alloc_size may return more than ggml_nbytes for the output tensor
-    GGML_API bool ggml_op_alloc_size_may_expand(enum ggml_op op);
 
     //
     // Backend buffer
@@ -94,7 +93,6 @@ extern "C" {
                    size_t                     size);
 
     // do not use directly, use ggml_backend_tensor_copy instead
-    GGML_API bool ggml_backend_buffer_copy_tensor(const struct ggml_tensor * src, struct ggml_tensor * dst);
 
     // multi-buffer
     // buffer that contains a collection of buffers

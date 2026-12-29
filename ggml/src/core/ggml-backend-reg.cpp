@@ -57,14 +57,6 @@ static ggml_backend_registry & get_reg() {
     return reg;
 }
 
-void ggml_backend_register(ggml_backend_reg_t reg) {
-    get_reg().register_backend(reg);
-}
-
-void ggml_backend_device_register(ggml_backend_dev_t device) {
-    get_reg().register_device(device);
-}
-
 static bool striequals(const char * a, const char * b) {
     for (; *a && *b; a++, b++) {
         if (std::tolower((unsigned char) *a) != std::tolower((unsigned char) *b)) {
@@ -122,37 +114,12 @@ ggml_backend_dev_t ggml_backend_dev_by_type(enum ggml_backend_dev_type type) {
     return nullptr;
 }
 
-ggml_backend_t ggml_backend_init_by_name(const char * name, const char * params) {
-    ggml_backend_dev_t dev = ggml_backend_dev_by_name(name);
-    return dev ? ggml_backend_dev_init(dev, params) : nullptr;
-}
-
 ggml_backend_t ggml_backend_init_by_type(enum ggml_backend_dev_type type, const char * params) {
     ggml_backend_dev_t dev = ggml_backend_dev_by_type(type);
     return dev ? ggml_backend_dev_init(dev, params) : nullptr;
-}
-
-ggml_backend_t ggml_backend_init_best(void) {
-    ggml_backend_dev_t dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU);
-    dev = dev ? dev : ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
-    return dev ? ggml_backend_dev_init(dev, nullptr) : nullptr;
-}
-
-// Static backend build: CUDA and CPU are registered on first access to get_reg().
-ggml_backend_reg_t ggml_backend_load(const char * path) {
-    GGML_UNUSED(path);
-    return nullptr;
-}
-
-void ggml_backend_unload(ggml_backend_reg_t reg) {
-    GGML_UNUSED(reg);
 }
 
 void ggml_backend_load_all(void) {
     (void) get_reg();
 }
 
-void ggml_backend_load_all_from_path(const char * dir_path) {
-    GGML_UNUSED(dir_path);
-    (void) get_reg();
-}

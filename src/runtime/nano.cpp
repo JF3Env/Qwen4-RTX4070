@@ -283,7 +283,7 @@ static struct nano_model * nano_model_load_from_file_impl(
     ggml_time_init();
 
     if (!params.vocab_only && ggml_backend_reg_count() == 0) {
-        NANO_LOG_ERROR("%s: no backends are loaded. hint: use ggml_backend_load() or ggml_backend_load_all() to load a backend before calling this function\n", __func__);
+        NANO_LOG_ERROR("%s: no backends are loaded. hint: use ggml_backend_load_all() to load a backend before calling this function\n", __func__);
         return nullptr;
     }
 

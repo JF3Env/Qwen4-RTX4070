@@ -147,7 +147,6 @@ extern "C" {
     GGML_API void gguf_set_val_f32 (struct gguf_context * ctx, const char * key, float        val);
     GGML_API void gguf_set_val_u64 (struct gguf_context * ctx, const char * key, uint64_t     val);
     GGML_API void gguf_set_val_i64 (struct gguf_context * ctx, const char * key, int64_t      val);
-    GGML_API void gguf_set_val_f64 (struct gguf_context * ctx, const char * key, double       val);
     GGML_API void gguf_set_val_bool(struct gguf_context * ctx, const char * key, bool         val);
     GGML_API void gguf_set_val_str (struct gguf_context * ctx, const char * key, const char * val);
 
@@ -165,10 +164,8 @@ extern "C" {
 
     // after changing a tensor's type, the offsets of all tensors with higher indices are immediately recalculated
     //   in such a way that the tensor data remains as one contiguous block (except for padding)
-    GGML_API void gguf_set_tensor_type(struct gguf_context * ctx, const char * name, enum ggml_type type);
 
     // assumes that at least gguf_get_tensor_size bytes can be read from data
-    GGML_API void gguf_set_tensor_data(struct gguf_context * ctx, const char * name, const void * data);
 
     // writing gguf files can be done in 3 ways:
     //
@@ -199,13 +196,10 @@ extern "C" {
 
     // write the entire context to a binary file
     GGML_API bool gguf_write_to_file_ptr(const struct gguf_context * ctx, FILE * file, bool only_meta);
-    GGML_API bool gguf_write_to_file(const struct gguf_context * ctx, const char * fname, bool only_meta);
 
     // get the size in bytes of the meta data (header, kv pairs, tensor info) including padding
-    GGML_API size_t gguf_get_meta_size(const struct gguf_context * ctx);
 
     // writes the meta data to pointer "data"
-    GGML_API void   gguf_get_meta_data(const struct gguf_context * ctx, void * data);
 
 #ifdef  __cplusplus
 }

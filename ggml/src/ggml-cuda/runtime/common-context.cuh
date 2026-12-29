@@ -674,10 +674,8 @@ struct ggml_backend_cuda_context {
 
     // Check if any CUDA graph is enabled for this context (used by kernels that need to know
     // if graphs are in use without having access to the specific graph key)
-    bool any_cuda_graph_enabled() const;
 
     // Check if any CUDA graph has an instance for this context
-    bool any_cuda_graph_has_instance() const;
 
     explicit ggml_backend_cuda_context(int device);
 

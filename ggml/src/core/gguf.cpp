@@ -1300,8 +1300,7 @@ void gguf_set_val_i64(struct gguf_context * ctx, const char * key, int64_t val) 
     ctx->kv.emplace_back(key, val);
 }
 
-void gguf_set_val_f64(struct gguf_context * ctx, const char * key, double val) {
-    gguf_check_reserved_keys(key, val);
+static void gguf_set_val_f64(struct gguf_context * ctx, const char * key, double val) {
     gguf_remove_key(ctx, key);
     ctx->kv.emplace_back(key, val);
 }
@@ -1410,40 +1409,6 @@ void gguf_add_tensor(
     ti.offset = ctx->info.empty() ? 0 :
         ctx->info.back().offset + GGML_PAD(ggml_nbytes(&ctx->info.back().t), ctx->alignment);
     ctx->info.push_back(ti);
-}
-
-void gguf_set_tensor_type(struct gguf_context * ctx, const char * name, enum ggml_type type) {
-    const int64_t tensor_id = gguf_find_tensor(ctx, name);
-    if (tensor_id < 0) {
-        GGML_ABORT("tensor not found: %s", name);
-    }
-    struct ggml_tensor * tensor = &ctx->info[tensor_id].t;
-    const size_t  type_size = ggml_type_size(type);
-    const int64_t blck_size = ggml_blck_size(type);
-
-    tensor->type = type;
-    GGML_ASSERT(tensor->ne[0] % blck_size == 0 && "tensor row size not divisible by block size of new type");
-
-    tensor->nb[0] = type_size;
-    tensor->nb[1] = tensor->nb[0]*(tensor->ne[0]/blck_size);
-    for (int i = 2; i < GGML_MAX_DIMS; i++) {
-        tensor->nb[i] = tensor->nb[i - 1]*tensor->ne[i - 1];
-    }
-
-    // update offsets
-    const int64_t n_tensors = gguf_get_n_tensors(ctx);
-    for (int64_t i = tensor_id + 1; i < n_tensors; ++i) {
-        ctx->info[i].offset = ctx->info[i - 1].offset + GGML_PAD(ggml_nbytes(&ctx->info[i - 1].t), ctx->alignment);
-    }
-}
-
-void gguf_set_tensor_data(struct gguf_context * ctx, const char * name, const void * data) {
-    const int64_t tensor_id = gguf_find_tensor(ctx, name);
-    if (tensor_id < 0) {
-        GGML_ABORT("tensor not found: %s", name);
-    }
-
-    ctx->info[tensor_id].t.data = (void *)(uintptr_t)data; // double cast suppresses warning about casting away const
 }
 
 struct gguf_writer_base {
@@ -1716,32 +1681,3 @@ bool gguf_write_to_file_ptr(const struct gguf_context * ctx, FILE * file, bool o
     return true;
 }
 
-bool gguf_write_to_file(const struct gguf_context * ctx, const char * fname, bool only_meta) {
-    FILE * file = ggml_fopen(fname, "wb");
-
-    if (!file) {
-        GGML_LOG_ERROR("%s: failed to open file '%s' for writing GGUF data\n", __func__, fname);
-        return false;
-    }
-
-    const bool success = gguf_write_to_file_ptr(ctx, file, only_meta);
-    if (!success) {
-        GGML_LOG_ERROR("%s: failed to write GGUF data into '%s'\n", __func__, fname);
-    }
-
-    fclose(file);
-    return success;
-}
-
-size_t gguf_get_meta_size(const struct gguf_context * ctx) {
-    // only return size
-    std::vector<int8_t> buf;
-    gguf_write_to_buf(ctx, buf, /*only_meta =*/ true);
-    return buf.size();
-}
-
-void gguf_get_meta_data(const struct gguf_context * ctx, void * data) {
-    std::vector<int8_t> buf;
-    gguf_write_to_buf(ctx, buf, /*only_meta =*/ true);
-    memcpy(data, buf.data(), buf.size());
-}

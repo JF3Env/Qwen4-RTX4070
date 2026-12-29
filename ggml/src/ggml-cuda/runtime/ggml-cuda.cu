@@ -638,24 +638,6 @@ ggml_cuda_graph * ggml_backend_cuda_context::cuda_graph(const void * first_node_
     return it->second.get();
 }
 
-bool ggml_backend_cuda_context::any_cuda_graph_enabled() const {
-    for (const auto & [key, graph] : cuda_graphs) {
-        if (graph && graph->is_enabled()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool ggml_backend_cuda_context::any_cuda_graph_has_instance() const {
-    for (const auto & [key, graph] : cuda_graphs) {
-        if (graph && !graph->instances.empty()) {
-            return true;
-        }
-    }
-    return false;
-}
-
 // destroying a cuBLAS handle while a graph is being captured in a different thread can result in a CUDA error
 // this lock is used to ensure that no cuBLAS handle is destroyed while a graph is being captured
 
@@ -998,6 +980,10 @@ static const ggml_backend_buffer_type_i ggml_backend_cuda_buffer_type_interface 
     /* .get_alloc_size_n    = */ NULL,
     /* .is_host             = */ NULL,
 };
+
+static int ggml_backend_cuda_get_device_count();
+static bool ggml_backend_is_cuda(ggml_backend_t backend);
+static ggml_backend_t ggml_backend_cuda_init(int device);
 
 ggml_backend_buffer_type_t ggml_backend_cuda_buffer_type(int device) {
     static std::mutex mutex;
@@ -2313,11 +2299,11 @@ static ggml_guid_t ggml_backend_cuda_guid() {
     return &guid;
 }
 
-bool ggml_backend_is_cuda(ggml_backend_t backend) {
+static bool ggml_backend_is_cuda(ggml_backend_t backend) {
     return backend != NULL && ggml_guid_matches(backend->guid, ggml_backend_cuda_guid());
 }
 
-int ggml_backend_cuda_get_device_count() {
+static int ggml_backend_cuda_get_device_count() {
     return ggml_cuda_info().device_count;
 }
 
@@ -2326,16 +2312,6 @@ static std::string ggml_cuda_device_description(int device) {
     CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
 
     return prop.name;
-}
-
-void ggml_backend_cuda_get_device_description(int device, char * description, size_t description_size) {
-    snprintf(description, description_size, "%s", ggml_cuda_device_description(device).c_str());
-}
-
-void ggml_backend_cuda_get_device_memory(int device, size_t * free, size_t * total) {
-    ggml_cuda_set_device(device);
-
-    CUDA_CHECK(cudaMemGetInfo(free, total));
 }
 
 bool ggml_backend_cuda_register_host_buffer(void * buffer, size_t size) {
@@ -3104,7 +3080,7 @@ ggml_backend_reg_t ggml_backend_cuda_reg() {
     return &reg;
 }
 
-ggml_backend_t ggml_backend_cuda_init(int device) {
+static ggml_backend_t ggml_backend_cuda_init(int device) {
     if (device < 0 || device >= ggml_backend_cuda_get_device_count()) {
         GGML_LOG_ERROR("%s: invalid device %d\n", __func__, device);
         return nullptr;
