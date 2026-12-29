@@ -1096,9 +1096,3 @@ void * nano_file_row_reader::async_host_base() const {
 bool nano_file_row_reader::submit_async(size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const {
     return pimpl && pimpl->submit_async(row_bytes, row_stride, rows, n_rows);
 }
-
-void nano_file_row_reader::wait_async() const {
-    if (pimpl) {
-        pimpl->wait_async();
-    }
-}

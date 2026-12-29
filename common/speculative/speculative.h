@@ -17,9 +17,6 @@ std::vector<enum common_speculative_type> common_speculative_types_from_names(co
 // infer the spec types from the GGUF metadata of a draft model; empty if unknown
 std::vector<enum common_speculative_type> common_speculative_types_from_gguf(const std::string & path);
 
-// convert string to type
-enum common_speculative_type common_speculative_type_from_name(const std::string & name);
-
 // convert type to string
 std::string common_speculative_type_to_str(enum common_speculative_type type);
 

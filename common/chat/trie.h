@@ -64,7 +64,6 @@ struct common_trie {
     step next(std::string_view sv, const std::vector<int32_t> & token_map, size_t pos) const;
 
     // Check if a delimiter starts at the given position
-    match_result check_at(std::string_view sv, size_t start_pos) const;
     match_result check_at(std::string_view sv, const std::vector<int32_t> & token_map, size_t start_pos) const;
 
     // Insert a word as a sequence of Unicode codepoints, returns its pattern index

@@ -898,15 +898,6 @@ std::vector<nano_token> common_sampler_sample_and_accept_n_rejection(struct comm
     return result;
 }
 
-std::vector<nano_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct nano_context * ctx, const nano_tokens & draft, bool grammar_first) {
-    std::vector<int> idxs(draft.size() + 1);
-    for (size_t i = 0; i < idxs.size(); ++i) {
-        idxs[i] = i;
-    }
-
-    return common_sampler_sample_and_accept_n(gsmpl, ctx, idxs, draft, grammar_first);
-}
-
 // helpers
 
 nano_token_data_array * common_sampler_get_candidates(struct common_sampler * gsmpl, bool do_sort) {

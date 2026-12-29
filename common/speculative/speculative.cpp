@@ -443,11 +443,6 @@ std::vector<common_speculative_type> common_speculative_types_from_names(const s
     return types;
 }
 
-common_speculative_type common_speculative_type_from_name(const std::string & name) {
-    const auto it = common_speculative_type_from_name_map.find(name);
-    return it == common_speculative_type_from_name_map.end() ? COMMON_SPECULATIVE_TYPE_COUNT : it->second;
-}
-
 std::vector<common_speculative_type> common_speculative_types_from_gguf(const std::string & path) {
     struct gguf_init_params gguf_params = { /* .no_alloc = */ true, /* .ctx = */ nullptr };
     gguf_context_ptr gguf_ctx(gguf_init_from_file(path.c_str(), gguf_params));

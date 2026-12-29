@@ -20,10 +20,6 @@ common_trie::step common_trie::next(std::string_view sv, const std::vector<int32
     return { result.status, symbol::codepoint(result.codepoint), result.bytes_consumed };
 }
 
-common_trie::match_result common_trie::check_at(std::string_view sv, size_t start_pos) const {
-    return check_at(sv, {}, start_pos);
-}
-
 common_trie::match_result common_trie::check_at(std::string_view sv, const std::vector<int32_t> & token_map, size_t start_pos) const {
     size_t current = 0; // Start at root
     size_t pos = start_pos;

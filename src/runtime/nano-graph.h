@@ -163,25 +163,6 @@ public:
     const nano_rope_section_order rope_section_order = NANO_ROPE_SECTION_ORDER_TYXZ;
 };
 
-// temperature tuning, used by nano4
-class llm_graph_input_attn_temp : public llm_graph_input_i {
-public:
-    llm_graph_input_attn_temp(uint32_t n_attn_temp_floor_scale, float f_attn_temp_scale, float f_attn_temp_offset, bool attn_temp_pow = false)
-        : n_attn_temp_floor_scale(n_attn_temp_floor_scale), f_attn_temp_scale(f_attn_temp_scale), f_attn_temp_offset(f_attn_temp_offset), attn_temp_pow(attn_temp_pow) {}
-    virtual ~llm_graph_input_attn_temp() = default;
-
-    void set_input(const nano_ubatch * ubatch) override;
-
-    bool can_reuse(const llm_graph_params & params) override;
-
-    ggml_tensor * attn_scale = nullptr; // F32 [n_batch]
-
-    const uint32_t n_attn_temp_floor_scale;
-    const float    f_attn_temp_scale;
-    const float    f_attn_temp_offset;
-    const bool     attn_temp_pow;
-};
-
 class llm_graph_input_out_ids : public llm_graph_input_i {
 public:
     llm_graph_input_out_ids(
@@ -227,20 +208,6 @@ bool llm_graph_buffer_cpu_only(ggml_backend_buffer_t buf);
 
 // true if the context pools spans instead of sequences
 uint32_t llm_graph_n_spans_max(const nano_cparams & cparams);
-
-// number of spans a graph for a ubatch of n_tokens is sized for
-// at most n_tokens, since a span has 1 token or more
-class llm_graph_input_mean : public llm_graph_input_i {
-public:
-    llm_graph_input_mean(const nano_cparams & cparams) : cparams(cparams) {}
-    virtual ~llm_graph_input_mean() = default;
-
-    void set_input(const nano_ubatch * ubatch) override;
-
-    ggml_tensor * mean; // F32 [n_batch, n_batch]
-
-    const nano_cparams cparams;
-};
 
 class llm_graph_input_rs : public llm_graph_input_i {
 public:
@@ -296,24 +263,6 @@ struct llm_attn_mask {
 
     // fill every token of a sequence with the mask row of its first token (dspark draft blocks)
     bool block_uniform = false;
-};
-
-class llm_graph_input_attn_no_cache : public llm_graph_input_i {
-public:
-    llm_graph_input_attn_no_cache(const nano_hparams & hparams, const nano_cparams & cparams) :
-        hparams(hparams),
-        cparams(cparams) {
-    }
-    ~llm_graph_input_attn_no_cache() = default;
-
-    void set_input(const nano_ubatch * ubatch) override;
-
-    // n_tokens == n_batch, n_kv == n_tokens padded to 256
-    llm_attn_mask self_attn_mask;
-    llm_attn_mask self_attn_mask_swa;
-
-    const nano_hparams hparams;
-    const nano_cparams cparams;
 };
 
 class llm_graph_input_attn_kv : public llm_graph_input_i {
@@ -947,19 +896,6 @@ struct llm_graph_context {
             ggml_tensor * v_scale = nullptr) const;
 
     void build_attn_gather_file_kv(ggml_tensor *& k, ggml_tensor *& v, ggml_tensor *& kv_rows) const;
-
-    ggml_tensor * build_attn(
-            llm_graph_input_attn_no_cache * inp,
-            ggml_tensor * wo,
-            ggml_tensor * wo_b,
-            ggml_tensor * q_cur, // [n_embd_head_q, n_head_q, n_tokens]
-            ggml_tensor * k_cur, // [n_embd_head_k, n_head_k, n_tokens]
-            ggml_tensor * v_cur, // [n_embd_head_v, n_head_v, n_tokens]
-            ggml_tensor * kq_b,
-            ggml_tensor * sinks, // [n_head_q]
-            ggml_tensor * v_mla, // [n_embd_head_v_mla, n_embd_head_v, n_head_v]
-                  float   kq_scale,
-                    int   il) const;
 
     llm_graph_input_attn_kv * build_attn_inp_kv() const;
 

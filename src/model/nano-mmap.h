@@ -114,7 +114,6 @@ struct nano_file_row_reader {
     bool   init_async(void * mapped_host_buf, size_t buf_size);
     void * async_host_base() const;
     bool   submit_async(size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const;
-    void   wait_async() const;
 
 private:
     struct impl;
