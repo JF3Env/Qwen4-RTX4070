@@ -20,7 +20,7 @@ static __device__ float rope_yarn_ramp(const float low, const float high, const 
     return 1.0f - min(1.0f, max(0.0f, y));
 }
 
-// YaRN algorithm based on LlamaYaRNScaledRotaryEmbedding.py from https://github.com/jquesnelle/yarn
+// YaRN algorithm based on YaRN scaled RoPE from https://github.com/jquesnelle/yarn
 // MIT licensed. Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng.
 template<bool forward>
 static __device__ void rope_yarn(

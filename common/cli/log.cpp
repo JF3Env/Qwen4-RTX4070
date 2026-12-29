@@ -14,7 +14,7 @@
 #include <vector>
 #include <algorithm>
 
-int common_log_verbosity_thold = LOG_DEFAULT_LLAMA;
+int common_log_verbosity_thold = LOG_DEFAULT_NANO;
 
 int common_log_get_verbosity_thold(void) {
     return common_log_verbosity_thold;
@@ -446,7 +446,7 @@ struct common_log * common_log_main() {
     // common_log destructor called at DLL teardown phase will cause hanging on Windows.
     // OS will release resources anyway so it should not be a significant issue,
     // though this design may cause logs to be lost if not flushed before the program exits.
-    // Refer to https://github.com/ggml-org/llama.cpp/issues/22142 for details.
+    // Refer to upstream issue #22142 for details.
     static struct common_log * log;
     static std::once_flag    init_flag;
     std::call_once(init_flag, [&]() {

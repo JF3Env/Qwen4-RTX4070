@@ -4135,7 +4135,7 @@ static ggml_tensor * moe_mul_mat(ggml_context * ctx, ggml_tensor * w, ggml_tenso
     return ids ? ggml_mul_mat_id_ext(ctx, w, x, ids, scale_w, scale_a) : ggml_mul_mat_ext(ctx, w, x, scale_w, scale_a);
 }
 
-// The MoE down projection and expert sum as llama-graph builds them.
+// The MoE down projection and expert sum as nano-graph builds them.
 struct test_moe_down_sum : public test_case {
     const ggml_type type;
     const int n_mats, n_used;
@@ -4209,7 +4209,7 @@ struct test_moe_down_sum : public test_case {
     }
 };
 
-// A MoE FFN as llama-graph builds it: up, gate, GLU, down and the weighted sum of the experts.
+// A MoE FFN as nano-graph builds it: up, gate, GLU, down and the weighted sum of the experts.
 struct test_moe_ffn : public test_case {
     const ggml_type type;      // of up and gate
     const ggml_type type_down;

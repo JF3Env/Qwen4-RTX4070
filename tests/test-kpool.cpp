@@ -2,10 +2,10 @@
 // This test makes random sequence edits and plays back what the graph does with its inputs, on token ids instead of keys:
 // each pool that a token can see must find the ids of its own tokens in its slot.
 
-#include "llama-batch.h"
-#include "llama-kv-cache.h"
-#include "llama-memory-hybrid-idx.h"
-#include "llama-model.h"
+#include "nano-batch.h"
+#include "nano-kv-cache.h"
+#include "nano-memory-hybrid-idx.h"
+#include "nano-model.h"
 
 #include <algorithm>
 #include <array>
@@ -28,7 +28,7 @@ struct options {
 
 struct test_kpool {
     struct token {
-        llama_pos pos;
+        nano_pos pos;
         int       id;
     };
 
@@ -38,8 +38,8 @@ struct test_kpool {
 
     std::mt19937 rng{ 1234 };
 
-    std::unique_ptr<llama_model>             model;
-    std::unique_ptr<llama_memory_hybrid_idx> mem;
+    std::unique_ptr<nano_model>             model;
+    std::unique_ptr<nano_memory_hybrid_idx> mem;
 
     int n_ids = 0;
 
@@ -52,7 +52,7 @@ struct test_kpool {
 
     test_kpool(const options & opt) :
         opt(opt),
-        model(llama_model_create(LLM_ARCH_QWEN4EXP, llama_model_default_params())),
+        model(nano_model_create(LLM_ARCH_QWEN4EXP, nano_model_default_params())),
         seqs(opt.n_seq) {
         auto & hparams = model->hparams;
         hparams = {};
@@ -69,8 +69,8 @@ struct test_kpool {
 
         const auto all  = [](int32_t) { return true;  };
         const auto none = [](int32_t) { return false; };
-        mem = std::make_unique<llama_memory_hybrid_idx>(*model, false,
-                GGML_TYPE_F32, GGML_TYPE_F32, false, opt.n_ctx, 0, LLAMA_SWA_TYPE_NONE,
+        mem = std::make_unique<nano_memory_hybrid_idx>(*model, false,
+                GGML_TYPE_F32, GGML_TYPE_F32, false, opt.n_ctx, 0, NANO_SWA_TYPE_NONE,
                 GGML_TYPE_F32, GGML_TYPE_F32, opt.n_seq,
                 opt.n_seq, 0, false, false, opt.unified, all, none, all);
 
@@ -89,7 +89,7 @@ struct test_kpool {
         std::vector<pool> res;
         for (size_t i = 0; i + KPOOL <= n; ++i) {
             const bool start = opt.by_order ? i % KPOOL == 0 :
-                (seq[i].pos - seq[0].pos) % KPOOL == 0 && seq[i + KPOOL - 1].pos == seq[i].pos + (llama_pos) KPOOL - 1;
+                (seq[i].pos - seq[0].pos) % KPOOL == 0 && seq[i + KPOOL - 1].pos == seq[i].pos + (nano_pos) KPOOL - 1;
             if (start) {
                 res.push_back({ seq[i].id, seq[i + 1].id, seq[i + 2].id, seq[i + 3].id });
             }
@@ -100,11 +100,11 @@ struct test_kpool {
     // the tokens that the last pools leave over, the newest first
     std::vector<int> tail(const std::vector<token> & seq, size_t n) const {
         std::vector<int> res(KPOOL - 1, -1);
-        const llama_pos  pos   = seq[n - 1].pos;
+        const nano_pos  pos   = seq[n - 1].pos;
         const size_t     count = (opt.by_order ? n : pos - seq[0].pos + 1) % KPOOL;
         for (size_t k = 0; k < count; ++k) {
             for (size_t i = 0; i < n; ++i) {
-                if (opt.by_order ? i == n - 1 - k : seq[i].pos == pos - (llama_pos) k) {
+                if (opt.by_order ? i == n - 1 - k : seq[i].pos == pos - (nano_pos) k) {
                     res[k] = seq[i].id;
                 }
             }
@@ -112,8 +112,8 @@ struct test_kpool {
         return res;
     }
 
-    void compute(const llama_memory_hybrid_idx_context & ctx, const std::vector<int> & ids) {
-        const llama_ubatch & ubatch = ctx.get_ubatch();
+    void compute(const nano_memory_hybrid_idx_context & ctx, const std::vector<int> & ids) {
+        const nano_ubatch & ubatch = ctx.get_ubatch();
 
         const int64_t n_tokens = ubatch.n_tokens;
         const int64_t n_pool   = ctx.get_n_kpool();
@@ -159,7 +159,7 @@ struct test_kpool {
         }
 
         for (int64_t i = 0; i < n_tokens; ++i) {
-            const llama_seq_id s   = ubatch.seq_id[i][0];
+            const nano_seq_id s   = ubatch.seq_id[i][0];
             const auto &       seq = seqs[s];
 
             const int * stream_cells = cells.data() + (opt.unified ? 0 : s*mem->get_mem_idx()->get_size());
@@ -198,7 +198,7 @@ struct test_kpool {
         }
     }
 
-    void remove(llama_seq_id s, llama_pos p0, llama_pos p1) {
+    void remove(nano_seq_id s, nano_pos p0, nano_pos p1) {
         // a recurrent cell of two sequences refuses to move back
         if (!mem->seq_rm(s, p0, p1)) {
             return;
@@ -210,9 +210,9 @@ struct test_kpool {
     }
 
     // false when the cache is full
-    bool decode(const std::vector<std::vector<llama_seq_id>> & tokens) {
-        llama_batch_ext batch(tokens.size(), 4, 4, opt.n_seq, mem.get(), 1, 1);
-        std::vector<llama_pos> next(opt.n_seq);
+    bool decode(const std::vector<std::vector<nano_seq_id>> & tokens) {
+        nano_batch_ext batch(tokens.size(), 4, 4, opt.n_seq, mem.get(), 1, 1);
+        std::vector<nano_pos> next(opt.n_seq);
         for (uint32_t s = 0; s < opt.n_seq; ++s) {
             next[s] = seqs[s].empty() ? 0 : seqs[s].back().pos + 1;
         }
@@ -220,13 +220,13 @@ struct test_kpool {
             const int32_t i = batch.add_token(seq_ids[0]);
             batch.set_token_id(i, 0);
             batch.set_token_pos(i, &next[seq_ids[0]]);
-            for (const llama_seq_id s : seq_ids) {
+            for (const nano_seq_id s : seq_ids) {
                 batch.add_seq(i, s);
                 ++next[s];
             }
         }
 
-        llama_batch_allocr balloc(1);
+        nano_batch_allocr balloc(1);
         GGML_ASSERT(balloc.init(batch, model->vocab, false));
 
         auto mctx = mem->init_batch(balloc, opt.n_ubatch, false);
@@ -235,21 +235,21 @@ struct test_kpool {
             mem->kpool_reserve_done();
             mctx = mem->init_batch(balloc, opt.n_ubatch, false);
         }
-        if (mctx->get_status() != LLAMA_MEMORY_STATUS_SUCCESS) {
+        if (mctx->get_status() != NANO_MEMORY_STATUS_SUCCESS) {
             return false;
         }
 
-        auto & ctx = static_cast<llama_memory_hybrid_idx_context &>(*mctx);
+        auto & ctx = static_cast<nano_memory_hybrid_idx_context &>(*mctx);
         do {
             GGML_ASSERT(ctx.apply());
 
-            const llama_ubatch & ubatch = ctx.get_ubatch();
+            const nano_ubatch & ubatch = ctx.get_ubatch();
             std::vector<int>       ids(ubatch.n_tokens);
-            std::vector<llama_pos> first(opt.n_seq, -1);
+            std::vector<nano_pos> first(opt.n_seq, -1);
             for (uint32_t i = 0; i < ubatch.n_tokens; ++i) {
                 ids[i] = n_ids++;
                 for (int32_t k = 0; k < ubatch.n_seq_id[i]; ++k) {
-                    const llama_seq_id s = ubatch.seq_id[i][k];
+                    const nano_seq_id s = ubatch.seq_id[i][k];
                     first[s] = first[s] < 0 ? ubatch.pos[i] : first[s];
                     seqs[s].push_back({ ubatch.pos[i], ids[i] });
                 }
@@ -274,13 +274,13 @@ struct test_kpool {
         return true;
     }
 
-    void clear(llama_seq_id s) {
+    void clear(nano_seq_id s) {
         GGML_ASSERT(mem->seq_rm(s, -1, -1));
         seqs[s].clear();
     }
 
     void step() {
-        const llama_seq_id s   = random(opt.n_seq);
+        const nano_seq_id s   = random(opt.n_seq);
         auto &             seq = seqs[s];
 
         switch (random(opt.only_tail ? 8 : 12)) {
@@ -299,7 +299,7 @@ struct test_kpool {
             case 8:
                 {
                     if (!seq.empty()) {
-                        const llama_pos p0 = random(seq.back().pos + 1);
+                        const nano_pos p0 = random(seq.back().pos + 1);
                         remove(s, p0, p0 + 1 + random(12));
                     }
                 } break;
@@ -307,8 +307,8 @@ struct test_kpool {
                 {
                     // context shift, a cell of two sequences would move for both
                     if (seq.size() > 32 && (opt.n_seq == 1 || !opt.unified)) {
-                        const llama_pos p0 = random(16);
-                        const llama_pos p1 = p0 + 1 + random(12);
+                        const nano_pos p0 = random(16);
+                        const nano_pos p1 = p0 + 1 + random(12);
                         remove(s, p0, p1);
                         mem->seq_add(s, p1, -1, p0 - p1);
                         for (token & t : seq) {
@@ -318,7 +318,7 @@ struct test_kpool {
                 } break;
             case 10: case 11:
                 {
-                    const llama_seq_id s1 = random(opt.n_seq);
+                    const nano_seq_id s1 = random(opt.n_seq);
                     if (s1 != s && opt.unified) {
                         clear(s1);
                         mem->seq_cp(s, s1, -1, -1);
@@ -327,13 +327,13 @@ struct test_kpool {
                 } break;
             default:
                 {
-                    std::vector<std::vector<llama_seq_id>> tokens;
+                    std::vector<std::vector<nano_seq_id>> tokens;
                     const uint32_t n = 1 + random(random(4) == 0 ? 4*opt.n_ubatch : 9);
                     if (random(2)) {
                         tokens.assign(n, { s });
                     } else {
                         for (uint32_t i = 0; i < n; ++i) {
-                            for (llama_seq_id k = 0; k < (llama_seq_id) opt.n_seq; ++k) {
+                            for (nano_seq_id k = 0; k < (nano_seq_id) opt.n_seq; ++k) {
                                 tokens.push_back({ k });
                             }
                         }
@@ -347,8 +347,8 @@ struct test_kpool {
 };
 
 int main() {
-    llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
-    llama_backend_init();
+    nano_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+    nano_backend_init();
 
     for (const bool by_order : { true }) {
         for (const options & opt : {
@@ -368,7 +368,7 @@ int main() {
         }
     }
 
-    llama_backend_free();
+    nano_backend_free();
 
     return 0;
 }

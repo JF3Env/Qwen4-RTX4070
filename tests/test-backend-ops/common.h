@@ -103,7 +103,7 @@ enum test_mode {
     MODE_SUPPORT,
 };
 
-// Output format support similar to llama-bench
+// Output format support similar to nano-bench
 enum output_formats { CONSOLE, SQL, CSV };
 
 const char * output_format_str(output_formats format);

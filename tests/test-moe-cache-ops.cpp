@@ -6,8 +6,8 @@
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
 #include "gguf.h"
-#include "llama-cpp.h"
-#include "../src/runtime/llama-ext.h"
+#include "nano-cpp.h"
+#include "../src/runtime/nano-ext.h"
 
 #include <algorithm>
 #include <array>
@@ -956,61 +956,61 @@ static gguf_context_ptr borrow_model_meta() {
 static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
     gguf_context_ptr meta = borrow_model_meta();
     ggml_backend_dev_t cpu[] = { nullptr };
-    llama_model_params mp = llama_model_default_params();
+    nano_model_params mp = nano_model_default_params();
     mp.devices  = cpu;
     mp.load_mtp = true;
-    llama_model_ptr model_cpu(llama_model_init_from_user(meta.get(), set_borrow_tensor, nullptr, mp));
+    nano_model_ptr model_cpu(nano_model_init_from_user(meta.get(), set_borrow_tensor, nullptr, mp));
 
     ggml_backend_dev_t devs[] = { dev, nullptr };
-    const llama_model_tensor_buft_override overrides[] = { llm_ffn_exps_cpu_override(), { nullptr, nullptr } };
+    const nano_model_tensor_buft_override overrides[] = { llm_ffn_exps_cpu_override(), { nullptr, nullptr } };
     mp.devices               = devs;
     mp.tensor_buft_overrides = overrides;
-    llama_model_ptr model(llama_model_init_from_user(meta.get(), set_borrow_tensor, nullptr, mp));
+    nano_model_ptr model(nano_model_init_from_user(meta.get(), set_borrow_tensor, nullptr, mp));
     if (!model_cpu || !model) {
         err = "failed to create model";
         return TEST_FAIL;
     }
 
-    llama_context_params cp = llama_context_default_params();
+    nano_context_params cp = nano_context_default_params();
     cp.n_threads       = 4;
     cp.n_threads_batch = 4;
     cp.n_ctx           = 256;
     cp.n_ubatch        = 64;
-    llama_context_ptr ctx_cpu(llama_init_from_model(model_cpu.get(), cp));
+    nano_context_ptr ctx_cpu(nano_init_from_model(model_cpu.get(), cp));
 
     // the layer that stays in the regular cache has 20 slots, enough for ubatches of 9 tokens
     cp.moe_cache_size = 6144*1024;
-    llama_context_ptr ctx(llama_init_from_model(model.get(), cp));
+    nano_context_ptr ctx(nano_init_from_model(model.get(), cp));
     if (!ctx_cpu || !ctx) {
         err = "failed to create context";
         return TEST_FAIL;
     }
 
     // every ubatch copies the host experts (GGML_OP_OFFLOAD_MIN_BATCH=1), so no ubatch keeps the banks
-    const uint32_t n_small = llama_test_get_moe_cache_borrow_info(ctx.get(), dev).n_tokens;
+    const uint32_t n_small = nano_test_get_moe_cache_borrow_info(ctx.get(), dev).n_tokens;
     if (n_small == 0) {
         return TEST_NOT_SUPPORTED;
     }
 
     // an MTP context with its own cache never runs the main layers
     {
-        llama_context_params cp_mtp = cp;
-        cp_mtp.ctx_type = LLAMA_CONTEXT_TYPE_MTP;
-        llama_context_ptr mtp(llama_init_from_model(model.get(), cp_mtp));
+        nano_context_params cp_mtp = cp;
+        cp_mtp.ctx_type = NANO_CONTEXT_TYPE_MTP;
+        nano_context_ptr mtp(nano_init_from_model(model.get(), cp_mtp));
         if (!mtp) {
             err = "failed to create MTP context";
             return TEST_FAIL;
         }
-        if (llama_test_get_moe_cache_borrow_info(mtp.get(), dev).n_layers != 0) {
+        if (nano_test_get_moe_cache_borrow_info(mtp.get(), dev).n_layers != 0) {
             err = "MTP context borrowed main layers";
             return TEST_FAIL;
         }
     }
 
-    llama_context_params cp_draft = cp;
+    nano_context_params cp_draft = cp;
     cp_draft.moe_cache_size = 0;
     cp_draft.ctx_other      = ctx.get();
-    llama_context_ptr draft(llama_init_from_model(model.get(), cp_draft));
+    nano_context_ptr draft(nano_init_from_model(model.get(), cp_draft));
     if (!draft) {
         err = "failed to create draft context";
         return TEST_FAIL;
@@ -1020,17 +1020,17 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
     // the shift before the 9 runs a graph without the banks after lookups within the graph, then the 9 fills the banks and looks up the cache on the host
     const uint32_t chunks[] = { 70, 1, 1, 1, 8, 33, 8, 1, 9, 1 };
     const size_t i_shift = std::size(chunks) - 2;
-    const bool can_shift = llama_memory_can_shift(llama_get_memory(ctx.get()));
+    const bool can_shift = nano_memory_can_shift(nano_get_memory(ctx.get()));
     const int shift = can_shift ? 3 : 0;
-    const int n_vocab = llama_vocab_n_tokens(llama_model_get_vocab(model.get()));
+    const int n_vocab = nano_vocab_n_tokens(nano_model_get_vocab(model.get()));
     int pos    = 0;
     int n_fill = 0;
     bool kept = false;
     for (size_t c = 0; c < std::size(chunks); ++c) {
         const uint32_t n = chunks[c];
         if (c == i_shift && can_shift) {
-            llama_memory_seq_add(llama_get_memory(ctx_cpu.get()), 0, 0, -1, shift);
-            llama_memory_seq_add(llama_get_memory(ctx.get()), 0, 0, -1, shift);
+            nano_memory_seq_add(nano_get_memory(ctx_cpu.get()), 0, 0, -1, shift);
+            nano_memory_seq_add(nano_get_memory(ctx.get()), 0, 0, -1, shift);
             kept = false;
         }
 
@@ -1039,13 +1039,13 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
             err = "failed to decode draft";
             return TEST_FAIL;
         }
-        for (llama_context * cur : { ctx_cpu.get(), ctx.get() }) {
+        for (nano_context * cur : { ctx_cpu.get(), ctx.get() }) {
             common_batch batch(cur);
             for (uint32_t i = 0; i < n; ++i) {
                 const int idx = pos + i;
                 batch.add(idx % n_vocab, idx + (c >= i_shift ? shift : 0), 0, true);
             }
-            if (llama_process(cur, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+            if (nano_process(cur, NANO_PROCESS_TYPE_DECODE, batch.get())) {
                 err = "failed to decode at position " + std::to_string(pos);
                 return TEST_FAIL;
             }
@@ -1055,7 +1055,7 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
             n_fill += small && !kept;
             kept = small;
         }
-        const auto info = llama_test_get_moe_cache_borrow_info(ctx.get(), dev);
+        const auto info = nano_test_get_moe_cache_borrow_info(ctx.get(), dev);
         if (info.n_layers == 0 || info.n_fill != n_fill) {
             err = "at position " + std::to_string(pos) + ": borrowed " + std::to_string(info.n_layers) + " layers, expected " +
                 std::to_string(n_fill) + " fills, got " + std::to_string(info.n_fill);
@@ -1065,8 +1065,8 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
         double error = 0.0;
         double norm  = 0.0;
         for (uint32_t i = 0; i < n; ++i) {
-            const float * out = llama_get_logits_ith(ctx.get(), i);
-            const float * r = llama_get_logits_ith(ctx_cpu.get(), i);
+            const float * out = nano_get_logits_ith(ctx.get(), i);
+            const float * r = nano_get_logits_ith(ctx_cpu.get(), i);
             if (!out || !r) {
                 err = "missing logits at position " + std::to_string(pos + i);
                 return TEST_FAIL;
@@ -1271,9 +1271,9 @@ static test_case borrow_case() {
 
 int main(void) {
     ggml_backend_load_all();
-    llama_backend_init();
-    if (!getenv("LLAMA_TEST_VERBOSE")) {
-        llama_log_set([](ggml_log_level level, const char * text, void *) {
+    nano_backend_init();
+    if (!getenv("NANO_TEST_VERBOSE")) {
+        nano_log_set([](ggml_log_level level, const char * text, void *) {
             if (level == GGML_LOG_LEVEL_ERROR) {
                 fputs(text, stderr);
             }
@@ -1369,7 +1369,7 @@ int main(void) {
         }
     }
 
-    llama_backend_free();
+    nano_backend_free();
     printf("%d passed, %d failed\n", n_ok, n_fail);
 
     return n_fail == 0 ? 0 : 1;

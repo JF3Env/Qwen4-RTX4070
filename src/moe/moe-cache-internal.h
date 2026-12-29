@@ -2,7 +2,7 @@
 
 #include "moe-cache-lru.h"
 
-struct llama_moe_cache::impl {
+struct nano_moe_cache::impl {
     // the group that a device caches in its compute buffer
     struct borrowed {
         int32_t ig = -1; // -1 if none
@@ -39,8 +39,8 @@ struct llama_moe_cache::impl {
         std::vector<ggml_tensor *> ref;   // expert tensors of the first layer
         std::vector<int32_t> layers;
         std::vector<ggml_tensor *> banks; // device storage of all slots, one per expert tensor
-        std::vector<std::array<int64_t, LLAMA_MOE_CACHE_SCALE_COUNT>> scale_rows;
-        std::vector<llama_moe_cache_scales> scale_banks;
+        std::vector<std::array<int64_t, NANO_MOE_CACHE_SCALE_COUNT>> scale_rows;
+        std::vector<nano_moe_cache_scales> scale_banks;
         size_t n_scalar = 0; // per-tensor scales of all layers
         size_t host_bytes = 0;
         int32_t n_slots = 0;
@@ -77,7 +77,7 @@ struct llama_moe_cache::impl {
         uint32_t cpu_acc = 0;               // fraction of a miss carried over to the next plan, in 1/65536
         int32_t n_used = 0;                 // experts selected per token by the graph, set by build_lookup
         std::vector<ggml_tensor *> experts; // host expert tensors, in the order of the banks
-        std::vector<std::array<std::vector<float>, LLAMA_MOE_CACHE_SCALE_COUNT>> scales;
+        std::vector<std::array<std::vector<float>, NANO_MOE_CACHE_SCALE_COUNT>> scales;
     };
 
     struct binding {
@@ -85,7 +85,7 @@ struct llama_moe_cache::impl {
         int32_t il;
         int32_t ip;           // index of the bank
         ggml_tensor * cached; // view of the bank used in place of the host experts
-        llama_moe_cache_scales scales;
+        nano_moe_cache_scales scales;
     };
 
     struct stats {
@@ -195,7 +195,7 @@ struct llama_moe_cache::impl {
     moe_cache_pins pins;
     std::vector<uint8_t> staging; // see read_upload
 
-    // LLAMA_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
+    // NANO_MOE_CACHE_TRACE: the selected experts of each slot lookup, for a simulator of the cache
     FILE * trace = nullptr;
 
     // slot maps in host memory
@@ -210,13 +210,13 @@ struct llama_moe_cache::impl {
     struct borrow_input : public llm_graph_input_i {
         struct device_banks {
             std::vector<ggml_tensor *> banks; // empty if the graph does not keep them
-            std::vector<llama_moe_cache_scales> scale_banks;
+            std::vector<nano_moe_cache_scales> scale_banks;
         };
 
         borrow_input(impl * cache, bool small, bool decoder) : cache(cache), small(small), decoder(decoder), devs(cache->devices.size()) {}
 
         // before the inputs of the lookups (see input), so that they upload the state of the banks filled again
-        void set_input(const llama_ubatch * ubatch) override {
+        void set_input(const nano_ubatch * ubatch) override {
             GGML_UNUSED(ubatch);
             cache->borrow_prepare(*this);
         }
@@ -246,7 +246,7 @@ struct llama_moe_cache::impl {
     struct input : public llm_graph_input_i {
         input(impl * cache, int32_t ig, bool in_graph) : cache(cache), ig(ig), in_graph(in_graph) {}
 
-        void set_input(const llama_ubatch * ubatch) override {
+        void set_input(const nano_ubatch * ubatch) override {
             GGML_UNUSED(ubatch);
             if (in_graph) {
                 cache->upload(cache->groups[ig]);
@@ -382,7 +382,7 @@ struct llama_moe_cache::impl {
         return b.cached;
     }
 
-    ggml_tensor * get_scales(const ggml_tensor * w, llama_moe_cache_scale kind, int32_t il) const {
+    ggml_tensor * get_scales(const ggml_tensor * w, nano_moe_cache_scale kind, int32_t il) const {
         const binding * pb = find_binding(w, il);
         if (pb == nullptr) {
             return nullptr;
@@ -411,7 +411,7 @@ struct llama_moe_cache::impl {
     };
     std::vector<slot_copy> queued_copies;
 
-    impl(const llama_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends,
+    impl(const nano_model & model, bool no_alloc, const std::vector<ggml_backend_t> & backends,
          const std::vector<ggml_backend_buffer_type_t> & bufts, size_t size, float cpu_share);
     ~impl();
 
@@ -436,10 +436,10 @@ struct llama_moe_cache::impl {
     ggml_tensor * build_host_call(ggml_context * ctx, ggml_tensor * host_ids, ggml_tensor * selected, ggml_tensor * input, ggml_tensor * weights, const host_part::part * p) const;
     ggml_tensor * build_host_add(ggml_context * ctx, ggml_tensor * dst, ggml_tensor * ticket, ggml_tensor * host_ids, ggml_tensor * selected, ggml_tensor * input, ggml_tensor * weights) const;
     bool init_host_part(bool no_alloc);
-    static int32_t host_threads(const llama_cparams & cparams, int64_t n_tokens);
-    static bool host_threads_spare(const llama_cparams & cparams, int64_t n_tokens);
+    static int32_t host_threads(const nano_cparams & cparams, int64_t n_tokens);
+    static bool host_threads_spare(const nano_cparams & cparams, int64_t n_tokens);
     const host_part::part * get_host_part(ggml_context * ctx0, int32_t il, ggml_tensor * input, ggml_tensor * selected,
-            ggml_tensor * weights, llama_moe_cache_build_experts_t build, void * user_data);
+            ggml_tensor * weights, nano_moe_cache_build_experts_t build, void * user_data);
     static void serve_fn(void * user);
     void serve(const host_part::part & p);
     ggml_tensor * build_book(ggml_context * ctx, const group & g, int32_t il, ggml_tensor * assign) const;
@@ -459,7 +459,7 @@ struct llama_moe_cache::impl {
     void borrow(ggml_backend_t backend, size_t size, bool plan_only);
     size_t borrow_size(ggml_backend_dev_t dev) const;
     bool borrow_active() const;
-    bool borrow_keeps_banks(const llama_cparams & cparams, const llama_ubatch & ubatch, const llama_memory_context_i * mctx, bool decoder) const;
+    bool borrow_keeps_banks(const nano_cparams & cparams, const nano_ubatch & ubatch, const nano_memory_context_i * mctx, bool decoder) const;
     void build_borrow(const llm_graph_context & g, bool decoder);
     void borrow_prepare(const borrow_input & inp);
     size_t warmup_group(int32_t ig);

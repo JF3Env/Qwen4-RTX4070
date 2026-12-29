@@ -7,7 +7,7 @@ void server_context_impl::destroy() {
     ctx_dft   = nullptr;
     model_dft = nullptr;
 
-    llama_init.reset();
+    nano_init.reset();
 
     ctx_tgt = nullptr;
     model_tgt = nullptr;
@@ -27,7 +27,7 @@ void server_context_impl::handle_sleeping_state(bool new_state) {
     sleeping = new_state;
 }
 
-// load the model and initialize llama_context
+// load the model and initialize nano_context
 // this may also be called to resume from sleeping state
 bool server_context_impl::load_model(common_params & params) {
     const bool is_resume = sleeping;
@@ -47,10 +47,10 @@ bool server_context_impl::load_model(common_params & params) {
     // it is created with the target context as its ctx_other below (common_speculative_init_from_params)
     params_base.speculative.draft.ctx_paired = true;
 
-    llama_init = common_init_from_params(params_base);
+    nano_init = common_init_from_params(params_base);
 
-    model_tgt = llama_init->model();
-    ctx_tgt   = llama_init->context();
+    model_tgt = nano_init->model();
+    ctx_tgt   = nano_init->context();
 
     if (model_tgt == nullptr) {
         SRV_ERR("failed to load model, '%s'\n", params_base.model.path.c_str());
@@ -62,13 +62,13 @@ bool server_context_impl::load_model(common_params & params) {
         return false;
     }
 
-    logits_on_demand = llama_set_logits_on_demand(ctx_tgt, true);
+    logits_on_demand = nano_set_logits_on_demand(ctx_tgt, true);
 
-    vocab = llama_model_get_vocab(model_tgt);
+    vocab = nano_model_get_vocab(model_tgt);
 
-    n_ctx = llama_n_ctx(ctx_tgt);
+    n_ctx = nano_n_ctx(ctx_tgt);
 
-    add_bos_token = llama_vocab_get_add_bos(vocab);
+    add_bos_token = nano_vocab_get_add_bos(vocab);
 
     if (has_spec) {
 
@@ -95,7 +95,7 @@ bool server_context_impl::load_model(common_params & params) {
 
     }
 
-    if (!llama_memory_can_shift(llama_get_memory(ctx_tgt))) {
+    if (!nano_memory_can_shift(nano_get_memory(ctx_tgt))) {
         if (params_base.ctx_shift) {
             params_base.ctx_shift = false;
             SRV_WRN("%s\n", "ctx_shift is not supported by this context, it will be disabled");
@@ -107,26 +107,26 @@ bool server_context_impl::load_model(common_params & params) {
         }
     }
 
-    if (llama_model_n_swa(model_tgt) == 0) {
+    if (nano_model_n_swa(model_tgt) == 0) {
         if (params_base.swa_full) {
             params_base.swa_full = false;
             SRV_WRN("%s\n", "swa_full is not supported by this model, it will be disabled");
         }
     }
 
-    n_swa = params_base.swa_full ? 0 : llama_model_n_swa(model_tgt);
+    n_swa = params_base.swa_full ? 0 : nano_model_n_swa(model_tgt);
 
     // the min position of a hybrid memory is the position of its recurrent state, not the start of the SWA window
-    n_swa_reuse = llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt) ? 0 : n_swa;
+    n_swa_reuse = nano_model_is_recurrent(model_tgt) || nano_model_is_hybrid(model_tgt) ? 0 : n_swa;
 
     // Necessary similarity of prompt for slot selection
     slot_sched.slot_prompt_similarity = params_base.slot_prompt_similarity;
 
-    const int n_ctx_train = llama_model_n_ctx_train(model_tgt);
+    const int n_ctx_train = nano_model_n_ctx_train(model_tgt);
 
     {
         // note: the capping itself is done in n_ctx_slot(), here we only report it
-        const int n_ctx_seq = llama_n_ctx_seq(ctx_tgt);
+        const int n_ctx_seq = nano_n_ctx_seq(ctx_tgt);
 
         if (params_base.kv_unified_per_slot > 0) {
             if (n_ctx_seq > params_base.kv_unified_per_slot) {
@@ -229,9 +229,9 @@ bool server_context_impl::load_model(common_params & params) {
             reason = "not supported by the memory of this model";
         } else if (ctx_dft && !is_supported(ctx_dft_seq_rm_type)) {
             reason = "not supported by the memory of the draft model";
-        } else if (!llama_uses_kv_rows(ctx_tgt)) {
+        } else if (!nano_uses_kv_rows(ctx_tgt)) {
             reason = "the model does not use KV rows";
-        } else if (ctx_dft && !llama_uses_kv_rows(ctx_dft)) {
+        } else if (ctx_dft && !nano_uses_kv_rows(ctx_dft)) {
             reason = "the draft model does not use KV rows";
         }
 
@@ -273,35 +273,35 @@ bool server_context_impl::load_model(common_params & params) {
     }
 
     {
-        const char * LLAMA_TRACE = getenv("LLAMA_TRACE");
-        trace = LLAMA_TRACE ? atoi(LLAMA_TRACE) : 0;
+        const char * NANO_TRACE = getenv("NANO_TRACE");
+        trace = NANO_TRACE ? atoi(NANO_TRACE) : 0;
 
         if (trace) {
-            SRV_WRN("LLAMA_TRACE = %d\n", trace);
+            SRV_WRN("NANO_TRACE = %d\n", trace);
         }
     }
 
     {
-        const char * LLAMA_SERVER_SLOTS_DEBUG = getenv("LLAMA_SERVER_SLOTS_DEBUG");
-        slots_debug = LLAMA_SERVER_SLOTS_DEBUG ? atoi(LLAMA_SERVER_SLOTS_DEBUG) : 0;
+        const char * NANO_SERVER_SLOTS_DEBUG = getenv("NANO_SERVER_SLOTS_DEBUG");
+        slots_debug = NANO_SERVER_SLOTS_DEBUG ? atoi(NANO_SERVER_SLOTS_DEBUG) : 0;
 
         if (slots_debug) {
-            SRV_WRN("LLAMA_SERVER_SLOTS_DEBUG = %d\n", slots_debug);
+            SRV_WRN("NANO_SERVER_SLOTS_DEBUG = %d\n", slots_debug);
         }
     }
 
     {
-        const char * LLAMA_SERVER_SLOTS_N_DIFF = getenv("LLAMA_SERVER_SLOTS_N_DIFF");
-        slots_n_diff = LLAMA_SERVER_SLOTS_N_DIFF ? atoi(LLAMA_SERVER_SLOTS_N_DIFF) : 0;
+        const char * NANO_SERVER_SLOTS_N_DIFF = getenv("NANO_SERVER_SLOTS_N_DIFF");
+        slots_n_diff = NANO_SERVER_SLOTS_N_DIFF ? atoi(NANO_SERVER_SLOTS_N_DIFF) : 0;
 
         if (slots_n_diff) {
-            SRV_WRN("LLAMA_SERVER_SLOTS_N_DIFF = %d\n", slots_n_diff);
+            SRV_WRN("NANO_SERVER_SLOTS_N_DIFF = %d\n", slots_n_diff);
         }
     }
 
     // the update_slots() logic will always submit a maximum of n_batch or n_parallel tokens
     {
-        const int32_t n_batch = llama_n_batch(ctx_tgt);
+        const int32_t n_batch = nano_n_batch(ctx_tgt);
         batch.init(ctx_tgt, std::max(n_batch, params_base.n_parallel));
     }
 
@@ -317,7 +317,7 @@ bool server_context_impl::load_model(common_params & params) {
     } else {
         SRV_TRC("%s", "prompt cache is disabled - use `--cache-ram N` to enable it\n");
     }
-    SRV_TRC("%s", "for more info see https://github.com/ggml-org/llama.cpp/pull/16391\n");
+    SRV_TRC("%s", "for more info see upstream PR #16391\n");
 
     if (params_base.n_ctx_checkpoints > 0) {
         SRV_TRC("context checkpoints enabled, max = %d, min spacing = %d\n",
@@ -402,7 +402,7 @@ bool server_context_impl::init() {
         }
 
         // IMPORTANT: chat_params is reused across sleeping / resuming states,
-        //            never store llama_context/llama_model pointers in chat_params,
+        //            never store nano_context/nano_model pointers in chat_params,
         //            as they may be invalidated after sleeping
         chat_params = {
             /* use_jinja             */ params_base.use_jinja,
@@ -686,7 +686,7 @@ bool server_context_impl::launch_slot_with_task(server_slot & slot, server_task 
         // TODO: tmp until backend sampling is fully implemented
         if (use_backend_sampling) {
             slot.set_n_best(0);
-            llama_set_sampler(ctx_tgt, slot.id, common_sampler_get(slot.smpl.get()));
+            nano_set_sampler(ctx_tgt, slot.id, common_sampler_get(slot.smpl.get()));
         } else {
             slot.set_n_best(common_sampler_n_best(slot.smpl.get(), logits_on_demand));
         }
@@ -695,7 +695,7 @@ bool server_context_impl::launch_slot_with_task(server_slot & slot, server_task 
         SLT_TRC(slot, "sampler params: \n%s\n", task.params.sampling.print().c_str());
 
         if (spec && !common_speculative_get_synth_probs(spec.get()).empty()) {
-            const uint32_t seed = task.params.sampling.seed == LLAMA_DEFAULT_SEED
+            const uint32_t seed = task.params.sampling.seed == NANO_DEFAULT_SEED
                 ? std::random_device{}()
                 : task.params.sampling.seed;
             slot.spec_synth_rng.seed(seed);
@@ -746,7 +746,7 @@ bool server_context_impl::process_token(completion_token_output & result, server
         if (stop_pos != std::string::npos) {
             slot.generated.truncate(pos + stop_pos);
             pos = std::min(slot.n_sent_text, slot.generated.text.size());
-        } else if (slot.has_next_token && !llama_vocab_is_eog(vocab, result.tok) ) {
+        } else if (slot.has_next_token && !nano_vocab_is_eog(vocab, result.tok) ) {
             stop_pos = slot.find_stopping_strings(str_test, token_str.size(), false);
             send_text = stop_pos == std::string::npos;
         }
@@ -842,7 +842,7 @@ bool server_context_impl::process_token(completion_token_output & result, server
         }
     }
 
-    if (llama_vocab_is_eog(vocab, result.tok)) {
+    if (nano_vocab_is_eog(vocab, result.tok)) {
         slot.stop           = STOP_TYPE_EOS;
         slot.has_next_token = false;
 
@@ -886,7 +886,7 @@ void server_context_impl::populate_token_probs(const server_slot & slot, complet
             });
         }
     } else {
-        std::vector<llama_token_data> cur = get_token_probabilities(ctx_tgt, idx, n_probs_request);
+        std::vector<nano_token_data> cur = get_token_probabilities(ctx_tgt, idx, n_probs_request);
         const size_t max_probs = cur.size();
         const size_t n_probs = std::min(max_probs, n_probs_request);
 
@@ -995,7 +995,7 @@ void server_context_impl::send_final_response(server_slot & slot) {
     // in stream mode, content and tokens are already in last partial chunk
     if (slot.task->params.stream) {
         res->content     = {};
-        res->tokens      = llama_tokens{};
+        res->tokens      = nano_tokens{};
     } else {
         res->content     = std::move(slot.generated);
         res->tokens      = std::move(slot.generated_tokens);
@@ -1024,7 +1024,7 @@ void server_context_impl::send_final_response(server_slot & slot) {
     // populate res.probs_output
     if (slot.task->params.sampling.n_probs > 0) {
         if (!slot.task->params.stream && slot.stop == STOP_TYPE_WORD) {
-            const llama_tokens stop_word_toks = common_tokenize(ctx_tgt, slot.stopping_word, false);
+            const nano_tokens stop_word_toks = common_tokenize(ctx_tgt, slot.stopping_word, false);
 
             size_t safe_offset = std::min(slot.generated_token_probs.size(), stop_word_toks.size());
             res->probs_output = std::vector<completion_token_output>(
@@ -1105,7 +1105,7 @@ bool server_context_impl::launch_slots_with_parent_task(server_slot & parent_slo
 }
 
 // n_tokens_cur: the number of tokens added to the batch for the current slot
-void server_context_impl::create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
+void server_context_impl::create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, nano_pos pos_min, nano_pos pos_max) {
     const int id_task = slot.task->id;
 
     // the checkpoints of the current task, of the last min-step tokens and the oldest one are kept
@@ -1166,11 +1166,11 @@ void server_context_impl::create_checkpoint(server_slot & slot, const int64_t n_
 
     // [TAG_CHECKPOINTS_FIX_POS_MIN]
     // TODO: here we incorrectly deterimne that the saved checkpoint data covers the [pos_min, pos_max] range
-    //       this is not true for SWA models: https://github.com/ggml-org/llama.cpp/pull/24411#issuecomment-4677983225
+    //       this is not true for SWA models: upstream PR #24411
     cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
 
-    cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
-    cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    cur.update_tgt(ctx_tgt, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+    cur.update_dft(ctx_dft, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY);
     // stash the draft's speculative state with the checkpoint
     common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
 
@@ -1182,7 +1182,7 @@ void server_context_impl::create_checkpoint(server_slot & slot, const int64_t n_
             cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 }
 
-// checkpoints are appended to the slot save file, after the llama state payload
+// checkpoints are appended to the slot save file, after the nano state payload
 // they cannot be recreated from the final state alone (a recurrent state cannot be rewound)
 static constexpr uint32_t SLOT_CKPT_MAGIC   = 0x504b4353; // "SCKP"
 static constexpr uint32_t SLOT_CKPT_VERSION = 1;
@@ -1243,7 +1243,7 @@ size_t server_context_impl::load_slot_checkpoints(const std::string & filepath, 
     if (!ifs || file_size < offset || !ifs.seekg(offset)) {
         return 0;
     }
-    const size_t n_avail = file_size - offset; // bytes after the llama state payload
+    const size_t n_avail = file_size - offset; // bytes after the nano state payload
     size_t n_read = 0;
     uint32_t magic   = 0;
     uint32_t version = 0;
@@ -1282,8 +1282,8 @@ size_t server_context_impl::load_slot_checkpoints(const std::string & filepath, 
     }
     // the slot file does not check the draft context - test-load one draft checkpoint, drop the draft data if it does not fit
     if (ctx_dft != nullptr && !checkpoints.empty() && !checkpoints.back()->data_dft.empty()) {
-        const bool ok = checkpoints.back()->load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
-        llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
+        const bool ok = checkpoints.back()->load_dft(ctx_dft, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+        nano_memory_seq_rm(nano_get_memory(ctx_dft), slot.id, -1, -1);
         if (!ok) {
             SLT_WRN(slot, "draft context checkpoint data in '%s' does not match the draft context - dropped\n", filepath.c_str());
             for (auto & cur : checkpoints) {
@@ -1297,7 +1297,7 @@ size_t server_context_impl::load_slot_checkpoints(const std::string & filepath, 
 }
 
 // the live draft state follows the checkpoints: the full draft context and the speculative state
-// the llama state payload holds the target context only
+// the nano state payload holds the target context only
 static constexpr uint32_t SLOT_DRAFT_MAGIC   = 0x54464453; // "SDFT"
 static constexpr uint32_t SLOT_DRAFT_VERSION = 1;
 
@@ -1307,8 +1307,8 @@ bool server_context_impl::save_slot_draft(const std::string & filepath, const se
     std::vector<uint8_t> data_dft;
     std::vector<uint8_t> data_spec;
     if (ctx_dft != nullptr) {
-        data_dft.resize(llama_state_seq_get_size_ext(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_NONE));
-        llama_state_seq_get_data_ext(ctx_dft, data_dft.data(), data_dft.size(), slot.id, LLAMA_STATE_SEQ_FLAGS_NONE);
+        data_dft.resize(nano_state_seq_get_size_ext(ctx_dft, slot.id, NANO_STATE_SEQ_FLAGS_NONE));
+        nano_state_seq_get_data_ext(ctx_dft, data_dft.data(), data_dft.size(), slot.id, NANO_STATE_SEQ_FLAGS_NONE);
     }
     common_speculative_get_state(spec.get(), slot.id, data_spec);
     if (data_dft.empty() && data_spec.empty()) {
@@ -1338,7 +1338,7 @@ bool server_context_impl::save_slot_draft(const std::string & filepath, const se
 // the draft starts empty unless the file holds a draft state that fits the draft context
 size_t server_context_impl::load_slot_draft(const std::string & filepath, size_t offset, server_slot & slot) const {
     if (ctx_dft != nullptr) {
-        llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
+        nano_memory_seq_rm(nano_get_memory(ctx_dft), slot.id, -1, -1);
     }
     std::ifstream ifs(filepath, std::ios::binary | std::ios::ate);
     const size_t file_size = ifs ? (size_t) ifs.tellg() : 0;
@@ -1362,9 +1362,9 @@ size_t server_context_impl::load_slot_draft(const std::string & filepath, size_t
     }
     if (!data_dft.empty()) {
         if (ctx_dft == nullptr ||
-            llama_state_seq_set_data_ext(ctx_dft, data_dft.data(), data_dft.size(), slot.id, LLAMA_STATE_SEQ_FLAGS_NONE) != data_dft.size()) {
+            nano_state_seq_set_data_ext(ctx_dft, data_dft.data(), data_dft.size(), slot.id, NANO_STATE_SEQ_FLAGS_NONE) != data_dft.size()) {
             if (ctx_dft != nullptr) {
-                llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, -1, -1);
+                nano_memory_seq_rm(nano_get_memory(ctx_dft), slot.id, -1, -1);
             }
             SLT_WRN(slot, "draft state in '%s' does not match the draft context - dropped\n", filepath.c_str());
             return n_read;
@@ -1575,10 +1575,10 @@ bool server_context_impl::process_single_task(server_task && task, bool is_yield
                     break;
                 }
 
-                GGML_ASSERT(packed.size() % sizeof(llama_token) == 0);
-                const size_t nwrite = llama_state_seq_save_file(
+                GGML_ASSERT(packed.size() % sizeof(nano_token) == 0);
+                const size_t nwrite = nano_state_seq_save_file(
                     ctx_tgt, filepath.c_str(), slot->id,
-                    reinterpret_cast<const llama_token *>(packed.data()), packed.size() / sizeof(llama_token));
+                    reinterpret_cast<const nano_token *>(packed.data()), packed.size() / sizeof(nano_token));
                 if (nwrite == 0) {
                     send_error(task, "Unable to save slot", ERROR_TYPE_SERVER);
                     break;
@@ -1632,11 +1632,11 @@ bool server_context_impl::process_single_task(server_task && task, bool is_yield
                 size_t nread = 0;
                 try {
                     size_t n_packed = 0;
-                    llama_tokens packed;
-                    nread = llama_state_seq_load_file(ctx_tgt, filepath.c_str(), slot->id, nullptr, 0, &n_packed);
+                    nano_tokens packed;
+                    nread = nano_state_seq_load_file(ctx_tgt, filepath.c_str(), slot->id, nullptr, 0, &n_packed);
                     if (nread != 0) {
                         packed.resize(std::max<size_t>(1, n_packed));
-                        nread = llama_state_seq_load_file(ctx_tgt, filepath.c_str(), slot->id, packed.data(), packed.size(), &n_packed);
+                        nread = nano_state_seq_load_file(ctx_tgt, filepath.c_str(), slot->id, packed.data(), packed.size(), &n_packed);
                     }
                     if (nread == 0) {
                         throw std::runtime_error("No available space in KV cache or invalid slot save file");
@@ -1661,7 +1661,7 @@ bool server_context_impl::process_single_task(server_task && task, bool is_yield
                     break;
                 }
 
-                // nread is the end offset of the llama state payload within the file
+                // nread is the end offset of the nano state payload within the file
                 const size_t nread_ckpt = load_slot_checkpoints(filepath, nread, *slot);
                 const size_t nread_dft  = load_slot_draft(filepath, nread + nread_ckpt, *slot);
 
@@ -1731,26 +1731,26 @@ void server_context::terminate() {
     impl->queue_results.terminate();
 }
 
-llama_context * server_context::get_llama_context() const {
+nano_context * server_context::get_nano_context() const {
     return impl->ctx_tgt;
 }
 
 server_context_meta server_context::get_meta() const {
-    auto bos_id = llama_vocab_bos(impl->vocab);
-    auto eos_id = llama_vocab_eos(impl->vocab);
-    auto bos_token_str = bos_id != LLAMA_TOKEN_NULL ? common_token_to_piece(impl->ctx_tgt, bos_id, true) : "";
-    auto eos_token_str = eos_id != LLAMA_TOKEN_NULL ? common_token_to_piece(impl->ctx_tgt, eos_id, true) : "";
+    auto bos_id = nano_vocab_bos(impl->vocab);
+    auto eos_id = nano_vocab_eos(impl->vocab);
+    auto bos_token_str = bos_id != NANO_TOKEN_NULL ? common_token_to_piece(impl->ctx_tgt, bos_id, true) : "";
+    auto eos_token_str = eos_id != NANO_TOKEN_NULL ? common_token_to_piece(impl->ctx_tgt, eos_id, true) : "";
 
-    const char * ftype_name = llama_ftype_name(llama_model_ftype(impl->model_tgt));
+    const char * ftype_name = nano_ftype_name(nano_model_ftype(impl->model_tgt));
 
     return server_context_meta {
-        /* build_info              */ std::string(llama_build_info()),
+        /* build_info              */ std::string(nano_build_info()),
         /* model_name              */ impl->model_name,
         /* model_aliases           */ impl->model_aliases,
         /* model_tags              */ impl->model_tags,
         /* model_path              */ impl->params_base.model.path,
         /* slot_n_ctx              */ impl->n_ctx_slot(),
-        /* n_ubatch                */ (int) llama_n_ubatch(impl->ctx_tgt),
+        /* n_ubatch                */ (int) nano_n_ubatch(impl->ctx_tgt),
 
         /* chat_params             */ impl->chat_params,
         /* chat_template_caps      */ common_chat_templates_get_caps(impl->chat_params.tmpls.get()),
@@ -1760,12 +1760,12 @@ server_context_meta server_context::get_meta() const {
 
         /* logit_bias_eog          */ impl->params_base.sampling.logit_bias_eog,
 
-        /* model_vocab_type        */ llama_vocab_type(impl->vocab),
-        /* model_vocab_n_tokens    */ llama_vocab_n_tokens(impl->vocab),
-        /* model_n_ctx_train       */ llama_model_n_ctx_train(impl->model_tgt),
-        /* model_n_embd_inp        */ llama_model_n_embd(impl->model_tgt),
-        /* model_n_params          */ llama_model_n_params(impl->model_tgt),
-        /* model_size              */ llama_model_size(impl->model_tgt),
+        /* model_vocab_type        */ nano_vocab_type(impl->vocab),
+        /* model_vocab_n_tokens    */ nano_vocab_n_tokens(impl->vocab),
+        /* model_n_ctx_train       */ nano_model_n_ctx_train(impl->model_tgt),
+        /* model_n_embd_inp        */ nano_model_n_embd(impl->model_tgt),
+        /* model_n_params          */ nano_model_n_params(impl->model_tgt),
+        /* model_size              */ nano_model_size(impl->model_tgt),
         /* model_ftype             */ ftype_name,
     };
 }

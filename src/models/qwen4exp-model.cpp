@@ -1,14 +1,14 @@
 #include "qwen4exp-internal.h"
 
 // bad metadata must be catchable: GGML_ASSERT aborts the whole process
-static void qwen4exp_require_nonzero(const llama_model_loader & ml, llm_kv kid, uint32_t value) {
+static void qwen4exp_require_nonzero(const nano_model_loader & ml, llm_kv kid, uint32_t value) {
     if (value == 0) {
         throw std::runtime_error(format("%s must be greater than zero, got %u", ml.llm_kv(kid).c_str(), value));
     }
 }
 
 // get_arr() copies a short array as-is, leaving a zero tail the n-gram hash silently drops
-static void qwen4exp_require_arr_len(llama_model_loader & ml, llm_kv kid, uint32_t n_min) {
+static void qwen4exp_require_arr_len(nano_model_loader & ml, llm_kv kid, uint32_t n_min) {
     uint32_t n_arr = 0;
     ml.get_arr_n(kid, n_arr, true);
     if (n_arr < n_min) {
@@ -17,7 +17,7 @@ static void qwen4exp_require_arr_len(llama_model_loader & ml, llm_kv kid, uint32
     }
 }
 
-void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
+void nano_model_qwen4exp::load_arch_hparams(nano_model_loader & ml) {
     ml.get_key_or_arr(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, hparams.n_ff_exp_arr, hparams.n_layer_all, false);
     ml.get_key(LLM_KV_EXPERT_SHARED_FEED_FORWARD_LENGTH, hparams.n_ff_shexp, false);
     ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,       hparams.f_norm_rms_eps);
@@ -108,13 +108,13 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
         qwen4exp_require_nonzero(ml, LLM_KV_EMBEDDING_LENGTH_PER_LAYER,  hparams.n_embd_per_layer);
 
         hparams.ple_embd_token = hparams.ple_image_token_id != 0
-            ? (llama_token) hparams.ple_image_token_id
-            : (llama_token) hparams.ple_eos_token_id;
-        if (hparams.ple_ngram_size < 2 || hparams.ple_ngram_size > LLAMA_MAX_PLE_NGRAM) {
+            ? (nano_token) hparams.ple_image_token_id
+            : (nano_token) hparams.ple_eos_token_id;
+        if (hparams.ple_ngram_size < 2 || hparams.ple_ngram_size > NANO_MAX_PLE_NGRAM) {
             throw std::runtime_error(format("PLE n-gram size %u is out of range", hparams.ple_ngram_size));
         }
         const uint64_t ple_n_heads = (uint64_t)(hparams.ple_ngram_size - 1) * hparams.ple_heads_per_ngram;
-        if (ple_n_heads == 0 || ple_n_heads > LLAMA_MAX_PLE_HEADS) {
+        if (ple_n_heads == 0 || ple_n_heads > NANO_MAX_PLE_HEADS) {
             throw std::runtime_error(format("PLE head count %" PRIu64 " is out of range", ple_n_heads));
         }
         hparams.ple_n_heads  = (uint32_t) ple_n_heads;
@@ -127,8 +127,8 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
         ml.get_arr(LLM_KV_PLE_LAYER_MULTIPLIERS, hparams.ple_layer_multipliers);
 
         // the file stores the head ranges as uint64, so read at that width and narrow to the int32 the gather uses
-        std::array<uint64_t, LLAMA_MAX_PLE_HEADS> head_offsets     = {};
-        std::array<uint64_t, LLAMA_MAX_PLE_HEADS> head_vocab_sizes = {};
+        std::array<uint64_t, NANO_MAX_PLE_HEADS> head_offsets     = {};
+        std::array<uint64_t, NANO_MAX_PLE_HEADS> head_vocab_sizes = {};
         ml.get_arr(LLM_KV_PLE_HEAD_OFFSETS,     head_offsets);
         ml.get_arr(LLM_KV_PLE_HEAD_VOCAB_SIZES, head_vocab_sizes);
         for (uint32_t h = 0; h < hparams.ple_n_heads; ++h) {
@@ -181,8 +181,8 @@ void llama_model_qwen4exp::load_arch_hparams(llama_model_loader & ml) {
     }
 }
 
-void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
-    LLAMA_LOAD_LOCALS;
+void nano_model_qwen4exp::load_arch_tensors(nano_model_loader & ml) {
+    NANO_LOAD_LOCALS;
 
     const int64_t hc     = hparams.dsv4_hc_mult;
     const int64_t hc_dim = hc * n_embd;
@@ -345,7 +345,7 @@ void llama_model_qwen4exp::load_arch_tensors(llama_model_loader & ml) {
     }
 }
 
-llama_model::memory_layers llama_model_qwen4exp::get_memory_layers(const llama_memory_params & params, const llama_cparams &) const {
+nano_model::memory_layers nano_model_qwen4exp::get_memory_layers(const nano_memory_params & params, const nano_cparams &) const {
     memory_layers res = get_memory_layers_trunk();
 
     if (hparams.indexer_head_size > 0) {
@@ -354,7 +354,7 @@ llama_model::memory_layers llama_model_qwen4exp::get_memory_layers(const llama_m
     }
 
     // the MTP draft context holds the MTP block alone: its attention and indexer, no recurrent layer
-    if (params.ctx_type == LLAMA_CONTEXT_TYPE_MTP) {
+    if (params.ctx_type == NANO_CONTEXT_TYPE_MTP) {
         res.attn = [this](uint32_t il) { return il >= hparams.n_layer(); };
         res.recr = [](uint32_t)        { return false; };
         if (res.idx) {
@@ -368,7 +368,7 @@ llama_model::memory_layers llama_model_qwen4exp::get_memory_layers(const llama_m
     return res;
 }
 
-std::unique_ptr<llm_graph_context> llama_model_qwen4exp::build_arch_graph(const llm_graph_params & params) const {
+std::unique_ptr<llm_graph_context> nano_model_qwen4exp::build_arch_graph(const llm_graph_params & params) const {
     if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
         return std::make_unique<graph_mtp>(params);
     }

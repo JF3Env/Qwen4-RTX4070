@@ -2,7 +2,7 @@
 
 #include "server-spec.h"
 
-// state diagram: https://github.com/ggml-org/llama.cpp/pull/9283
+// state diagram: upstream PR #9283
 enum slot_state {
     SLOT_STATE_IDLE,
     SLOT_STATE_WAIT_OTHER, // after assigning a task, but waiting for the parent or donor slot to process prompt
@@ -20,8 +20,8 @@ struct server_batch {
 
     struct token {
         int32_t id_slot;
-        llama_token token;
-        llama_pos pos;
+        nano_token token;
+        nano_pos pos;
         bool output;
         bool is_prompt; // for stats tracking
         int32_t attn_scope = 0;
@@ -32,13 +32,13 @@ struct server_batch {
     // track if given slot can be batched with slots already in the batch
     server_slot * slot_batched = nullptr;
 
-    void init(llama_context * ctx, int32_t n_tokens_alloc) {
+    void init(nano_context * ctx, int32_t n_tokens_alloc) {
         this->n_tokens_alloc = n_tokens_alloc;
         view = common_batch(ctx);
         tokens.reserve(n_tokens_alloc);
     }
 
-    bool add(int32_t id_slot, llama_token token, llama_pos pos, bool output, bool is_prompt) {
+    bool add(int32_t id_slot, nano_token token, nano_pos pos, bool output, bool is_prompt) {
         if ((int32_t)tokens.size() >= n_tokens_alloc) {
             return false;
         }
@@ -96,26 +96,26 @@ struct server_batch {
 struct server_slot {
     int id;
 
-    llama_context * ctx_tgt = nullptr;
-    llama_context * ctx_dft = nullptr;
+    nano_context * ctx_tgt = nullptr;
+    nano_context * ctx_dft = nullptr;
 
     common_memory mem;
 
     // speculative decoding
     common_speculative * spec;
 
-    llama_tokens spec_draft;
+    nano_tokens spec_draft;
 
     // draft candidates per token in spec_draft; only draft-simple and draft-mtp fill it
-    std::vector<std::vector<llama_token_data>> spec_draft_q;
-    llama_tokens spec_prompt;
+    std::vector<std::vector<nano_token_data>> spec_draft_q;
+    nano_tokens spec_prompt;
     std::vector<int32_t> spec_i_batch;
     common_prompt_checkpoint spec_ckpt;
     bool spec_is_replay = false;
     std::mt19937 spec_synth_rng;
 
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
-    //       see https://github.com/ggml-org/llama.cpp/pull/18283#issuecomment-3710175837
+    //       see upstream PR #18283
     std::unique_ptr<const server_task> task;
     std::unique_ptr<const server_task> task_prev; // used for debugging
 
@@ -134,7 +134,7 @@ struct server_slot {
 
     common_chat_input generated;
     std::string  debug_generated_text;
-    llama_tokens generated_tokens;
+    nano_tokens generated_tokens;
     size_t n_sent_text = 0; // number of sent text character (i.e. handle partial UTF-8 on streaming)
 
     std::vector<completion_token_output> generated_token_probs;
@@ -165,7 +165,7 @@ struct server_slot {
     bool shares_cells = false;
     // KV preemption: tokens to recompute, the state to go back to and the number of releases seen when it was paused
     // the checkpoints stay valid, the recompute makes the same tokens
-    llama_tokens preempt_tokens;
+    nano_tokens preempt_tokens;
     decltype(server_prompt::checkpoints) preempt_checkpoints;
     slot_state   preempt_state = SLOT_STATE_IDLE;
     uint64_t     preempt_epoch = 0;
@@ -177,8 +177,8 @@ struct server_slot {
 
         const int64_t t_start = ggml_time_us();
 
-        const size_t cur_size_tgt =           llama_state_seq_get_size_ext(ctx_tgt, id, LLAMA_STATE_SEQ_FLAGS_NONE);
-        const size_t cur_size_dft = ctx_dft ? llama_state_seq_get_size_ext(ctx_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0;
+        const size_t cur_size_tgt =           nano_state_seq_get_size_ext(ctx_tgt, id, NANO_STATE_SEQ_FLAGS_NONE);
+        const size_t cur_size_dft = ctx_dft ? nano_state_seq_get_size_ext(ctx_dft, id, NANO_STATE_SEQ_FLAGS_NONE) : 0;
 
         const size_t cur_size = cur_size_tgt + cur_size_dft;
 
@@ -190,8 +190,8 @@ struct server_slot {
             return false;
         }
 
-        const size_t n_tgt = llama_state_seq_get_data_ext(ctx_tgt, cur->data.main.data(), cur_size_tgt, id, LLAMA_STATE_SEQ_FLAGS_NONE);
-        const size_t n_dft = ctx_dft ? llama_state_seq_get_data_ext(ctx_dft, cur->data.drft.data(), cur_size_dft, id, LLAMA_STATE_SEQ_FLAGS_NONE) : 0;
+        const size_t n_tgt = nano_state_seq_get_data_ext(ctx_tgt, cur->data.main.data(), cur_size_tgt, id, NANO_STATE_SEQ_FLAGS_NONE);
+        const size_t n_dft = ctx_dft ? nano_state_seq_get_data_ext(ctx_dft, cur->data.drft.data(), cur_size_dft, id, NANO_STATE_SEQ_FLAGS_NONE) : 0;
         if (n_tgt != cur_size_tgt || n_dft != cur_size_dft) {
             SLT_ERR(*this, "%s", "failed to save complete prompt state\n");
             prompt_cache.states.pop_back();
@@ -229,24 +229,24 @@ struct server_slot {
 
     // selects the best tokens of each output on the device, so that smpl does not need all logits
     // it stays over the requests that need as many tokens, for another sampler the context builds its graphs again
-    llama_sampler_ptr smpl_best;
+    nano_sampler_ptr smpl_best;
     int32_t           n_best = 0;
 
     void set_n_best(int32_t n) {
         if (n == n_best) {
             return;
         }
-        llama_set_sampler(ctx_tgt, id, nullptr);
+        nano_set_sampler(ctx_tgt, id, nullptr);
         smpl_best.reset();
         if (n > 0) {
-            smpl_best.reset(llama_sampler_chain_init(llama_sampler_chain_default_params()));
-            llama_sampler_chain_add(smpl_best.get(), n == 1 ? llama_sampler_init_greedy() : llama_sampler_init_top_k(n));
-            llama_set_sampler(ctx_tgt, id, smpl_best.get());
+            smpl_best.reset(nano_sampler_chain_init(nano_sampler_chain_default_params()));
+            nano_sampler_chain_add(smpl_best.get(), n == 1 ? nano_sampler_init_greedy() : nano_sampler_init_top_k(n));
+            nano_set_sampler(ctx_tgt, id, smpl_best.get());
         }
         n_best = n;
     }
 
-    llama_token sampled; // in speculative mode, this is the last accepted token
+    nano_token sampled; // in speculative mode, this is the last accepted token
 
     server_slot_stats stats;
 
@@ -301,7 +301,7 @@ struct server_slot {
         n_predict_max = -1;
 
         if (!smpl_best) {
-            llama_set_sampler(ctx_tgt, id, nullptr);
+            nano_set_sampler(ctx_tgt, id, nullptr);
         }
     }
 
@@ -322,7 +322,7 @@ struct server_slot {
             const int32_t keep = std::max({64, sp.n_prev, sp.penalty_last_n});
             int32_t seen = 0;
             for (int i = (int) prompt.tokens.size() - 1; i >= 0; --i) {
-                if (prompt.tokens[i] != LLAMA_TOKEN_NULL && ++seen >= keep) {
+                if (prompt.tokens[i] != NANO_TOKEN_NULL && ++seen >= keep) {
                     i_start = i;
                     break;
                 }
@@ -330,9 +330,9 @@ struct server_slot {
         }
 
         for (int i = i_start; i < (int) prompt.tokens.size(); i++) {
-            const llama_token id = prompt.tokens[i];
+            const nano_token id = prompt.tokens[i];
 
-            if (id != LLAMA_TOKEN_NULL) {
+            if (id != NANO_TOKEN_NULL) {
                 common_sampler_accept(smpl.get(), id, false);
                 n_text++;
             }
@@ -378,7 +378,7 @@ struct server_slot {
         generated_token_probs.push_back(token);
     }
 
-    const llama_tokens & get_spec_prompt() const {
+    const nano_tokens & get_spec_prompt() const {
         return prompt.tokens.get_tokens();
     }
 
@@ -555,11 +555,11 @@ struct server_slot {
 
         SLT_INF(*this,
                 "   graphs reused = %10d\n",
-                llama_perf_context(ctx_tgt).n_reused);
+                nano_perf_context(ctx_tgt).n_reused);
 
         SLT_INF(*this,
                 "  graph reallocs = %10d    / %5d        (same size) / (changed size)\n",
-                llama_perf_context(ctx_tgt).n_reallocs_same, llama_perf_context(ctx_tgt).n_reallocs_diff);
+                nano_perf_context(ctx_tgt).n_reallocs_same, nano_perf_context(ctx_tgt).n_reallocs_diff);
 
         const int32_t n_draft_total       = stats.n_draft_tokens;
         const int32_t n_draft_accepted    = stats.n_draft_accepted;

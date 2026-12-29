@@ -2,12 +2,12 @@
 
 #include <cstdio>
 
-int llama_build_number(void);
+int nano_build_number(void);
 
-const char * llama_commit(void);
-const char * llama_compiler(void);
+const char * nano_commit(void);
+const char * nano_compiler(void);
 
-const char * llama_build_target(void);
-const char * llama_build_info(void);
+const char * nano_build_target(void);
+const char * nano_build_info(void);
 
-void llama_print_build_info(const char *, FILE * = stderr);
+void nano_print_build_info(const char *, FILE * = stderr);

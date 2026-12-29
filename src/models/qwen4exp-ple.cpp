@@ -1,5 +1,5 @@
 #include "qwen4exp-internal.h"
-#include "llama-mmap.h"
+#include "nano-mmap.h"
 
 // PLE n-gram hash embedding: each token gathers ple_n_heads rows of a shared table.
 //   mixed_n = (t[p]*m[0]) ^ ... ^ (t[p-n+1]*m[n-1]);  row = mixed_n % vocab[h] + offset[h]
@@ -7,14 +7,14 @@
 
 class llm_graph_input_qwen4exp_ple : public llm_graph_input_i {
 public:
-    llm_graph_input_qwen4exp_ple(const llama_model & model,
-                        const llama_kv_cache_context * mctx) : model(model), mctx(mctx) {}
+    llm_graph_input_qwen4exp_ple(const nano_model & model,
+                        const nano_kv_cache_context * mctx) : model(model), mctx(mctx) {}
     virtual ~llm_graph_input_qwen4exp_ple() = default;
 
-    void set_input(const llama_ubatch * ubatch) override;
+    void set_input(const nano_ubatch * ubatch) override;
 
     bool can_reuse(const llm_graph_params & params) override {
-        mctx = params.mctx ? static_cast<const llama_memory_hybrid_idx_context *>(params.mctx)->get_attn() : nullptr;
+        mctx = params.mctx ? static_cast<const nano_memory_hybrid_idx_context *>(params.mctx)->get_attn() : nullptr;
         if (async_copy) {
             return async_n_tokens == params.ubatch.n_tokens;
         }
@@ -27,26 +27,26 @@ public:
     int64_t async_n_tokens  = 0;
     size_t  async_row_bytes = 0;
 
-    const llama_model & model;
+    const nano_model & model;
 
     // the predecessor tokens live in the attention KV cells (ext.tok), or in the ubatch if there is no memory
-    const llama_kv_cache_context * mctx;
+    const nano_kv_cache_context * mctx;
 
     // scratch, reused across set_input() calls
-    std::vector<llama_token> prev;
+    std::vector<nano_token> prev;
     std::vector<uint8_t>     row_data;
 };
 
-void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
+void llm_graph_input_qwen4exp_ple::set_input(const nano_ubatch * ubatch) {
     const auto & hparams = model.hparams;
 
     // an image arrives as an embd batch, so ubatch->token is null, but every position still needs a row for ggml_get_rows
     // stand in the image token id that the reference hashes, or EOS if the file has no such key
     // gemma3n and gemma4 do the same with a hardcoded row 0 of per_layer_token_embd.
-    const llama_token img_tok = hparams.ple_image_token_id != 0
-        ? (llama_token) hparams.ple_image_token_id
-        : (llama_token) hparams.ple_eos_token_id;
-    auto tok_of = [&](int64_t k) -> llama_token {
+    const nano_token img_tok = hparams.ple_image_token_id != 0
+        ? (nano_token) hparams.ple_image_token_id
+        : (nano_token) hparams.ple_eos_token_id;
+    auto tok_of = [&](int64_t k) -> nano_token {
         const bool is_embd = !ubatch->token || (ubatch->is_mixed() && ubatch->type[k]);
         return is_embd ? img_tok : ubatch->token[k];
     };
@@ -70,8 +70,8 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
         mctx->get_prev_tokens(*ubatch, n_prev, prev);
     } else {
         // the ubatch holds the whole sequences, in order
-        prev.assign(n_tokens*n_prev, LLAMA_TOKEN_NULL);
-        std::map<llama_seq_id, std::vector<llama_token>> hist;
+        prev.assign(n_tokens*n_prev, NANO_TOKEN_NULL);
+        std::map<nano_seq_id, std::vector<nano_token>> hist;
         for (int64_t i = 0; i < n_tokens; ++i) {
             auto & h = hist[ubatch->seq_id[i][0]];
             std::copy(h.begin(), h.end(), prev.begin() + i*n_prev + (n_prev - (int64_t) h.size()));
@@ -90,8 +90,8 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
         ctx[0] = tok_of(i);
         bool cut = false;
         for (int64_t s = 1; s < n_gram; ++s) {
-            // predecessor s positions back; prev[] is oldest-first, missing entries are LLAMA_TOKEN_NULL
-            const llama_token t = cut ? LLAMA_TOKEN_NULL : prev[i*n_prev + (n_prev - s)];
+            // predecessor s positions back; prev[] is oldest-first, missing entries are NANO_TOKEN_NULL
+            const nano_token t = cut ? NANO_TOKEN_NULL : prev[i*n_prev + (n_prev - s)];
             cut = cut || t < 0 || t == eos;
             ctx[s] = cut ? eos : t;
         }
@@ -121,7 +121,7 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
     const bool use_uring = (table != nullptr && model.ple_reader && model.ple_reader->valid());
 
     if (!use_uring && model.can_prefetch.count(ple)) {
-        llama_prefetch_rows(ple, idx.data(), idx.size());
+        nano_prefetch_rows(ple, idx.data(), idx.size());
     }
 
     if (table) {
@@ -142,7 +142,7 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
 
 // Read a conv history out of its own recurrent row and write the new tail back.
 // The shared build_conv_state cannot do this: qwen4exp has two such rows per layer.
-ggml_tensor * llama_model_qwen4exp::graph::build_conv_state_at(
+ggml_tensor * nano_model_qwen4exp::graph::build_conv_state_at(
         llm_graph_input_rs * inp,
         ggml_tensor *        conv_states_all,
         ggml_tensor *        x,
@@ -186,8 +186,8 @@ ggml_tensor * llama_model_qwen4exp::graph::build_conv_state_at(
     return conv_input;
 }
 
-void llama_model_qwen4exp::graph::build_inp_ple_async(
-        const llama_memory_hybrid_idx_context * mctx_hyb,
+void nano_model_qwen4exp::graph::build_inp_ple_async(
+        const nano_memory_hybrid_idx_context * mctx_hyb,
         size_t row_sz) {
     auto ple_inp = std::make_unique<llm_graph_input_qwen4exp_ple>(model, mctx_hyb ? mctx_hyb->get_attn() : nullptr);
     ple_inp->async_copy      = true;
@@ -196,8 +196,8 @@ void llama_model_qwen4exp::graph::build_inp_ple_async(
     res->add_input(std::move(ple_inp));
 }
 
-ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
-        const llama_memory_hybrid_idx_context * mctx_hyb) {
+ggml_tensor * nano_model_qwen4exp::graph::build_inp_ple(
+        const nano_memory_hybrid_idx_context * mctx_hyb) {
     const int64_t n_heads = hparams.ple_n_heads;
 
     // the attention cells see every ubatch regardless of the layer types
@@ -227,7 +227,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(
     return emb;
 }
 
-ggml_tensor * llama_model_qwen4exp::graph::build_ple(
+ggml_tensor * nano_model_qwen4exp::graph::build_ple(
         llm_graph_input_rs * inp,
         ggml_tensor *        emb,
         ggml_tensor *        hidden,

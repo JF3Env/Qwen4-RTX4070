@@ -215,7 +215,7 @@ struct common_chat_msg_spans {
 struct common_chat_msg_delimiter {
     common_chat_role role = COMMON_CHAT_ROLE_UNKNOWN;
     std::string      delimiter;
-    llama_tokens     tokens = {};
+    nano_tokens     tokens = {};
 };
 
 struct common_chat_msg_delimiters {
@@ -228,10 +228,10 @@ struct common_chat_msg_delimiters {
         delimiters.push_back({ role, delimiter });
     }
 
-    void tokenize(const llama_vocab * vocab);
+    void tokenize(const nano_vocab * vocab);
 
     // split tokens into message spans. skips maps a start index to a length of a region to jump over without matching
-    common_chat_msg_spans split(const llama_tokens & tokens, const std::map<size_t, size_t> & skips = {}) const;
+    common_chat_msg_spans split(const nano_tokens & tokens, const std::map<size_t, size_t> & skips = {}) const;
 };
 
 struct common_chat_tool {
@@ -346,7 +346,7 @@ struct common_chat_prompt {
 
     // the same text with input parts that reach from one special token of the template to the next one
     // a tokenizer then reads each of them as a whole, so the text of old messages gets the tokens that the model generated
-    common_chat_prompt split_at_special(const struct llama_vocab * vocab) const;
+    common_chat_prompt split_at_special(const struct nano_vocab * vocab) const;
 };
 
 struct common_chat_params {
@@ -367,17 +367,17 @@ struct common_chat_params {
 
 struct common_chat_input {
     std::string              text;
-    std::vector<llama_token> tokens;
+    std::vector<nano_token> tokens;
 
     common_chat_input() = default;
 
     // plain text, with no tokens
-    explicit common_chat_input(std::string text) : text(std::move(text)), tokens(this->text.size(), LLAMA_TOKEN_NULL) {}
+    explicit common_chat_input(std::string text) : text(std::move(text)), tokens(this->text.size(), NANO_TOKEN_NULL) {}
 
     size_t size() const { return text.size(); }
     bool empty() const { return text.empty(); }
 
-    void append(const std::string & piece, llama_token token);
+    void append(const std::string & piece, nano_token token);
     void append(const common_chat_input & chunk);
 
     void prepend(const std::string & prefix);
@@ -388,7 +388,7 @@ struct common_chat_input {
     common_chat_input substr(size_t pos, size_t n = std::string::npos) const;
 };
 
-common_chat_input common_chat_input_tokenize(const llama_vocab * vocab, const std::string & text);
+common_chat_input common_chat_input_tokenize(const nano_vocab * vocab, const std::string & text);
 
 // per-message parsing syntax
 // should be derived from common_chat_params
@@ -415,7 +415,7 @@ struct common_chat_templates_deleter {
 
 typedef std::unique_ptr<struct common_chat_templates, common_chat_templates_deleter> common_chat_templates_ptr;
 
-common_chat_templates_ptr common_chat_templates_init(const struct llama_model * model,
+common_chat_templates_ptr common_chat_templates_init(const struct nano_model * model,
                                                      const std::string &        chat_template_override,
                                                      const std::string &        bos_token_override = "",
                                                      const std::string &        eos_token_override = "");
@@ -460,7 +460,7 @@ class common_chat_session {
     common_chat_session() { result.role = "assistant"; }
 
     common_chat_session(const common_chat_templates *        tmpls,
-                        const llama_vocab *                  vocab,
+                        const nano_vocab *                  vocab,
                         const common_chat_templates_inputs & inputs,
                         const common_chat_session_params &   params = {});
 
@@ -491,7 +491,7 @@ class common_chat_session {
     std::string                         grammar_text;
     bool                                grammar_lazy = false;
     std::vector<common_grammar_trigger> grammar_triggers;
-    std::set<llama_token>               preserved_tokens;
+    std::set<nano_token>               preserved_tokens;
     std::vector<std::string>            stops;
     std::string                         generation_prompt_text;
     std::string                         thinking_start;

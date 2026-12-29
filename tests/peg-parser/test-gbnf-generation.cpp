@@ -444,8 +444,8 @@ void test_gbnf_generation(testing &t) {
         common_peg_tokens tokens;
         tokens.ids.emplace("<a>", 1);
         tokens.ids.emplace("<b>", 2);
-        tokens.tokens.emplace(1, common_peg_token{ "<a>", LLAMA_TOKEN_ATTR_CONTROL });
-        tokens.tokens.emplace(2, common_peg_token{ "<b>", LLAMA_TOKEN_ATTR_CONTROL });
+        tokens.tokens.emplace(1, common_peg_token{ "<a>", NANO_TOKEN_ATTR_CONTROL });
+        tokens.tokens.emplace(2, common_peg_token{ "<b>", NANO_TOKEN_ATTR_CONTROL });
 
         common_peg_parser_builder p(tokens);
         auto start = p.token("<a>") + p.literal("x");
@@ -469,8 +469,8 @@ void test_gbnf_generation(testing &t) {
         common_peg_tokens tokens;
         tokens.ids.emplace("<a>", 1);
         tokens.ids.emplace("<b>", 2);
-        tokens.tokens.emplace(1, common_peg_token{ "<a>", LLAMA_TOKEN_ATTR_CONTROL });
-        tokens.tokens.emplace(2, common_peg_token{ "<b>", LLAMA_TOKEN_ATTR_CONTROL });
+        tokens.tokens.emplace(1, common_peg_token{ "<a>", NANO_TOKEN_ATTR_CONTROL });
+        tokens.tokens.emplace(2, common_peg_token{ "<b>", NANO_TOKEN_ATTR_CONTROL });
 
         common_peg_parser_builder p(tokens);
         p.set_root(p.token({ "<a>", "<b>" }) + p.token({ "<a>", "<b>" }, true));

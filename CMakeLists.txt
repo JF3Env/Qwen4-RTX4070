@@ -1,26 +1,26 @@
 cmake_minimum_required(VERSION 3.14...3.28) # for add_link_options and implicit target directories.
-project("llama.cpp" C CXX)
+project("nano-inference" C CXX)
 include(CheckIncludeFileCXX)
 
-### llama.cpp version
-set(LLAMA_VERSION_MAJOR 1)
-set(LLAMA_VERSION_MINOR 2)
-set(LLAMA_VERSION_PATCH 0)
-set(LLAMA_VERSION_BASE "${LLAMA_VERSION_MAJOR}.${LLAMA_VERSION_MINOR}.${LLAMA_VERSION_PATCH}")
+### Nano Inference version
+set(NANO_VERSION_MAJOR 1)
+set(NANO_VERSION_MINOR 2)
+set(NANO_VERSION_PATCH 0)
+set(NANO_VERSION_BASE "${NANO_VERSION_MAJOR}.${NANO_VERSION_MINOR}.${NANO_VERSION_PATCH}")
 
 # whether this is a development/nightly build
 # set this to OFF when making a release from a release tag (vX.Y.Z)
 # ref: https://github.com/ggml-org/ggml/discussions/1579
-option(LLAMA_BUILD_IS_DEV "llama: dev build" ON)
+option(NANO_BUILD_IS_DEV "nano: dev build" ON)
 
-if (LLAMA_BUILD_IS_DEV)
-    set(LLAMA_VERSION "${LLAMA_VERSION_BASE}-dev")
+if (NANO_BUILD_IS_DEV)
+    set(NANO_VERSION "${NANO_VERSION_BASE}-dev")
 else()
     # TODO: check that the current commit is tagged correctly according to the version specified above
-    set(LLAMA_VERSION "${LLAMA_VERSION_BASE}")
+    set(NANO_VERSION "${NANO_VERSION_BASE}")
 endif()
 
-message(STATUS "llama.cpp version: ${LLAMA_VERSION}")
+message(STATUS "Nano Inference version: ${NANO_VERSION}")
 
 #set(CMAKE_WARN_DEPRECATED YES)
 set(CMAKE_WARN_UNUSED_CLI YES)
@@ -41,95 +41,73 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    set(LLAMA_STANDALONE ON)
+    set(NANO_STANDALONE ON)
 
     include(git-vars)
 else()
-    set(LLAMA_STANDALONE OFF)
+    set(NANO_STANDALONE OFF)
 endif()
 
-option(LLAMA_USE_SYSTEM_GGML "Use system libggml" OFF)
+option(NANO_USE_SYSTEM_GGML "Use system libggml" OFF)
 option(BUILD_SHARED_LIBS "build shared libraries" ON)
 
-set(LLAMA_TOOLS_INSTALL_DEFAULT ${LLAMA_STANDALONE})
-set(LLAMA_SUBPROCESS_DEFAULT ON)
+set(NANO_TOOLS_INSTALL_DEFAULT ${NANO_STANDALONE})
+set(NANO_SUBPROCESS_DEFAULT ON)
 
 #
 # option list
 #
 
 # debug
-option(LLAMA_ALL_WARNINGS           "llama: enable all compiler warnings"                   ON)
-option(LLAMA_ALL_WARNINGS_3RD_PARTY "llama: enable all compiler warnings in 3rd party libs" OFF)
+option(NANO_ALL_WARNINGS           "nano: enable all compiler warnings"                   ON)
+option(NANO_ALL_WARNINGS_3RD_PARTY "nano: enable all compiler warnings in 3rd party libs" OFF)
 
 # build
-option(LLAMA_FATAL_WARNINGS "llama: enable -Werror flag" OFF)
+option(NANO_FATAL_WARNINGS "nano: enable -Werror flag" OFF)
 
 # sanitizers
-option(LLAMA_SANITIZE_THREAD    "llama: enable thread sanitizer"    OFF)
-option(LLAMA_SANITIZE_ADDRESS   "llama: enable address sanitizer"   OFF)
-option(LLAMA_SANITIZE_UNDEFINED "llama: enable undefined sanitizer" OFF)
+option(NANO_SANITIZE_THREAD    "nano: enable thread sanitizer"    OFF)
+option(NANO_SANITIZE_ADDRESS   "nano: enable address sanitizer"   OFF)
+option(NANO_SANITIZE_UNDEFINED "nano: enable undefined sanitizer" OFF)
 
 # utils
-option(LLAMA_BUILD_COMMON "llama: build common utils library" ${LLAMA_STANDALONE})
+option(NANO_BUILD_COMMON "nano: build common utils library" ${NANO_STANDALONE})
 
 # extra artifacts
-option(LLAMA_BUILD_TESTS     "llama: build tests"                                                                ${LLAMA_STANDALONE})
-option(LLAMA_BUILD_TOOLS     "llama: build tools"                                                                ${LLAMA_STANDALONE})
-option(LLAMA_BUILD_SERVER    "llama: build server example"                                                       ${LLAMA_STANDALONE})
+option(NANO_BUILD_TESTS     "nano: build tests"                                                                ${NANO_STANDALONE})
+option(NANO_BUILD_TOOLS     "nano: build tools"                                                                ${NANO_STANDALONE})
+option(NANO_BUILD_SERVER    "nano: build server example"                                                       ${NANO_STANDALONE})
 
-option(LLAMA_TOOLS_INSTALL "llama: install tools" ${LLAMA_TOOLS_INSTALL_DEFAULT})
-option(LLAMA_TESTS_INSTALL "llama: install tests" ON)
+option(NANO_TOOLS_INSTALL "nano: install tools" ${NANO_TOOLS_INSTALL_DEFAULT})
+option(NANO_TESTS_INSTALL "nano: install tests" ON)
 
 # 3rd party libs
-option(LLAMA_OPENSSL    "llama: use openssl to support HTTPS" ON)
-option(LLAMA_SUBPROCESS "llama-common: use subprocess, required by server tools and server router mode" ${LLAMA_SUBPROCESS_DEFAULT})
+option(NANO_OPENSSL    "nano: use openssl to support HTTPS" ON)
+option(NANO_SUBPROCESS "nano-common: use subprocess, required by server tools and server router mode" ${NANO_SUBPROCESS_DEFAULT})
 
 
 # Required for relocatable CMake package
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/build-info.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/common.cmake)
 
-if (NOT DEFINED LLAMA_BUILD_NUMBER)
-    set(LLAMA_BUILD_NUMBER        ${BUILD_NUMBER})
+if (NOT DEFINED NANO_BUILD_NUMBER)
+    set(NANO_BUILD_NUMBER        ${BUILD_NUMBER})
 endif()
-if (NOT DEFINED LLAMA_BUILD_COMMIT)
-    set(LLAMA_BUILD_COMMIT        ${BUILD_COMMIT})
+if (NOT DEFINED NANO_BUILD_COMMIT)
+    set(NANO_BUILD_COMMIT        ${BUILD_COMMIT})
 endif()
 
 # override ggml options
-set(GGML_ALL_WARNINGS   ${LLAMA_ALL_WARNINGS})
-set(GGML_FATAL_WARNINGS ${LLAMA_FATAL_WARNINGS})
+set(GGML_ALL_WARNINGS   ${NANO_ALL_WARNINGS})
+set(GGML_FATAL_WARNINGS ${NANO_FATAL_WARNINGS})
 
 # change the default for these ggml options
-if (NOT DEFINED GGML_LLAMAFILE)
-    set(GGML_LLAMAFILE_DEFAULT ON)
-endif()
-
 if (NOT DEFINED GGML_CUDA_GRAPHS)
     set(GGML_CUDA_GRAPHS_DEFAULT ON)
 endif()
 
-# transition helpers
-function (llama_option_depr TYPE OLD)
-    if (${OLD})
-        set(NEW "${ARGV2}")
-        if(NEW)
-            message(${TYPE} "${OLD} is deprecated, use ${NEW} instead")
-            set(${NEW} ON PARENT_SCOPE)
-        else()
-            message(${TYPE} "${OLD} is deprecated and will be ignored")
-        endif()
-    endif()
-endfunction()
-
-llama_option_depr(FATAL_ERROR LLAMA_CUBLAS              GGML_CUDA)
-llama_option_depr(WARNING     LLAMA_CUDA                GGML_CUDA)
-llama_option_depr(WARNING     LLAMA_NATIVE              GGML_NATIVE)
-llama_option_depr(WARNING     LLAMA_CURL)
-
 include("cmake/license.cmake")
-license_add_file("llama.cpp" "LICENSE")
+license_add_file("nano-inference" "LICENSE")
 
 #
 # compile options
@@ -145,15 +123,15 @@ add_compile_options(
 # 3rd-party
 #
 
-if (LLAMA_USE_SYSTEM_GGML)
+if (NANO_USE_SYSTEM_GGML)
     message(STATUS "Using system-provided libggml, skipping ggml build")
     find_package(ggml REQUIRED)
     add_library(ggml ALIAS ggml::ggml)
 endif()
 
-if (NOT TARGET ggml AND NOT LLAMA_USE_SYSTEM_GGML)
-    set(GGML_BUILD_NUMBER ${LLAMA_BUILD_NUMBER})
-    set(GGML_BUILD_COMMIT ${LLAMA_BUILD_COMMIT})
+if (NOT TARGET ggml AND NOT NANO_USE_SYSTEM_GGML)
+    set(GGML_BUILD_NUMBER ${NANO_BUILD_NUMBER})
+    set(GGML_BUILD_COMMIT ${NANO_BUILD_COMMIT})
     add_subdirectory(ggml)
     # ... otherwise assume ggml is added by a parent CMakeLists.txt
 endif()
@@ -170,16 +148,16 @@ add_subdirectory(src)
 
 add_subdirectory(vendor)
 
-if (LLAMA_BUILD_COMMON)
+if (NANO_BUILD_COMMON)
     add_subdirectory(common)
 endif()
 
-if (LLAMA_BUILD_COMMON AND LLAMA_BUILD_TESTS AND NOT CMAKE_JS_VERSION)
+if (NANO_BUILD_COMMON AND NANO_BUILD_TESTS AND NOT CMAKE_JS_VERSION)
     include(CTest)
     add_subdirectory(tests)
 endif()
 
-if (LLAMA_BUILD_COMMON AND LLAMA_BUILD_TOOLS)
+if (NANO_BUILD_COMMON AND NANO_BUILD_TOOLS)
     add_subdirectory(tools)
 endif()
 
@@ -190,44 +168,44 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-set(LLAMA_INCLUDE_INSTALL_DIR ${CMAKE_INSTALL_INCLUDEDIR} CACHE PATH "Location of header  files")
-set(LLAMA_LIB_INSTALL_DIR     ${CMAKE_INSTALL_LIBDIR}     CACHE PATH "Location of library files")
-set(LLAMA_BIN_INSTALL_DIR     ${CMAKE_INSTALL_BINDIR}     CACHE PATH "Location of binary  files")
+set(NANO_INCLUDE_INSTALL_DIR ${CMAKE_INSTALL_INCLUDEDIR} CACHE PATH "Location of header  files")
+set(NANO_LIB_INSTALL_DIR     ${CMAKE_INSTALL_LIBDIR}     CACHE PATH "Location of library files")
+set(NANO_BIN_INSTALL_DIR     ${CMAKE_INSTALL_BINDIR}     CACHE PATH "Location of binary  files")
 
-set(LLAMA_PUBLIC_HEADERS
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/llama.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/llama-cpp.h)
+set(NANO_PUBLIC_HEADERS
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/nano.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/nano-cpp.h)
 
-set_target_properties(llama
+set_target_properties(nano
     PROPERTIES
-        PUBLIC_HEADER "${LLAMA_PUBLIC_HEADERS}")
+        PUBLIC_HEADER "${NANO_PUBLIC_HEADERS}")
 
-install(TARGETS llama LIBRARY PUBLIC_HEADER)
+install(TARGETS nano LIBRARY PUBLIC_HEADER)
 
-if (LLAMA_BUILD_COMMON)
-    install(TARGETS llama-common LIBRARY)
+if (NANO_BUILD_COMMON)
+    install(TARGETS nano-common LIBRARY)
 endif()
 
 configure_package_config_file(
-        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/llama-config.cmake.in
-        ${CMAKE_CURRENT_BINARY_DIR}/llama-config.cmake
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/llama
-    PATH_VARS LLAMA_INCLUDE_INSTALL_DIR
-              LLAMA_LIB_INSTALL_DIR
-              LLAMA_BIN_INSTALL_DIR )
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/nano-config.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/nano-config.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/nano
+    PATH_VARS NANO_INCLUDE_INSTALL_DIR
+              NANO_LIB_INSTALL_DIR
+              NANO_BIN_INSTALL_DIR )
 
 write_basic_package_version_file(
-        ${CMAKE_CURRENT_BINARY_DIR}/llama-config-version.cmake
-        VERSION ${LLAMA_VERSION}
+        ${CMAKE_CURRENT_BINARY_DIR}/nano-config-version.cmake
+        VERSION ${NANO_VERSION}
     COMPATIBILITY SameMajorVersion)
 
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/llama-config.cmake
-              ${CMAKE_CURRENT_BINARY_DIR}/llama-config-version.cmake
-        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/llama)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/nano-config.cmake
+              ${CMAKE_CURRENT_BINARY_DIR}/nano-config-version.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/nano)
 
-configure_file(cmake/llama.pc.in
-        "${CMAKE_CURRENT_BINARY_DIR}/llama.pc"
+configure_file(cmake/nano.pc.in
+        "${CMAKE_CURRENT_BINARY_DIR}/nano.pc"
         @ONLY)
 
-install(FILES "${CMAKE_CURRENT_BINARY_DIR}/llama.pc"
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/nano.pc"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)

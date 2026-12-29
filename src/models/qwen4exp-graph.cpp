@@ -16,8 +16,8 @@ static ggml_tensor * hc_stream_mean(ggml_context * ctx, ggml_tensor * x) {
 
 // Hyper-connections keep hc parallel residual streams [n_embd, hc, T] in place of layer norms.
 // build_hc_mix returns the mixed [n_embd, T] stream and the [hc, T] scatter weights.
-llama_model_qwen4exp::graph::hc_mix
-llama_model_qwen4exp::graph::build_hc_mix(
+nano_model_qwen4exp::graph::hc_mix
+nano_model_qwen4exp::graph::build_hc_mix(
         ggml_tensor *  x,
         ggml_tensor *  w_norm,
         ggml_tensor *  w_down,
@@ -95,7 +95,7 @@ llama_model_qwen4exp::graph::build_hc_mix(
     return { mixed, inject };
 }
 
-ggml_tensor * llama_model_qwen4exp::graph::build_hc_combine(
+ggml_tensor * nano_model_qwen4exp::graph::build_hc_combine(
         ggml_tensor * residual,
         ggml_tensor * block_out,
         ggml_tensor * inject,
@@ -128,7 +128,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_hc_combine(
     return cur;
 }
 
-llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
+nano_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     llm_build_delta_net_base(params) {
     const int64_t hc = hparams.dsv4_hc_mult;
 
@@ -136,11 +136,11 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
 
     auto * inp = build_inp_mem_hybrid();
 
-    // qwen4exp always builds llama_memory_hybrid_idx, so this downcast is safe
+    // qwen4exp always builds nano_memory_hybrid_idx, so this downcast is safe
     // the indexer cache inside it is absent when the GGUF has no indexer tensors
-    const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx);
+    const auto * mctx_hyb = static_cast<const nano_memory_hybrid_idx_context *>(inp->mctx);
 
-    const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
+    const nano_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
     if (mctx_idx) {
         GGML_ASSERT(mctx_idx->get_n_kv() == inp->mctx->get_attn()->get_n_kv() &&
                 "the indexer cache must track the attention cache cell for cell");
@@ -158,7 +158,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                 model.ple_reader &&
                 model.ple_reader->async_host_base() != nullptr &&
                 ple_row_sz > 0 &&
-                ple_row_sz * (size_t) (hparams.ple_n_heads * n_tokens) <= llama_file_row_reader::ASYNC_SLOT_BYTES;
+                ple_row_sz * (size_t) (hparams.ple_n_heads * n_tokens) <= nano_file_row_reader::ASYNC_SLOT_BYTES;
         if (use_async_ple) {
             // Register PLE input FIRST so set_inputs() submits the non-blocking io_uring
             // read before all other graph inputs and overlaps layer 0 execution on the GPU.
@@ -298,7 +298,7 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     res->t_logits = cur;
 }
 
-llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
+nano_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     graph(params, no_build{}) {
     GGML_ASSERT(hparams.n_layer_nextn == 1 && "qwen4exp MTP has a single block");
     ASSERT_EMBD_OR_TOKEN(ubatch);
@@ -335,7 +335,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     res->add_input(std::move(inp));
 
     auto * inp_hyb = build_inp_mem_hybrid();
-    const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(inp_hyb->mctx);
+    const auto * mctx_hyb = static_cast<const nano_memory_hybrid_idx_context *>(inp_hyb->mctx);
 
     // the draft memory has no recurrent layer, but its input still has to be allocated
     ggml_build_forward_expand(gf, inp_hyb->get_recr()->s_copy);
@@ -393,7 +393,7 @@ llama_model_qwen4exp::graph_mtp::graph_mtp(const llm_graph_params & params) :
     res->t_logits = cur;
 }
 
-std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen4exp::graph::build_qkvz(
+std::pair<ggml_tensor *, ggml_tensor *> nano_model_qwen4exp::graph::build_qkvz(
                 ggml_tensor * input,
                     int64_t   n_seq_tokens,
                     int64_t   n_seqs,
@@ -425,7 +425,7 @@ std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen4exp::graph::build_qkvz(
     return { qkv_mixed, z };
 }
 
-ggml_tensor * llama_model_qwen4exp::graph::build_norm_gated(
+ggml_tensor * nano_model_qwen4exp::graph::build_norm_gated(
         ggml_tensor * input,
         ggml_tensor * weights,
         ggml_tensor * gate,
@@ -438,7 +438,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_norm_gated(
 }
 
 
-ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
+ggml_tensor * nano_model_qwen4exp::graph::build_layer_attn_linear(
         llm_graph_input_rs * inp,
         ggml_tensor *        cur,
         int                  il) {
@@ -587,7 +587,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn_linear(
     return cur;
 }
 
-ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
+ggml_tensor * nano_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
     // the FFN writes the type of the streams: F32 once get_rows has cropped the BF16 residual
     qwen4exp_compute_type ct(ctx0, cur->type);
 
@@ -625,7 +625,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, co
             n_expert, n_expert_used,
             LLM_FFN_SILU, true,
             hparams.expert_weights_scale,
-            LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+            NANO_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
             nullptr, model.layers[il].ffn_gate_up_exps,
             nullptr, nullptr, 1e-5f, ffn_shexp);
     cb(moe_out, "ffn_moe_out", il);

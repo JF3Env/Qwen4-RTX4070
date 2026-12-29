@@ -1,7 +1,7 @@
 #include "arg.h"
 #include "common.h"
 #include "log.h"
-#include "llama.h"
+#include "nano.h"
 #include "chat.h"
 
 #include "server-common.h"
@@ -208,7 +208,7 @@ public:
     }
 
     std::vector<char> take() {
-        data.resize((data.size() + sizeof(llama_token) - 1) / sizeof(llama_token) * sizeof(llama_token), 0);
+        data.resize((data.size() + sizeof(nano_token) - 1) / sizeof(nano_token) * sizeof(nano_token), 0);
         return std::move(data);
     }
 
@@ -259,17 +259,17 @@ private:
 
 } // namespace
 
-server_tokens::server_tokens(const llama_tokens & tokens) : tokens(tokens) {
+server_tokens::server_tokens(const nano_tokens & tokens) : tokens(tokens) {
 }
 
-llama_pos server_tokens::pos_next(int64_t n_tokens) const {
+nano_pos server_tokens::pos_next(int64_t n_tokens) const {
     if (n_tokens < 0) {
         return tokens.size();
     }
     return n_tokens;
 }
 
-size_t server_tokens::size_up_to_pos(llama_pos max_pos) const {
+size_t server_tokens::size_up_to_pos(nano_pos max_pos) const {
     return std::min((size_t) max_pos, tokens.size());
 }
 
@@ -282,8 +282,8 @@ std::string server_tokens::str() const {
     return oss.str();
 }
 
-void server_tokens::push_back(llama_token tok) {
-    if (tok == LLAMA_TOKEN_NULL) {
+void server_tokens::push_back(nano_token tok) {
+    if (tok == NANO_TOKEN_NULL) {
         throw std::runtime_error("Invalid token");
     }
     tokens.emplace_back(tok);
@@ -295,19 +295,19 @@ void server_tokens::push_back(const server_tokens & other) {
     }
 }
 
-void server_tokens::insert(const llama_tokens & inp_tokens) {
+void server_tokens::insert(const nano_tokens & inp_tokens) {
     tokens.insert(tokens.end(), inp_tokens.begin(), inp_tokens.end());
 }
 
-const llama_tokens & server_tokens::get_tokens() const {
+const nano_tokens & server_tokens::get_tokens() const {
     return tokens;
 }
 
 std::vector<char> server_tokens::serialize() const {
-    static_assert(sizeof(llama_token) == sizeof(uint32_t), "unexpected llama_token size");
+    static_assert(sizeof(nano_token) == sizeof(uint32_t), "unexpected nano_token size");
 
     server_tokens_state_writer writer;
-    writer.write((llama_token) LLAMA_TOKEN_NULL);
+    writer.write((nano_token) NANO_TOKEN_NULL);
     writer.write(SERVER_TOKENS_STATE_VERSION);
     writer.write(tokens);
     writer.write(uint32_t(0)); // media_keys count = 0 for binary compatibility with saved slot files
@@ -315,37 +315,37 @@ std::vector<char> server_tokens::serialize() const {
     return writer.take();
 }
 
-server_tokens server_tokens::deserialize(const llama_tokens & packed) {
-    static_assert(sizeof(llama_token) == sizeof(uint32_t), "unexpected llama_token size");
+server_tokens server_tokens::deserialize(const nano_tokens & packed) {
+    static_assert(sizeof(nano_token) == sizeof(uint32_t), "unexpected nano_token size");
 
-    if (packed.empty() || packed[0] != LLAMA_TOKEN_NULL) {
+    if (packed.empty() || packed[0] != NANO_TOKEN_NULL) {
         return server_tokens(packed);
     }
 
-    server_tokens_state_reader reader(reinterpret_cast<const char *>(packed.data()), packed.size() * sizeof(llama_token));
-    reader.read<llama_token>(); // format marker
+    server_tokens_state_reader reader(reinterpret_cast<const char *>(packed.data()), packed.size() * sizeof(nano_token));
+    reader.read<nano_token>(); // format marker
     if (reader.read<uint32_t>() != SERVER_TOKENS_STATE_VERSION) {
         throw std::runtime_error("Unsupported server tokens state version");
     }
 
-    const llama_tokens tokens = reader.read_vector<llama_token>();
+    const nano_tokens tokens = reader.read_vector<nano_token>();
     const uint32_t n_media = reader.read<uint32_t>();
     if (n_media != 0) {
         throw std::runtime_error("Multimodal tokens are not supported");
     }
 
-    if (reader.remaining() >= sizeof(llama_token)) {
+    if (reader.remaining() >= sizeof(nano_token)) {
         throw std::runtime_error("Trailing data in server tokens state");
     }
 
     return server_tokens(tokens);
 }
 
-llama_tokens server_tokens::get_text_tokens() const {
+nano_tokens server_tokens::get_text_tokens() const {
     return tokens;
 }
 
-void server_tokens::set_token(llama_pos pos, llama_token id) {
+void server_tokens::set_token(nano_pos pos, nano_token id) {
     tokens[pos] = id;
 }
 
@@ -354,7 +354,7 @@ void server_tokens::keep_first(size_t n) {
     tokens.resize(n);
 }
 
-std::string server_tokens::detokenize(const llama_context * ctx, bool special) const {
+std::string server_tokens::detokenize(const nano_context * ctx, bool special) const {
     return common_detokenize(ctx, tokens, special);
 }
 
@@ -372,12 +372,12 @@ common_chat_msg_spans server_tokens::find_message_spans(const common_chat_msg_de
     return delims.split(tokens, {});
 }
 
-bool server_tokens::validate(const struct llama_context * ctx) const {
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
-    const int32_t n_vocab = llama_vocab_n_tokens(vocab);
+bool server_tokens::validate(const struct nano_context * ctx) const {
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
+    const int32_t n_vocab = nano_vocab_n_tokens(vocab);
 
-    for (llama_token t : tokens) {
+    for (nano_token t : tokens) {
         if (t < 0 || t >= n_vocab) {
             return false;
         }
@@ -453,10 +453,10 @@ json json_get_nested_values(const std::vector<std::string> & paths, const json &
     return result;
 }
 
-llama_tokens tokenize_mixed(const llama_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
+nano_tokens tokenize_mixed(const nano_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
     // If `add_bos` is true, we only add BOS, when json_prompt is a string,
     // or the first element of the json_prompt array is a string.
-    llama_tokens prompt_tokens;
+    nano_tokens prompt_tokens;
 
     if (json_prompt.is_array()) {
         bool first = true;
@@ -464,7 +464,7 @@ llama_tokens tokenize_mixed(const llama_vocab * vocab, const json & json_prompt,
             if (p.is_string()) {
                 auto s = p.template get<std::string>();
 
-                llama_tokens p;
+                nano_tokens p;
                 if (first) {
                     p = common_tokenize(vocab, s, add_special, parse_special);
                     first = false;
@@ -478,7 +478,7 @@ llama_tokens tokenize_mixed(const llama_vocab * vocab, const json & json_prompt,
                     first = false;
                 }
 
-                prompt_tokens.push_back(p.template get<llama_token>());
+                prompt_tokens.push_back(p.template get<nano_token>());
             }
         }
     } else {
@@ -517,47 +517,47 @@ size_t validate_utf8(const std::string& text) {
 }
 
 server_tokens tokenize_chat_prompt(
-        const llama_vocab * vocab,
+        const nano_vocab * vocab,
         const common_chat_session & session,
         bool chat_input_special) {
     // with chat_input_special, the whole prompt is one template part
     const common_chat_prompt prompt = chat_input_special ? common_chat_prompt(session.prompt().str()) : session.prompt().split_at_special(vocab);
 
-    llama_tokens tokens;
-    if (llama_vocab_get_add_bos(vocab)) {
-        tokens.push_back(llama_vocab_bos(vocab));
+    nano_tokens tokens;
+    if (nano_vocab_get_add_bos(vocab)) {
+        tokens.push_back(nano_vocab_bos(vocab));
     }
     for (const auto & part : prompt.parts) {
         auto tmp = common_tokenize(vocab, part.text, /* add_special */ false, /* parse_special */ !part.is_input());
         tokens.insert(tokens.end(), tmp.begin(), tmp.end());
     }
-    if (llama_vocab_get_add_eos(vocab)) {
-        tokens.push_back(llama_vocab_eos(vocab));
+    if (nano_vocab_get_add_eos(vocab)) {
+        tokens.push_back(nano_vocab_eos(vocab));
     }
     return server_tokens(tokens);
 }
 
-server_tokens tokenize_input_subprompt(const llama_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
+server_tokens tokenize_input_subprompt(const nano_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
     constexpr char JSON_STRING_PROMPT_KEY[] = "prompt_string";
     constexpr char JSON_MTMD_DATA_KEY[] = "multimodal_data";
     if (json_prompt.is_string() || json_is_array_of_mixed_numbers_strings(json_prompt)) {
-        llama_tokens tmp = tokenize_mixed(vocab, json_prompt, add_special, parse_special);
+        nano_tokens tmp = tokenize_mixed(vocab, json_prompt, add_special, parse_special);
         return server_tokens(tmp);
     } else if (json_is_array_of_numbers(json_prompt)) {
-        llama_tokens tmp = json_prompt.get<llama_tokens>();
+        nano_tokens tmp = json_prompt.get<nano_tokens>();
         return server_tokens(tmp);
     } else if (json_prompt.contains(JSON_STRING_PROMPT_KEY)) {
         if (json_prompt.contains(JSON_MTMD_DATA_KEY)) {
             throw std::runtime_error("Multimodal input is not supported.");
         }
-        llama_tokens tmp = tokenize_mixed(vocab, json_prompt.at(JSON_STRING_PROMPT_KEY), add_special, parse_special);
+        nano_tokens tmp = tokenize_mixed(vocab, json_prompt.at(JSON_STRING_PROMPT_KEY), add_special, parse_special);
         return server_tokens(tmp);
     } else {
         throw std::invalid_argument("\"prompt\" elements must be a string, a list of tokens, a JSON object containing a prompt string, or a list of mixed strings & tokens.");
     }
 }
 
-std::vector<server_tokens> tokenize_input_prompts(const llama_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
+std::vector<server_tokens> tokenize_input_prompts(const nano_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
     std::vector<server_tokens> result;
     if (json_prompt.is_array() && !json_is_array_and_contains_numbers(json_prompt)) {
         result.reserve(json_prompt.size());
@@ -579,7 +579,7 @@ std::vector<server_tokens> tokenize_input_prompts(const llama_vocab * vocab, con
 
 // used by /completions endpoint
 json oaicompat_completion_params_parse(const json & body) {
-    json llama_params;
+    json nano_params;
 
     if (!body.contains("prompt")) {
         throw std::runtime_error("\"prompt\" is required");
@@ -587,9 +587,9 @@ json oaicompat_completion_params_parse(const json & body) {
 
     // Handle "stop" field
     if (body.contains("stop") && body.at("stop").is_string()) {
-        llama_params["stop"] = json::array({body.at("stop").get<std::string>()});
+        nano_params["stop"] = json::array({body.at("stop").get<std::string>()});
     } else {
-        llama_params["stop"] = json_value(body, "stop", json::array());
+        nano_params["stop"] = json_value(body, "stop", json::array());
     }
 
     // Handle "echo" field
@@ -597,7 +597,7 @@ json oaicompat_completion_params_parse(const json & body) {
         throw std::runtime_error("Only no echo is supported");
     }
 
-    // Params supported by OAI but unsupported by llama.cpp
+    // Params supported by OAI but unsupported by Nano Inference
     static const std::vector<std::string> unsupported_params { "best_of", "suffix" };
     for (const auto & param : unsupported_params) {
         if (body.contains(param)) {
@@ -605,15 +605,15 @@ json oaicompat_completion_params_parse(const json & body) {
         }
     }
 
-    // Copy remaining properties to llama_params
+    // Copy remaining properties to nano_params
     for (const auto & item : body.items()) {
         // Exception: if "n_predict" is present, we overwrite the value specified earlier by "max_tokens"
-        if (!llama_params.contains(item.key()) || item.key() == "n_predict") {
-            llama_params[item.key()] = item.value();
+        if (!nano_params.contains(item.key()) || item.key() == "n_predict") {
+            nano_params[item.key()] = item.value();
         }
     }
 
-    return llama_params;
+    return nano_params;
 }
 
 static void oaicompat_content_validate_text(const json & content) {
@@ -630,12 +630,12 @@ static void oaicompat_content_validate_text(const json & content) {
 
 // used by /chat/completions endpoint
 json oaicompat_chat_params_parse(
-    const llama_vocab * vocab,
+    const nano_vocab * vocab,
     json & body, /* openai api json semantics */
     const server_chat_params & opt,
     common_chat_session & out_session)
 {
-    json llama_params;
+    json nano_params;
 
     auto tools = json_value(body, "tools", json());
     auto has_tools = tools.is_array() && !tools.empty();
@@ -653,9 +653,9 @@ json oaicompat_chat_params_parse(
 
     // Handle "stop" field
     if (body.contains("stop") && body.at("stop").is_string()) {
-        llama_params["stop"] = json::array({body.at("stop").get<std::string>()});
+        nano_params["stop"] = json::array({body.at("stop").get<std::string>()});
     } else {
-        llama_params["stop"] = json_value(body, "stop", json::array());
+        nano_params["stop"] = json_value(body, "stop", json::array());
     }
 
     auto json_schema = json_value(body, "json_schema", json());
@@ -820,7 +820,7 @@ json oaicompat_chat_params_parse(
     session_params.echo = json_value(body, "echo", false);
     out_session = common_chat_session(opt.tmpls.get(), vocab, inputs, session_params);
 
-    llama_params["prompt"] = out_session.prompt().str();
+    nano_params["prompt"] = out_session.prompt().str();
 
     // Reasoning budget: pass parameters through to sampling layer
     {
@@ -831,11 +831,11 @@ json oaicompat_chat_params_parse(
         }
 
         if (!out_session.thinking_end_tags().empty()) {
-            llama_params["reasoning_budget_tokens"] = reasoning_budget;
-            llama_params["reasoning_budget_start_tag"] = out_session.thinking_start_tag();
-            llama_params["reasoning_budget_end_tags"] = out_session.thinking_end_tags();
-            llama_params["reasoning_budget_message"] = json_value(body, "reasoning_budget_message", opt.reasoning_budget_message);
-            llama_params["reasoning_control"] = json_value(body, "reasoning_control", false);
+            nano_params["reasoning_budget_tokens"] = reasoning_budget;
+            nano_params["reasoning_budget_start_tag"] = out_session.thinking_start_tag();
+            nano_params["reasoning_budget_end_tags"] = out_session.thinking_end_tags();
+            nano_params["reasoning_budget_message"] = json_value(body, "reasoning_budget_message", opt.reasoning_budget_message);
+            nano_params["reasoning_control"] = json_value(body, "reasoning_control", false);
         }
     }
 
@@ -845,53 +845,53 @@ json oaicompat_chat_params_parse(
         if (has_tools && stream) {
             throw std::invalid_argument("logprobs is not supported with tools + stream");
         }
-        llama_params["n_probs"] = json_value(body, "top_logprobs", 20);
+        nano_params["n_probs"] = json_value(body, "top_logprobs", 20);
     } else if (body.contains("top_logprobs") && !body.at("top_logprobs").is_null()) {
         throw std::invalid_argument("top_logprobs requires logprobs to be set to true");
     }
 
-    // Copy remaining properties to llama_params
-    // This allows user to use llama.cpp-specific params like "mirostat", ... via OAI endpoint.
-    // See "launch_slot_with_task()" for a complete list of params supported by llama.cpp
+    // Copy remaining properties to nano_params
+    // This allows user to use Nano Inference-specific params like "mirostat", ... via OAI endpoint.
+    // See "launch_slot_with_task()" for a complete list of params supported by Nano Inference
     for (const auto & item : body.items()) {
         // Exception: if "n_predict" is present, we overwrite the value specified earlier by "max_tokens"
-        if (!llama_params.contains(item.key()) || item.key() == "n_predict") {
-            llama_params[item.key()] = item.value();
+        if (!nano_params.contains(item.key()) || item.key() == "n_predict") {
+            nano_params[item.key()] = item.value();
         }
     }
 
     // the session owns these, the server applies them with server_task::apply_chat_session()
     for (const char * key : { "grammar_lazy", "grammar_triggers", "preserved_tokens" }) {
-        llama_params.erase(key);
+        nano_params.erase(key);
     }
     if (!out_session.grammar().empty()) {
-        llama_params.erase("grammar");
-        llama_params.erase("json_schema");
+        nano_params.erase("grammar");
+        nano_params.erase("json_schema");
     }
 
-    return llama_params;
+    return nano_params;
 }
 
 //
 // other utils
 //
 
-std::vector<llama_token_data> get_token_probabilities(llama_context * ctx, int idx, size_t n_top) {
-    std::vector<llama_token_data> cur;
+std::vector<nano_token_data> get_token_probabilities(nano_context * ctx, int idx, size_t n_top) {
+    std::vector<nano_token_data> cur;
 
-    const auto * logits = llama_get_logits_ith(ctx, idx);
-    const llama_token * sampled_ids = llama_get_sampled_candidates_ith(ctx, idx);
+    const auto * logits = nano_get_logits_ith(ctx, idx);
+    const nano_token * sampled_ids = nano_get_sampled_candidates_ith(ctx, idx);
 
-    const int n_logits = llama_get_sampled_logits_count_ith(ctx, idx);
+    const int n_logits = nano_get_sampled_logits_count_ith(ctx, idx);
 
     cur.resize(n_logits);
     if (sampled_ids) {
         for (int i = 0; i < n_logits; i++) {
-            cur[i] = llama_token_data{sampled_ids[i], logits[i], 0.0f};
+            cur[i] = nano_token_data{sampled_ids[i], logits[i], 0.0f};
         }
     } else {
-        for (llama_token token_id = 0; token_id < n_logits; token_id++) {
-            cur[token_id] = llama_token_data{token_id, logits[token_id], 0.0f};
+        for (nano_token token_id = 0; token_id < n_logits; token_id++) {
+            cur[token_id] = nano_token_data{token_id, logits[token_id], 0.0f};
         }
     }
 
@@ -901,7 +901,7 @@ std::vector<llama_token_data> get_token_probabilities(llama_context * ctx, int i
     }
     if (n_top > 0) {
         std::partial_sort(cur.begin(), cur.begin() + n_top, cur.end(),
-            [](const llama_token_data & a, const llama_token_data & b) {
+            [](const nano_token_data & a, const nano_token_data & b) {
                 return a.logit > b.logit;
             });
     }
@@ -932,9 +932,9 @@ std::string safe_json_to_str(const json & data) {
     return data.dump_safe();
 }
 
-// TODO: reuse llama_detokenize
+// TODO: reuse nano_detokenize
 template <class Iter>
-static std::string tokens_to_str(const llama_vocab * ctx, Iter begin, Iter end) {
+static std::string tokens_to_str(const nano_vocab * ctx, Iter begin, Iter end) {
     std::string ret;
     for (; begin != end; ++begin) {
         ret += common_token_to_piece(ctx, *begin);
@@ -943,18 +943,18 @@ static std::string tokens_to_str(const llama_vocab * ctx, Iter begin, Iter end) 
     return ret;
 }
 
-std::string tokens_to_str(llama_context * ctx, const llama_tokens & tokens) {
-    auto model = llama_get_model(ctx);
-    return tokens_to_str(llama_model_get_vocab(model), tokens.begin(), tokens.end());
+std::string tokens_to_str(nano_context * ctx, const nano_tokens & tokens) {
+    auto model = nano_get_model(ctx);
+    return tokens_to_str(nano_model_get_vocab(model), tokens.begin(), tokens.end());
 }
 
-std::string tokens_to_str(const llama_vocab * vocab, const llama_tokens & tokens) {
+std::string tokens_to_str(const nano_vocab * vocab, const nano_tokens & tokens) {
     return tokens_to_str(vocab, tokens.begin(), tokens.end());
 }
 
 // format incomplete utf-8 multibyte character for output
-std::string tokens_to_output_formatted_string(const llama_context * ctx, const llama_token token) {
-    std::string out = token == LLAMA_TOKEN_NULL ? "" : common_token_to_piece(ctx, token);
+std::string tokens_to_output_formatted_string(const nano_context * ctx, const nano_token token) {
+    std::string out = token == NANO_TOKEN_NULL ? "" : common_token_to_piece(ctx, token);
 
     // if the size is 1 and first bit is 1, meaning it's a partial character
     //   (size > 1 meaning it's already a known token)

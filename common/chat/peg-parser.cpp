@@ -208,21 +208,21 @@ void common_peg_ast_arena::visit(const common_peg_parse_result & result, const c
     }
 }
 
-common_peg_tokens::common_peg_tokens(const llama_vocab * vocab) {
-    const llama_token n_tokens = llama_vocab_n_tokens(vocab);
-    for (llama_token id = 0; id < n_tokens; ++id) {
-        const auto attr = llama_vocab_get_attr(vocab, id);
-        if (attr & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_USER_DEFINED)) {
-            std::string text = llama_vocab_get_text(vocab, id);
+common_peg_tokens::common_peg_tokens(const nano_vocab * vocab) {
+    const nano_token n_tokens = nano_vocab_n_tokens(vocab);
+    for (nano_token id = 0; id < n_tokens; ++id) {
+        const auto attr = nano_vocab_get_attr(vocab, id);
+        if (attr & (NANO_TOKEN_ATTR_CONTROL | NANO_TOKEN_ATTR_USER_DEFINED)) {
+            std::string text = nano_vocab_get_text(vocab, id);
             ids.emplace(text, id);
             tokens.emplace(id, common_peg_token{ std::move(text), attr });
         }
     }
 }
 
-llama_token common_peg_tokens::token_id(const std::string & text) const {
+nano_token common_peg_tokens::token_id(const std::string & text) const {
     auto it = ids.find(text);
-    return it != ids.end() ? it->second : LLAMA_TOKEN_NULL;
+    return it != ids.end() ? it->second : NANO_TOKEN_NULL;
 }
 
 // Insert every delimiter the parser matches into the trie, starting from each node in from. Returns the end nodes.
@@ -395,7 +395,7 @@ struct parser_executor {
 
         // Skip the rest of the piece, up to the next token or the end of the input
         auto pos = start_pos + 1;
-        while (pos < ctx.input.size() && ctx.tokens[pos] == LLAMA_TOKEN_NULL) {
+        while (pos < ctx.input.size() && ctx.tokens[pos] == NANO_TOKEN_NULL) {
             ++pos;
         }
 
@@ -410,14 +410,14 @@ struct parser_executor {
             return common_peg_parse_result(COMMON_PEG_PARSE_RESULT_NEED_MORE_INPUT, start_pos);
         }
 
-        if (start_pos >= ctx.tokens.size() || ctx.tokens[start_pos] == LLAMA_TOKEN_NULL ||
+        if (start_pos >= ctx.tokens.size() || ctx.tokens[start_pos] == NANO_TOKEN_NULL ||
             std::find(p.tokens.begin(), p.tokens.end(), ctx.tokens[start_pos]) != p.tokens.end()) {
             return common_peg_parse_result(COMMON_PEG_PARSE_RESULT_FAIL, start_pos);
         }
 
         // Skip the rest of the piece, up to the next token or the end of the input
         auto pos = start_pos + 1;
-        while (pos < ctx.input.size() && ctx.tokens[pos] == LLAMA_TOKEN_NULL) {
+        while (pos < ctx.input.size() && ctx.tokens[pos] == NANO_TOKEN_NULL) {
             ++pos;
         }
 
@@ -1323,7 +1323,7 @@ common_peg_parser common_peg_parser_builder::through(const common_peg_parser & c
 
 common_peg_parser common_peg_parser_builder::token(const std::string & piece) {
     auto token = arena_.tokens_.token_id(piece);
-    if (token == LLAMA_TOKEN_NULL) {
+    if (token == NANO_TOKEN_NULL) {
         return literal(piece);
     }
     return add(common_peg_token_parser{token, piece});
@@ -1341,7 +1341,7 @@ common_peg_parser common_peg_parser_builder::token(const std::vector<std::string
     common_peg_token_not_parser p;
     for (const auto & piece : pieces) {
         auto token = arena_.tokens_.token_id(piece);
-        if (token == LLAMA_TOKEN_NULL) {
+        if (token == NANO_TOKEN_NULL) {
             throw std::invalid_argument("token is not registered with the builder: " + piece);
         }
         p.tokens.push_back(token);
@@ -1839,7 +1839,7 @@ static std::string gbnf_ac_grammar(
 // substring. Emits the complement of an Aho-Corasick automaton DFA and returns
 // the start state rule name.
 //
-// ref: https://github.com/ggml-org/llama.cpp/pull/24839
+// ref: upstream PR #24839
 static std::string gbnf_excluding_grammar(const common_grammar_builder & builder,
                                           const std::string &            prefix,
                                           const common_trie &            trie,

@@ -1,7 +1,7 @@
 #include "reasoning-budget.h"
 #include "unicode.h"
 
-#include "llama.h"
+#include "nano.h"
 #include "ggml.h"
 
 #ifdef NDEBUG
@@ -19,17 +19,17 @@
 // (The UTF-8 boundary detection logic is tested separately in test_utf8_boundary_detection)
 static void test_reasoning_budget(
     const char * test_name,
-    const std::vector<llama_token> & sequence,
-    const std::vector<llama_tokens> & start_seqs,
-    const std::vector<llama_tokens> & end_seqs,
-    const std::vector<llama_token> & forced_tokens,
+    const std::vector<nano_token> & sequence,
+    const std::vector<nano_tokens> & start_seqs,
+    const std::vector<nano_tokens> & end_seqs,
+    const std::vector<nano_token> & forced_tokens,
     int32_t budget,
     common_reasoning_budget_state initial_state,
     size_t expected_force_start,   // token index where forcing should start (SIZE_MAX = never)
     size_t expected_force_end      // token index where forcing should end (after this, no more forcing)
 ) {
     // Find the maximum token ID to ensure our vocab covers all tokens
-    llama_token max_token = 0;
+    nano_token max_token = 0;
     for (auto t : sequence) max_token = std::max(max_token, t);
     for (const auto & seq : start_seqs) {
         for (auto t : seq) max_token = std::max(max_token, t);
@@ -53,12 +53,12 @@ static void test_reasoning_budget(
 
     // Create a test token data array for checking forcing behavior
     // Vocab size must be large enough to include all tokens (start, end, forced, sequence)
-    std::vector<llama_token_data> cur;
+    std::vector<nano_token_data> cur;
     const size_t n_vocab = (size_t)max_token + 1;
     for (size_t i = 0; i < n_vocab; i++) {
-        cur.emplace_back(llama_token_data{(llama_token)i, logf((float)(i+1)), 0.0f});
+        cur.emplace_back(nano_token_data{(nano_token)i, logf((float)(i+1)), 0.0f});
     }
-    llama_token_data_array cur_p = { cur.data(), cur.size(), -1, false };
+    nano_token_data_array cur_p = { cur.data(), cur.size(), -1, false };
 
     size_t actual_force_start = SIZE_MAX;
     size_t actual_force_end = SIZE_MAX;
@@ -71,11 +71,11 @@ static void test_reasoning_budget(
             cur[j].logit = logf((float)(j+1));  // reset logits
         }
 
-        llama_sampler_apply(sampler, &cur_p);
+        nano_sampler_apply(sampler, &cur_p);
 
         // Check if forcing is active (all logits except one should be -INFINITY)
         size_t finite_count = 0;
-        llama_token finite_token = -1;
+        nano_token finite_token = -1;
         for (size_t j = 0; j < cur.size(); j++) {
             if (std::isfinite(cur[j].logit)) {
                 finite_count++;
@@ -83,7 +83,7 @@ static void test_reasoning_budget(
             }
         }
 
-        llama_sampler_accept(sampler, sequence[i]);
+        nano_sampler_accept(sampler, sequence[i]);
 
         fprintf(stderr, "    i=%zu: token=%d, finite_count=%zu, finite_token=%d\n", i, (int)sequence[i], finite_count, (int)finite_token);
 
@@ -98,7 +98,7 @@ static void test_reasoning_budget(
         }
     }
 
-    llama_sampler_free(sampler);
+    nano_sampler_free(sampler);
 
     // Verify forcing occurred at expected positions
     if (expected_force_start == SIZE_MAX) {
@@ -128,18 +128,18 @@ static void test_reasoning_budget(
     (void)sequence;
 }
 
-static llama_token get_forced_token(struct llama_sampler * sampler, llama_token max_token) {
-    std::vector<llama_token_data> cur;
+static nano_token get_forced_token(struct nano_sampler * sampler, nano_token max_token) {
+    std::vector<nano_token_data> cur;
     const size_t n_vocab = (size_t) max_token + 1;
     for (size_t i = 0; i < n_vocab; i++) {
-        cur.emplace_back(llama_token_data{(llama_token) i, logf((float) (i + 1)), 0.0f});
+        cur.emplace_back(nano_token_data{(nano_token) i, logf((float) (i + 1)), 0.0f});
     }
 
-    llama_token_data_array cur_p = { cur.data(), cur.size(), -1, false };
-    llama_sampler_apply(sampler, &cur_p);
+    nano_token_data_array cur_p = { cur.data(), cur.size(), -1, false };
+    nano_sampler_apply(sampler, &cur_p);
 
     size_t finite_count = 0;
-    llama_token finite_token = LLAMA_TOKEN_NULL;
+    nano_token finite_token = NANO_TOKEN_NULL;
     for (size_t i = 0; i < cur.size(); i++) {
         if (std::isfinite(cur[i].logit)) {
             finite_count++;
@@ -152,53 +152,53 @@ static llama_token get_forced_token(struct llama_sampler * sampler, llama_token 
 }
 
 static void test_reasoning_budget_clone_mid_counting() {
-    const std::vector<llama_token> start = {100};
-    const std::vector<llama_token> end = {101};
-    const std::vector<llama_token> forced = {102, 101};
+    const std::vector<nano_token> start = {100};
+    const std::vector<nano_token> end = {101};
+    const std::vector<nano_token> forced = {102, 101};
 
     auto * sampler = common_reasoning_budget_init(nullptr, {start}, {end}, forced, 2, REASONING_BUDGET_IDLE);
 
-    llama_sampler_accept(sampler, 100); // COUNTING, remaining=2
-    llama_sampler_accept(sampler, 50);  // COUNTING, remaining=1
+    nano_sampler_accept(sampler, 100); // COUNTING, remaining=2
+    nano_sampler_accept(sampler, 50);  // COUNTING, remaining=1
 
-    auto * clone = llama_sampler_clone(sampler);
-    llama_sampler_accept(clone, 51); // should exhaust the cloned remaining budget
+    auto * clone = nano_sampler_clone(sampler);
+    nano_sampler_accept(clone, 51); // should exhaust the cloned remaining budget
 
     GGML_ASSERT(get_forced_token(clone, 102) == 102 && "cloned counting state lost remaining budget");
 
-    llama_sampler_free(clone);
-    llama_sampler_free(sampler);
+    nano_sampler_free(clone);
+    nano_sampler_free(sampler);
 }
 
 static void test_reasoning_budget_clone_mid_forcing() {
-    const std::vector<llama_token> start = {100};
-    const std::vector<llama_token> end = {101};
-    const std::vector<llama_token> forced = {102, 101};
+    const std::vector<nano_token> start = {100};
+    const std::vector<nano_token> end = {101};
+    const std::vector<nano_token> forced = {102, 101};
 
     auto * sampler = common_reasoning_budget_init(nullptr, {start}, {end}, forced, 0, REASONING_BUDGET_FORCING);
 
     GGML_ASSERT(get_forced_token(sampler, 102) == 102);
-    llama_sampler_accept(sampler, 102); // advance to the second forced token
+    nano_sampler_accept(sampler, 102); // advance to the second forced token
 
-    auto * clone = llama_sampler_clone(sampler);
+    auto * clone = nano_sampler_clone(sampler);
 
     GGML_ASSERT(get_forced_token(clone, 102) == 101 && "cloned forcing state lost force position");
 
-    llama_sampler_free(clone);
-    llama_sampler_free(sampler);
+    nano_sampler_free(clone);
+    nano_sampler_free(sampler);
 }
 
 static void test_reasoning_budget_force_manual() {
-    const std::vector<llama_token> start  = {100};
-    const std::vector<llama_token> end    = {101};
-    const std::vector<llama_token> forced = {102, 101};
+    const std::vector<nano_token> start  = {100};
+    const std::vector<nano_token> end    = {101};
+    const std::vector<nano_token> forced = {102, 101};
 
     // if COUNTING, force() succeeds and begins forcing the end sequence from the start
     {
         auto * sampler = common_reasoning_budget_init(nullptr, {start}, {end}, forced, 5, REASONING_BUDGET_IDLE);
 
-        llama_sampler_accept(sampler, 100); // COUNTING, remaining=5
-        llama_sampler_accept(sampler, 50);  // COUNTING, remaining=4
+        nano_sampler_accept(sampler, 100); // COUNTING, remaining=5
+        nano_sampler_accept(sampler, 50);  // COUNTING, remaining=4
         GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_COUNTING);
 
         GGML_ASSERT(common_reasoning_budget_force(sampler) && "force() should succeed from COUNTING");
@@ -206,12 +206,12 @@ static void test_reasoning_budget_force_manual() {
 
         // forces the configured sequence from force_pos=0, then transitions to DONE
         GGML_ASSERT(get_forced_token(sampler, 102) == 102);
-        llama_sampler_accept(sampler, 102);
+        nano_sampler_accept(sampler, 102);
         GGML_ASSERT(get_forced_token(sampler, 102) == 101);
-        llama_sampler_accept(sampler, 101);
+        nano_sampler_accept(sampler, 101);
         GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_DONE);
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // if IDLE, force() is a no-op
@@ -221,21 +221,21 @@ static void test_reasoning_budget_force_manual() {
         GGML_ASSERT(!common_reasoning_budget_force(sampler) && "force() must not transition from IDLE");
         GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_IDLE);
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // if DONE, force() is a no-op
     {
         auto * sampler = common_reasoning_budget_init(nullptr, {start}, {end}, forced, 5, REASONING_BUDGET_IDLE);
 
-        llama_sampler_accept(sampler, 100); // COUNTING
-        llama_sampler_accept(sampler, 101); // natural end -> DONE
+        nano_sampler_accept(sampler, 100); // COUNTING
+        nano_sampler_accept(sampler, 101); // natural end -> DONE
         GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_DONE);
 
         GGML_ASSERT(!common_reasoning_budget_force(sampler) && "force() must not transition from DONE");
         GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_DONE);
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // if FORCING, force() is a no-op and must not rewind the force position
@@ -243,13 +243,13 @@ static void test_reasoning_budget_force_manual() {
         auto * sampler = common_reasoning_budget_init(nullptr, {start}, {end}, forced, 0, REASONING_BUDGET_FORCING);
 
         GGML_ASSERT(get_forced_token(sampler, 102) == 102);
-        llama_sampler_accept(sampler, 102); // advance to the second forced token (force_pos=1)
+        nano_sampler_accept(sampler, 102); // advance to the second forced token (force_pos=1)
 
         GGML_ASSERT(!common_reasoning_budget_force(sampler) && "force() must not transition from FORCING");
         GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_FORCING);
         GGML_ASSERT(get_forced_token(sampler, 102) == 101 && "force() must not rewind the force position");
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // a null sampler is safely ignored
@@ -259,8 +259,8 @@ static void test_reasoning_budget_force_manual() {
 }
 
 static void test_reasoning_budget_end_match() {
-    const std::vector<llama_tokens> start = {{100}};
-    const std::vector<llama_tokens> end   = {{101}, {103, 104}};
+    const std::vector<nano_tokens> start = {{100}};
+    const std::vector<nano_tokens> end   = {{101}, {103, 104}};
 
     // natural end records the sequence that matched; re-arming clears it
     {
@@ -268,80 +268,80 @@ static void test_reasoning_budget_end_match() {
 
         GGML_ASSERT(common_reasoning_budget_get_end_match(sampler) == nullptr);
 
-        llama_sampler_accept(sampler, 100); // COUNTING
-        llama_sampler_accept(sampler, 50);
-        llama_sampler_accept(sampler, 103);
-        llama_sampler_accept(sampler, 104); // end matched via {103, 104}, DONE
+        nano_sampler_accept(sampler, 100); // COUNTING
+        nano_sampler_accept(sampler, 50);
+        nano_sampler_accept(sampler, 103);
+        nano_sampler_accept(sampler, 104); // end matched via {103, 104}, DONE
 
-        const llama_tokens * matched = common_reasoning_budget_get_end_match(sampler);
+        const nano_tokens * matched = common_reasoning_budget_get_end_match(sampler);
         GGML_ASSERT(matched != nullptr);
-        GGML_ASSERT(*matched == llama_tokens({103, 104}));
+        GGML_ASSERT(*matched == nano_tokens({103, 104}));
 
-        llama_sampler_accept(sampler, 100); // re-arm, COUNTING
+        nano_sampler_accept(sampler, 100); // re-arm, COUNTING
         GGML_ASSERT(common_reasoning_budget_get_end_match(sampler) == nullptr);
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // overlapping end sequences: the longest one ending at the position wins
     {
-        const std::vector<llama_tokens> end_overlap = {{104}, {103, 104}};
+        const std::vector<nano_tokens> end_overlap = {{104}, {103, 104}};
 
         auto * sampler = common_reasoning_budget_init(nullptr, start, end_overlap, {102, 104}, 5, REASONING_BUDGET_IDLE);
 
-        llama_sampler_accept(sampler, 100); // COUNTING
-        llama_sampler_accept(sampler, 103);
-        llama_sampler_accept(sampler, 104); // both {104} and {103, 104} end here
+        nano_sampler_accept(sampler, 100); // COUNTING
+        nano_sampler_accept(sampler, 103);
+        nano_sampler_accept(sampler, 104); // both {104} and {103, 104} end here
 
-        const llama_tokens * matched = common_reasoning_budget_get_end_match(sampler);
+        const nano_tokens * matched = common_reasoning_budget_get_end_match(sampler);
         GGML_ASSERT(matched != nullptr);
-        GGML_ASSERT(*matched == llama_tokens({103, 104}));
+        GGML_ASSERT(*matched == nano_tokens({103, 104}));
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // forcing records the end sequence terminating forced_tokens
     {
         auto * sampler = common_reasoning_budget_init(nullptr, start, end, {102, 103, 104}, 0, REASONING_BUDGET_FORCING);
 
-        llama_sampler_accept(sampler, 102);
-        llama_sampler_accept(sampler, 103);
+        nano_sampler_accept(sampler, 102);
+        nano_sampler_accept(sampler, 103);
         GGML_ASSERT(common_reasoning_budget_get_end_match(sampler) == nullptr);
-        llama_sampler_accept(sampler, 104); // forced sequence complete, DONE
+        nano_sampler_accept(sampler, 104); // forced sequence complete, DONE
 
-        const llama_tokens * matched = common_reasoning_budget_get_end_match(sampler);
+        const nano_tokens * matched = common_reasoning_budget_get_end_match(sampler);
         GGML_ASSERT(matched != nullptr);
-        GGML_ASSERT(*matched == llama_tokens({103, 104}));
+        GGML_ASSERT(*matched == nano_tokens({103, 104}));
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // budget=0 and the prompt already closes the block: the end tag ends forcing before the forced sequence
     {
-        const std::vector<llama_tokens> end_nl = {{103, 101}, {101}};
+        const std::vector<nano_tokens> end_nl = {{103, 101}, {101}};
 
         auto * sampler = common_reasoning_budget_init(nullptr, start, end_nl, {103, 101}, 0, REASONING_BUDGET_IDLE);
 
-        llama_sampler_accept(sampler, 100); // FORCING
-        llama_sampler_accept(sampler, 101); // end tag from the prompt, DONE
+        nano_sampler_accept(sampler, 100); // FORCING
+        nano_sampler_accept(sampler, 101); // end tag from the prompt, DONE
         GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_DONE);
 
-        const llama_tokens * matched = common_reasoning_budget_get_end_match(sampler);
+        const nano_tokens * matched = common_reasoning_budget_get_end_match(sampler);
         GGML_ASSERT(matched != nullptr);
-        GGML_ASSERT(*matched == llama_tokens({101}));
+        GGML_ASSERT(*matched == nano_tokens({101}));
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // forced_tokens not ending with a known end sequence records nothing
     {
         auto * sampler = common_reasoning_budget_init(nullptr, start, end, {102}, 0, REASONING_BUDGET_FORCING);
 
-        llama_sampler_accept(sampler, 102); // forced sequence complete, DONE
+        nano_sampler_accept(sampler, 102); // forced sequence complete, DONE
         GGML_ASSERT(common_reasoning_budget_get_state(sampler) == REASONING_BUDGET_DONE);
         GGML_ASSERT(common_reasoning_budget_get_end_match(sampler) == nullptr);
 
-        llama_sampler_free(sampler);
+        nano_sampler_free(sampler);
     }
 
     // a null sampler is safely ignored
@@ -381,10 +381,10 @@ int main(void) {
 
     // Test 1: Basic budget with start/end tokens - no forcing (natural end before budget exhausted)
     {
-        const std::vector<llama_token> start = {100};  // start token
-        const std::vector<llama_token> end = {101};    // end token
-        const std::vector<llama_token> forced = {102}; // forced token (not used in this test)
-        const std::vector<llama_token> sequence = {100, 50, 51, 101, 52}; // start, two tokens, end, one more
+        const std::vector<nano_token> start = {100};  // start token
+        const std::vector<nano_token> end = {101};    // end token
+        const std::vector<nano_token> forced = {102}; // forced token (not used in this test)
+        const std::vector<nano_token> sequence = {100, 50, 51, 101, 52}; // start, two tokens, end, one more
 
         test_reasoning_budget("natural end before budget exhausted", sequence, {start}, {end}, forced,
             5,      // budget of 5 tokens
@@ -397,10 +397,10 @@ int main(void) {
     // i=2 accept(51)->remaining=0->FORCING; i=3 apply() forces token[0]; i=4 apply() forces token[1]
     // At i=4, accept() advances force_pos to 2 which equals forced_tokens.size(), so state becomes DONE
     {
-        const std::vector<llama_token> start = {100};
-        const std::vector<llama_token> end = {101};
-        const std::vector<llama_token> forced = {102, 101}; // forced message + end
-        const std::vector<llama_token> sequence = {100, 50, 51, 52, 53}; // start + 4 tokens (budget=2)
+        const std::vector<nano_token> start = {100};
+        const std::vector<nano_token> end = {101};
+        const std::vector<nano_token> forced = {102, 101}; // forced message + end
+        const std::vector<nano_token> sequence = {100, 50, 51, 52, 53}; // start + 4 tokens (budget=2)
 
         test_reasoning_budget("budget exhausted forcing", sequence, {start}, {end}, forced,
             2,      // budget of 2 tokens
@@ -412,10 +412,10 @@ int main(void) {
     // Test 3: Activate immediately with budget=0, forcing should start right away
     // Flow: init promotes COUNTING+budget=0 to FORCING, so apply() sees FORCING at i=0
     {
-        const std::vector<llama_token> start = {100};
-        const std::vector<llama_token> end = {101};
-        const std::vector<llama_token> forced = {102, 101};
-        const std::vector<llama_token> sequence = {100, 50, 51, 52}; // start token first, then 3 tokens
+        const std::vector<nano_token> start = {100};
+        const std::vector<nano_token> end = {101};
+        const std::vector<nano_token> forced = {102, 101};
+        const std::vector<nano_token> sequence = {100, 50, 51, 52}; // start token first, then 3 tokens
 
         test_reasoning_budget("activate immediately budget=0", sequence, {start}, {end}, forced,
             0,      // budget of 0 tokens
@@ -426,10 +426,10 @@ int main(void) {
 
     // Test 4: No start/end tokens configured - passthrough (no forcing)
     {
-        const std::vector<llama_token> start = {};
-        const std::vector<llama_token> end = {};
-        const std::vector<llama_token> forced = {102};
-        const std::vector<llama_token> sequence = {50, 51, 52, 53};
+        const std::vector<nano_token> start = {};
+        const std::vector<nano_token> end = {};
+        const std::vector<nano_token> forced = {102};
+        const std::vector<nano_token> sequence = {50, 51, 52, 53};
 
         test_reasoning_budget("no start/end configured", sequence, {start}, {end}, forced,
             2,      // budget
@@ -441,10 +441,10 @@ int main(void) {
     // Flow: i=0 accept(50)->remaining=1, i=1 accept(51)->remaining=0->FORCING
     // Forcing starts at i=2 (apply sees FORCING after accept at i=1 transitioned)
     {
-        const std::vector<llama_token> start = {100};
-        const std::vector<llama_token> end = {101};
-        const std::vector<llama_token> forced = {102, 101};
-        const std::vector<llama_token> sequence = {50, 51, 52, 53};
+        const std::vector<nano_token> start = {100};
+        const std::vector<nano_token> end = {101};
+        const std::vector<nano_token> forced = {102, 101};
+        const std::vector<nano_token> sequence = {50, 51, 52, 53};
 
         test_reasoning_budget("activate immediately with budget", sequence, {start}, {end}, forced,
             2,      // budget of 2 tokens
@@ -464,10 +464,10 @@ int main(void) {
     //       i=6 apply()->forces token[0]=102, accept(62)->force_pos=1, stay FORCING;
     //       i=7 apply()->forces token[1]=101, accept(63)->force_pos=2->DONE.
     {
-        const std::vector<llama_token> start = {100};
-        const std::vector<llama_token> end = {101};
-        const std::vector<llama_token> forced = {102, 101};
-        const std::vector<llama_token> sequence = {100, 50, 101, 100, 60, 61, 62, 63};
+        const std::vector<nano_token> start = {100};
+        const std::vector<nano_token> end = {101};
+        const std::vector<nano_token> forced = {102, 101};
+        const std::vector<nano_token> sequence = {100, 50, 101, 100, 60, 61, 62, 63};
 
         test_reasoning_budget("multi-block re-arms budget after DONE", sequence, {start}, {end}, forced,
             2,      // budget of 2 tokens (per block)
@@ -480,10 +480,10 @@ int main(void) {
     // Flow: i=0 accept(110), i=1 accept(111)->COUNTING rem=2; i=2 accept(50)->rem=1;
     //       i=3 accept(51)->rem=0->FORCING; i=4..5 apply() forces the end sequence
     {
-        const std::vector<llama_tokens> start = {{100}, {110, 111}};
-        const std::vector<llama_tokens> end = {{101}};
-        const std::vector<llama_token> forced = {102, 101};
-        const std::vector<llama_token> sequence = {110, 111, 50, 51, 52, 53};
+        const std::vector<nano_tokens> start = {{100}, {110, 111}};
+        const std::vector<nano_tokens> end = {{101}};
+        const std::vector<nano_token> forced = {102, 101};
+        const std::vector<nano_token> sequence = {110, 111, 50, 51, 52, 53};
 
         test_reasoning_budget("multiple start sequences", sequence, start, end, forced,
             2,      // budget of 2 tokens
@@ -496,10 +496,10 @@ int main(void) {
     // Flow: i=0 accept(100)->COUNTING rem=5; i=1 accept(50)->rem=4;
     //       i=2 accept(103)->partial end, rem=3; i=3 accept(104)->end matched, DONE
     {
-        const std::vector<llama_tokens> start = {{100}};
-        const std::vector<llama_tokens> end = {{101}, {103, 104}};
-        const std::vector<llama_token> forced = {102, 101};
-        const std::vector<llama_token> sequence = {100, 50, 103, 104, 52};
+        const std::vector<nano_tokens> start = {{100}};
+        const std::vector<nano_tokens> end = {{101}, {103, 104}};
+        const std::vector<nano_token> forced = {102, 101};
+        const std::vector<nano_token> sequence = {100, 50, 103, 104, 52};
 
         test_reasoning_budget("multiple end sequences", sequence, start, end, forced,
             5,      // budget of 5 tokens

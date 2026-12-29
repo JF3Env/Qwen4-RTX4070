@@ -127,7 +127,7 @@ void server_context_impl::update_slots() {
     GGML_ASSERT(batch.slot_batched || batch.size() == 0);
 
     int32_t off_next = 0;
-    int32_t n_batch = llama_n_batch(ctx_tgt);
+    int32_t n_batch = nano_n_batch(ctx_tgt);
     for (int32_t off = 0; off < batch.size(); off = off_next) {
         const int32_t n_tokens = std::min(n_batch, batch.size() - off);
         try {
@@ -137,7 +137,7 @@ void server_context_impl::update_slots() {
             batch.render(off, n_tokens);
             bool ok = decode(n_batch, off);
 #ifdef DEBUG_TIMINGS
-            llama_synchronize(ctx_tgt);
+            nano_synchronize(ctx_tgt);
 #endif
 
             if (ok) {
@@ -145,7 +145,7 @@ void server_context_impl::update_slots() {
                 off_next = off + n_tokens;
 
                 // on successful decode, restore the original batch size
-                n_batch = llama_n_batch(ctx_tgt);
+                n_batch = nano_n_batch(ctx_tgt);
             } else {
                 // try again with the updated n_batch
                 continue;
@@ -216,7 +216,7 @@ void server_context_impl::pre_decode() {
             const int n_left    = slot.prompt.n_tokens() - n_keep;
             int       n_discard = slot.task->params.n_discard ? slot.task->params.n_discard : (n_left / 2);
 
-            // ref: https://github.com/ggml-org/llama.cpp/pull/24786
+            // ref: upstream PR #24786
             n_discard = std::clamp(n_discard, 0, std::max(0, n_left - 1));
 
             SLT_WRN(slot, "slot context shift, n_keep = %d, n_left = %d, n_discard = %d\n", n_keep, n_left, n_discard);
@@ -225,9 +225,9 @@ void server_context_impl::pre_decode() {
             slot.mem.seq_add(slot.id, n_keep + n_discard, slot.prompt.tokens.pos_next(), -n_discard);
 
             // add generated tokens to cache
-            // ref: https://github.com/ggml-org/llama.cpp/pull/16818#discussion_r2473269481
+            // ref: upstream PR #16818
             {
-                llama_tokens new_tokens = slot.prompt.tokens.get_tokens(); // copy
+                nano_tokens new_tokens = slot.prompt.tokens.get_tokens(); // copy
                 for (size_t i = n_keep + n_discard; i < new_tokens.size(); i++) {
                     new_tokens[i - n_discard] = new_tokens[i];
                 }
@@ -290,18 +290,18 @@ void server_context_impl::pre_decode() {
 
                     slot.spec_ckpt.update_pos(
                             slot.prompt.n_tokens(),
-                            llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id),
-                            llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id));
+                            nano_memory_seq_pos_min(nano_get_memory(ctx_tgt), slot.id),
+                            nano_memory_seq_pos_max(nano_get_memory(ctx_tgt), slot.id));
 
                     if (use_ckpt_dft) {
-                        slot.spec_ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+                        slot.spec_ckpt.update_dft(ctx_dft, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY);
                     }
 
                     const bool spec_reject = slot.use_spec_rejection();
 
                     common_speculative_get_draft_params(spec.get(), slot.id) = {
                         /* .drafting = */ true,
-                        /* .n_max    = */ ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ? std::min(n_draft_max, (int) llama_n_rs_seq(ctx_tgt)) : n_draft_max,
+                        /* .n_max    = */ ctx_tgt_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS ? std::min(n_draft_max, (int) nano_n_rs_seq(ctx_tgt)) : n_draft_max,
                         /* .pos0     = */ slot.prompt.tokens.pos_next(),
                         /* .id_last  = */ slot.sampled,
                         /* .prompt   = */ &slot.get_spec_prompt(),
@@ -342,10 +342,10 @@ void server_context_impl::pre_decode() {
 
         if (ctx_dft) {
             if (use_ckpt_dft) {
-                GGML_ASSERT(ckpt.load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+                GGML_ASSERT(ckpt.load_dft(ctx_dft, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY));
             }
 
-            if (!llama_memory_seq_rm(llama_get_memory(ctx_dft), slot.id, ckpt.pos_max + 1, -1)) {
+            if (!nano_memory_seq_rm(nano_get_memory(ctx_dft), slot.id, ckpt.pos_max + 1, -1)) {
                 GGML_ABORT("failed to remove sequence %d\n", slot.id);
             }
         }
@@ -354,12 +354,12 @@ void server_context_impl::pre_decode() {
             const bool use_ckpt_tgt = needs_spec_ckpt(draft.size());
 
             const bool use_ckpt_dft =
-               (ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && draft.size() > llama_n_rs_seq(ctx_dft));
+               (ctx_dft_seq_rm_type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && draft.size() > nano_n_rs_seq(ctx_dft));
 
             if (use_ckpt_tgt) {
                 //const int64_t t_start = ggml_time_us();
 
-                ckpt.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+                ckpt.update_tgt(ctx_tgt, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY);
 
                 //const int64_t t_total = ggml_time_us() - t_start;
                 //printf("checkpoint total: %f ms\n", t_total / 1000.0);
@@ -371,7 +371,7 @@ void server_context_impl::pre_decode() {
             }
 
             if (use_ckpt_dft) {
-                ckpt.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+                ckpt.update_dft(ctx_dft, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY);
             }
         }
     });
@@ -382,8 +382,8 @@ void server_context_impl::pre_decode() {
     });
 
     // process in chunks of params.n_batch
-    int32_t n_batch  = llama_n_batch(ctx_tgt);
-    int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
+    int32_t n_batch  = nano_n_batch(ctx_tgt);
+    int32_t n_ubatch = nano_n_ubatch(ctx_tgt);
 
     // next, batch any pending prompts without exceeding n_batch
     if (params_base.cont_batching || batch.size() == 0) {
@@ -414,13 +414,13 @@ void server_context_impl::pre_decode() {
 
             // paused because the KV cache was full: recompute the tokens it had, then go on where it was
             if (slot.state == SLOT_STATE_PREEMPTED) {
-                if (!slot_sched.can_resume(get_slot_infos(), slot.id, n_slot_release, (int32_t) llama_n_ctx(ctx_tgt))) {
+                if (!slot_sched.can_resume(get_slot_infos(), slot.id, n_slot_release, (int32_t) nano_n_ctx(ctx_tgt))) {
                     return;
                 }
 
                 // the recomputed tokens are not counted as prompt tokens again, they must not change the prompt timings and metrics
                 while (slot.prompt.n_tokens() < (int32_t) slot.preempt_tokens.size() && batch.size() < n_batch) {
-                    const llama_token cur_tok = slot.preempt_tokens[slot.prompt.n_tokens()];
+                    const nano_token cur_tok = slot.preempt_tokens[slot.prompt.n_tokens()];
                     add_ok &= batch.add(slot.id, cur_tok, slot.prompt.tokens.pos_next(), false, /* is_prompt = */ false);
                     slot.prompt.tokens.push_back(cur_tok);
                 }
@@ -475,7 +475,7 @@ void server_context_impl::pre_decode() {
                     }
 
                     // TODO: support memory-less logits computation
-                    if (slot.task->need_logits() && !llama_get_memory(ctx_tgt)) {
+                    if (slot.task->need_logits() && !nano_get_memory(ctx_tgt)) {
                         send_error(slot, "the current context does not support logits computation. skipping", ERROR_TYPE_SERVER);
                         slot.release();
                         return;
@@ -504,7 +504,7 @@ void server_context_impl::pre_decode() {
 
                             // a shared cell cannot be shifted, it would move for the other slot too
                             const bool can_cache_reuse =
-                                llama_memory_can_shift(llama_get_memory(ctx_tgt)) &&
+                                nano_memory_can_shift(nano_get_memory(ctx_tgt)) &&
                                 !slot.shares_cells;
 
                             if (!can_cache_reuse && n_cache_reuse > 0) {
@@ -559,19 +559,19 @@ void server_context_impl::pre_decode() {
                             n_past = 0;
                         }
 
-                        llama_pos pos_next = slot.prompt.tokens.pos_next(n_past);
+                        nano_pos pos_next = slot.prompt.tokens.pos_next(n_past);
 
                         // number of cached tokens shared with the new prompt, before any checkpoint is restored
                         const int n_prefix = n_past;
 
-                        // ref: https://github.com/ggml-org/llama.cpp/pull/24110
+                        // ref: upstream PR #24110
                         const bool has_new_tokens = (n_past < slot.task->n_tokens());
 
                         if (n_past > 0 && n_past <= slot.prompt.n_tokens()) {
-                            const auto pos_min = llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id);
+                            const auto pos_min = nano_memory_seq_pos_min(nano_get_memory(ctx_tgt), slot.id);
                             if (pos_min == -1) {
                                 SLT_ERR(slot, "n_past = %d, slot.prompt.tokens.size() = %d, seq_id = %d, pos_min = %d\n", n_past, (int) slot.prompt.tokens.size(), slot.id, pos_min);
-                                GGML_ABORT("pos_min == -1, but n_past > 0 - should not happen: https://github.com/ggml-org/llama.cpp/pull/13833#discussion_r2116181237");
+                                GGML_ABORT("pos_min == -1, but n_past > 0 - should not happen: upstream PR #13833");
                             }
 
                             // when the prompt prefix does not match, print the tokens around the mismatch
@@ -623,8 +623,8 @@ void server_context_impl::pre_decode() {
                                 const auto & cur = *reuse.ckpt;
 
                                 // restore the context checkpoint
-                                if (!cur.load_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY) ||
-                                    !cur.load_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
+                                if (!cur.load_tgt(ctx_tgt, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY) ||
+                                    !cur.load_dft(ctx_dft, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY)) {
                                     if (cur.id_task != -1) {
                                         GGML_ABORT("failed to restore context checkpoint\n");
                                     }
@@ -641,7 +641,7 @@ void server_context_impl::pre_decode() {
 
                             if (reuse.n_past == 0 && !reuse.ckpt) {
                                 SLT_TRC(slot, "forcing full prompt re-processing due to lack of cache data (likely due to SWA or hybrid/recurrent memory, see %s)\n",
-                                        "https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055");
+                                        "upstream PR #13194");
                             }
 
                             pos_next = reuse.pos_next;
@@ -692,7 +692,7 @@ void server_context_impl::pre_decode() {
                 slot.print_timings_pp();
 
                 // truncate any tokens that are beyond n_past for this slot
-                const llama_pos p0 = slot.prompt.tokens.pos_next();
+                const nano_pos p0 = slot.prompt.tokens.pos_next();
 
                 SLT_TRC(slot, "cached n_tokens = %d, memory_seq_rm [%d, end)\n", slot.prompt.n_tokens(), p0);
 
@@ -741,8 +741,8 @@ void server_context_impl::pre_decode() {
                 // add prompt tokens for processing in the current batch
                 while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < n_batch) {
                     // get next token to process
-                    llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
-                    if (cur_tok == LLAMA_TOKEN_NULL) {
+                    nano_token cur_tok = input_tokens[slot.prompt.n_tokens()];
+                    if (cur_tok == NANO_TOKEN_NULL) {
                         break; // end of text chunk
                     }
 
@@ -777,7 +777,7 @@ void server_context_impl::pre_decode() {
                     // create checkpoints that many tokens before the end of the prompt:
                     //  - 4 + n_ubatch
                     //  - 4
-                    // ref: https://github.com/ggml-org/llama.cpp/pull/20288
+                    // ref: upstream PR #20288
                     if (do_checkpoint) {
                         static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
 
@@ -826,8 +826,8 @@ void server_context_impl::pre_decode() {
                     }
                 }
 
-                const auto pos_min = llama_memory_seq_pos_min(llama_get_memory(ctx_tgt), slot.id);
-                const auto pos_max = llama_memory_seq_pos_max(llama_get_memory(ctx_tgt), slot.id);
+                const auto pos_min = nano_memory_seq_pos_min(nano_get_memory(ctx_tgt), slot.id);
+                const auto pos_max = nano_memory_seq_pos_max(nano_get_memory(ctx_tgt), slot.id);
 
                 // nothing to checkpoint yet
                 // TODO: is this check needed?
@@ -842,7 +842,7 @@ void server_context_impl::pre_decode() {
                         n_tokens_start > slot.prompt.checkpoints.back()->n_tokens + params_base.checkpoint_min_step);
                 SLT_DBG(slot, "main/do_checkpoint = %s, pos_min = %d, pos_max = %d\n", do_checkpoint ? "yes" : "no", pos_min, pos_max);
 
-                // note: we create the checkpoint before calling llama_decode(), so the current batch is not
+                // note: we create the checkpoint before calling nano_decode(), so the current batch is not
                 //       yet processed and therefore it is not part of the checkpoint.
                 if (do_checkpoint) {
                     create_checkpoint(slot, n_tokens_cur, pos_min, pos_max);
@@ -936,7 +936,7 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
         SRV_WRN("%s", "no tokens to decode\n");
 
         if (++n_empty_consecutive > 3) {
-            GGML_ABORT("fatal error - please provide logs and repro in %s\n", "https://github.com/ggml-org/llama.cpp/pull/20277");
+            GGML_ABORT("fatal error - please provide logs and repro in %s\n", "upstream PR #20277");
         }
 
         return true; // nothing to decode
@@ -953,9 +953,9 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
     // note: the sync is done here too, so that the wait is also covered by the yield
     int ret = 0;
     queue_tasks.yield_to_queue([&]() {
-        ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+        ret = nano_process(ctx_tgt, NANO_PROCESS_TYPE_DECODE, batch.view.get());
         if (ret == 0 && has_output) {
-            llama_synchronize(ctx_tgt);
+            nano_synchronize(ctx_tgt);
         }
     });
 
@@ -986,7 +986,7 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
             }
 
             if (ret < -1) {
-                // TODO: update slot state based on llama_memory_seq_pos_min() and llama_memory_seq_pos_max()
+                // TODO: update slot state based on nano_memory_seq_pos_min() and nano_memory_seq_pos_max()
                 err = "Compute error.";
             }
 
@@ -1026,7 +1026,7 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
 
     // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
     //       for now, always re-evaluate for simplicity
-    //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
+    //       ref: upstream PR #22728
     if (spec) {
         bool ok = true;
         queue_tasks.yield_to_queue([&]() {
@@ -1076,7 +1076,7 @@ void server_context_impl::post_decode(int32_t n_batch_tokens, int32_t off) {
     };
 
     // TODO @ngxson : it's tricky to make sub-batch compatible with common_sampler_sample_and_accept_n,
-    // so for now we will throw an error in this case: https://github.com/ggml-org/llama.cpp/issues/24840
+    // so for now we will throw an error in this case: upstream issue #24840
     iterate(slots, [&](server_slot & slot) {
         for (auto & i : slot.spec_i_batch) {
             if (!is_inside_view(i)) {
@@ -1085,7 +1085,7 @@ void server_context_impl::post_decode(int32_t n_batch_tokens, int32_t off) {
         }
     });
 
-    auto accept_special_token = [&](server_slot & slot, llama_token token) {
+    auto accept_special_token = [&](server_slot & slot, nano_token token) {
         return params_base.special ||
             slot.task->params.sampling.preserved_tokens.find(token) != slot.task->params.sampling.preserved_tokens.end();
     };
@@ -1123,7 +1123,7 @@ void server_context_impl::post_decode(int32_t n_batch_tokens, int32_t off) {
         // shifted according to the current sub-batch
         const int tok_idx = slot.i_batch - off;
 
-        llama_token id;
+        nano_token id;
         {
             scoped_timer timer(t_sampl, n_sampl);
             id = common_sampler_sample(slot.smpl.get(), slot.ctx_tgt, tok_idx);
@@ -1151,7 +1151,7 @@ void server_context_impl::post_decode(int32_t n_batch_tokens, int32_t off) {
 
         common_sampler_accept(slot.smpl.get(), id, true);
 
-        // here we have synchronized the llama_context (due to the sampling above), so we can do time measurement
+        // here we have synchronized the nano_context (due to the sampling above), so we can do time measurement
         const int64_t t_now = ggml_time_us();
 
         slot.stats.n_gen += 1;
@@ -1214,7 +1214,7 @@ void server_context_impl::post_decode(int32_t n_batch_tokens, int32_t off) {
             server_tape * tape = server_tape::get();
             GGML_ASSERT(!tape || !use_ckpt_tgt);
 
-            std::vector<llama_token> accepted;
+            std::vector<nano_token> accepted;
             if (tape && tape->replays() && tape->only_text) {
                 accepted = server_accept_text(slot.smpl.get(), slot.ctx_tgt, spec_i_batch, slot.spec_draft, *tape);
             } else if (tape && tape->replays()) {
@@ -1256,10 +1256,10 @@ void server_context_impl::post_decode(int32_t n_batch_tokens, int32_t off) {
 
                     SLT_DBG(slot, "restoring speculative checkpoint (pos_min = %d, pos_max = %d, size = %zu)\n", ckpt.pos_min, ckpt.pos_max, ckpt.size());
 
-                    GGML_ASSERT(ckpt.load_tgt(slot.ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+                    GGML_ASSERT(ckpt.load_tgt(slot.ctx_tgt, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY));
 
                     if (slot.ctx_dft) {
-                        GGML_ASSERT(ckpt.load_dft(slot.ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY));
+                        GGML_ASSERT(ckpt.load_dft(slot.ctx_dft, slot.id, NANO_STATE_SEQ_FLAGS_PARTIAL_ONLY));
                     }
 
                     slot.mem.seq_rm(slot.id, ckpt.pos_max + 1, -1);

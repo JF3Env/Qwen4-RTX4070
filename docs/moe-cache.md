@@ -10,7 +10,7 @@ The experts can also be in a CPU buffer that is not host memory, for example a b
 | `--moe-cache-cpu-share F` | share of the cache misses that are not copied to the cache, once it is full (default: 0) |
 | `--moe-cache-fit` | pick the arguments that are not given, see [Picking the arguments](#picking-the-arguments) |
 
-With the CUDA backend and host experts that are loaded into pinned memory (`-lm none`, `-lm mlock`, `-lm dio`), batches of up to 8 tokens look up the cache and copy the missing experts on the device, within the graph, without a round trip to the host per layer. The device passes the misses to the host from within the graph; the CPU computes all of them while the device computes the cached experts, and the copies to the cache run behind the graph, so that no node waits for them. This needs all the cached layers on one device and threads (`-t`, `-tb`) that leave at least 2 CPUs free. When other programs use all the CPUs it is much slower than the lookup on the host. This is not used with mmap'd experts, also when they are pinned in place; `LLAMA_MOE_CACHE_IN_GRAPH=0` turns it off.
+With the CUDA backend and host experts that are loaded into pinned memory (`-lm none`, `-lm mlock`, `-lm dio`), batches of up to 8 tokens look up the cache and copy the missing experts on the device, within the graph, without a round trip to the host per layer. The device passes the misses to the host from within the graph; the CPU computes all of them while the device computes the cached experts, and the copies to the cache run behind the graph, so that no node waits for them. This needs all the cached layers on one device and threads (`-t`, `-tb`) that leave at least 2 CPUs free. When other programs use all the CPUs it is much slower than the lookup on the host. This is not used with mmap'd experts, also when they are pinned in place; `NANO_MOE_CACHE_IN_GRAPH=0` turns it off.
 
 The cache hits run on the device. `--moe-cache-cpu-share F` sets the share `F` of the misses that are not copied to the cache. In the lookup of the host (larger batches) the CPU computes only this share, and the device uploads and computes the other misses. This is faster when the CPU reads the host experts faster than the device can upload them, for example with fast RAM, a PCIe 4 link or experts that are not in pinned memory. The host experts are pinned with `-lm none`, `-lm mlock` and `-lm dio`, unless `--no-host`. With the default `-lm auto` they are mmap'd, and with CUDA on Windows the cache pins the experts it caches in place, without a second copy, up to half of the RAM minus 4 GiB (divided among the GPUs in use). `-lm mmap`, `--no-host` or `GGML_CUDA_REGISTER_HOST=0` keeps them pageable. The device uploads pinned experts at the full speed of the link, so the CPU share often does not help then. Until the cache is full every miss is uploaded, so the cache fills as fast as without the CPU share. The best share depends on the machine, the model and the cache size.
 
@@ -30,15 +30,15 @@ So when the unpinned mmap'd host experts are more than 1.2 times the available m
 
 Closer to the limit, the page cache still holds most of the experts used in decode, so mmap stays faster there. To override the choice:
 
-- `LLAMA_MOE_CACHE_DIRECT_IO=0` keeps the reads through mmap
-- `LLAMA_MOE_CACHE_DIRECT_IO=1` uses direct I/O for the unpinned experts whatever the model size
+- `NANO_MOE_CACHE_DIRECT_IO=0` keeps the reads through mmap
+- `NANO_MOE_CACHE_DIRECT_IO=1` uses direct I/O for the unpinned experts whatever the model size
 
 ## Picking the arguments
 
 `--moe-cache-fit` picks the arguments from the free memory and the CPUs when the model is loaded. An argument that you give is kept. The choices are logged in one block, with a command line that gives the same result.
 
 ```bash
-build/bin/llama-server -m model.gguf --moe-cache-fit
+build/bin/nano-server -m model.gguf --moe-cache-fit
 ```
 
 | Argument | Choice |
@@ -55,7 +55,7 @@ The CPU share is not measured when the model is loaded: the best value is higher
 Put the script in front of your server command:
 
 ```bash
-python3 scripts/moe-cache-tune.py -- build/bin/llama-server -m model.gguf -cmoe -t 8 -c 32768
+python3 scripts/moe-cache-tune.py -- build/bin/nano-server -m model.gguf -cmoe -t 8 -c 32768
 ```
 
 It starts the server 6 times, at two cache sizes × shares 0, 0.5 and 0.95, and times the generation of a few thousand tokens. That takes a few minutes, mostly model loading.
@@ -70,7 +70,7 @@ From these runs it fits the upload and CPU speeds of the machine, then replays t
 
 | Variable | Default | Effect |
 |---|---|---|
-| `LLAMA_MOE_CACHE_WARMUP` | on | `0`: do not fill the cache with whole layers, front to back, when the context is created |
-| `LLAMA_MOE_CACHE_IN_GRAPH` | on, where it applies (see above) | `0`: look up the cache on the host for all ubatches |
-| `LLAMA_MOE_CACHE_DIRECT_IO` | by the model size, see [Models larger than the RAM](#models-larger-than-the-ram) | `0`: always read through mmap; `1`: always use direct I/O for the unpinned experts |
-| `LLAMA_MOE_CACHE_TRACE` | unset | `<file>`: write the routing trace that `scripts/moe-cache-tune.py` replays; turns off the lookup within the graph |
+| `NANO_MOE_CACHE_WARMUP` | on | `0`: do not fill the cache with whole layers, front to back, when the context is created |
+| `NANO_MOE_CACHE_IN_GRAPH` | on, where it applies (see above) | `0`: look up the cache on the host for all ubatches |
+| `NANO_MOE_CACHE_DIRECT_IO` | by the model size, see [Models larger than the RAM](#models-larger-than-the-ram) | `0`: always read through mmap; `1`: always use direct I/O for the unpinned experts |
+| `NANO_MOE_CACHE_TRACE` | unset | `<file>`: write the routing trace that `scripts/moe-cache-tune.py` replays; turns off the lookup within the graph |

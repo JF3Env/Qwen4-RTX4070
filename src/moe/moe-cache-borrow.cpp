@@ -2,14 +2,14 @@
 
 // the devices that cache host experts, if their compute buffer has no size limit
 // with a limit, all chunks are reallocated when one grows, and some backends give all buffers the same address, so borrow_prepare would not see that the banks are lost
-std::vector<ggml_backend_t> llama_moe_cache::impl::borrow_backends() const {
+std::vector<ggml_backend_t> nano_moe_cache::impl::borrow_backends() const {
     std::vector<ggml_backend_t> res;
     for (size_t id = 0; id < devices.size(); ++id) {
         if (std::none_of(groups.begin(), groups.end(), [&](const group & g) { return g.id == (int32_t) id && g.host && g.n_slots > 0; })) {
             continue;
         }
         if (ggml_backend_buft_get_max_size(devices[id].buft) != SIZE_MAX) {
-            LLAMA_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: it has a size limit\n", __func__, ggml_backend_buft_name(devices[id].buft));
+            NANO_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: it has a size limit\n", __func__, ggml_backend_buft_name(devices[id].buft));
             continue;
         }
         res.push_back(devices[id].backend);
@@ -18,9 +18,9 @@ std::vector<ggml_backend_t> llama_moe_cache::impl::borrow_backends() const {
 }
 
 // zero and unfilled slots keep a unit input scale: activations are divided by it
-void llama_moe_cache::impl::set_unit_input_scales(const group & g) {
+void nano_moe_cache::impl::set_unit_input_scales(const group & g) {
     for (const auto & banks : g.scale_banks) {
-        if (ggml_tensor * bank = banks[LLAMA_MOE_CACHE_SCALE_INPUT]) {
+        if (ggml_tensor * bank = banks[NANO_MOE_CACHE_SCALE_INPUT]) {
             const std::vector<float> ones(ggml_nelements(bank), 1.0f);
             ggml_backend_tensor_set(bank, ones.data(), 0, ggml_nbytes(bank));
         }
@@ -28,7 +28,7 @@ void llama_moe_cache::impl::set_unit_input_scales(const group & g) {
 }
 
 // point the slot maps of layers ils to the empty slot of group g, and clear their CPU maps
-void llama_moe_cache::impl::reset_layers(group & g, const std::vector<int32_t> & ils) {
+void nano_moe_cache::impl::reset_layers(group & g, const std::vector<int32_t> & ils) {
     for (int32_t il : ils) {
         layer & l = layers[il];
         int32_t * slots = (int32_t *) l.slot_map->data;
@@ -46,7 +46,7 @@ void llama_moe_cache::impl::reset_layers(group & g, const std::vector<int32_t> &
 }
 
 // empty the slots of group g
-void llama_moe_cache::impl::reset_group(group & g) {
+void nano_moe_cache::impl::reset_group(group & g) {
     g.lru.reset_slots(g.n_slots);
     reset_layers(g, g.layers);
 }
@@ -54,7 +54,7 @@ void llama_moe_cache::impl::reset_group(group & g) {
 // move the last layers of the largest group of device id to a new group in size bytes of its compute buffer
 // as many layers move as keep the share of cached experts of both groups about the same
 // plan_only: only the size of the experts that would move is set
-void llama_moe_cache::impl::borrow_create(int32_t id, size_t size, bool plan_only) {
+void nano_moe_cache::impl::borrow_create(int32_t id, size_t size, bool plan_only) {
     const char * name = ggml_backend_buft_name(devices[id].buft);
     // layers that share their experts (inkling2_loop, metis16) cannot be split
     auto shared = [&](const group & g) {
@@ -71,7 +71,7 @@ void llama_moe_cache::impl::borrow_create(int32_t id, size_t size, bool plan_onl
         }
     }
     if (igs < 0) {
-        LLAMA_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: no group of the cache can be split\n", __func__, name);
+        NANO_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: no group of the cache can be split\n", __func__, name);
         return;
     }
     group & gs = groups[igs];
@@ -87,7 +87,7 @@ void llama_moe_cache::impl::borrow_create(int32_t id, size_t size, bool plan_onl
     }
     const int32_t n_keep = (gs.n_slots + n_expert - 1)/n_expert; // enough layers for the slots of the source
     if (n_layers - n_keep < 1) {
-        LLAMA_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: no layer to move (%d slots for %d layers)\n", __func__, name, gs.n_slots, n_layers);
+        NANO_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: no layer to move (%d slots for %d layers)\n", __func__, name, gs.n_slots, n_layers);
         return;
     }
     const int32_t n_fit  = (int32_t) std::clamp<int64_t>((int64_t) (size/slot_bytes) - n_zero - 1, 0, (int64_t) n_layers*n_expert);
@@ -97,7 +97,7 @@ void llama_moe_cache::impl::borrow_create(int32_t id, size_t size, bool plan_onl
     if (n_fit < n_min || n_move < 1) {
         // n_move >= 1 needs n_fit >= n_slots/(2*n_layers - 1)
         const int64_t n_need = std::max<int64_t>(n_min, ((int64_t) gs.n_slots + 2*n_layers - 2)/(2*n_layers - 1));
-        LLAMA_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: %.2f MiB are free during generation and one layer needs %.2f MiB\n", __func__, name,
+        NANO_LOG_INFO("%s: %s: the MoE cache does not use the compute buffer: %.2f MiB are free during generation and one layer needs %.2f MiB\n", __func__, name,
                 size/1024.0/1024.0, (n_need + n_zero + 1)*slot_bytes/1024.0/1024.0);
         return;
     }
@@ -140,7 +140,7 @@ void llama_moe_cache::impl::borrow_create(int32_t id, size_t size, bool plan_onl
     }
     reset_layers(groups[ib], groups[ib].layers);
     devices[id].borrow.ig = ib;
-    LLAMA_LOG_INFO("%s: %s: moved %zu layers (%s) to the compute buffer, %d slots, for ubatches of up to %u tokens\n", __func__,
+    NANO_LOG_INFO("%s: %s: moved %zu layers (%s) to the compute buffer, %d slots, for ubatches of up to %u tokens\n", __func__,
         name, groups[ib].layers.size(), ggml_type_name(groups[ib].ref.back()->type), groups[ib].n_slots, borrow_n_tokens);
     // like the source, the moved layers are looked up within the graph, with their own state on the device
     // the device memory estimate (-fit) does not borrow, so without room for that state they are looked up on the host
@@ -148,14 +148,14 @@ void llama_moe_cache::impl::borrow_create(int32_t id, size_t size, bool plan_onl
         try {
             init_dev(ib, false);
         } catch (const std::exception & e) {
-            LLAMA_LOG_WARN("%s: %s: %s, the moved layers are looked up on the host\n", __func__, name, e.what());
+            NANO_LOG_WARN("%s: %s: %s, the moved layers are looked up on the host\n", __func__, name, e.what());
             groups[ib].dev = {};
         }
     }
 }
 
-// once per context, before any graph is computed: the context does not create its scheduler again (see llama_context::sched_new)
-void llama_moe_cache::impl::borrow(ggml_backend_t backend, size_t size, bool plan_only) {
+// once per context, before any graph is computed: the context does not create its scheduler again (see nano_context::sched_new)
+void nano_moe_cache::impl::borrow(ggml_backend_t backend, size_t size, bool plan_only) {
     const auto it = std::find_if(devices.begin(), devices.end(), [&](const device & d) { return d.backend == backend; });
     if (it == devices.end()) {
         return;
@@ -165,7 +165,7 @@ void llama_moe_cache::impl::borrow(ggml_backend_t backend, size_t size, bool pla
     borrow_create(id, size, plan_only);
 }
 
-size_t llama_moe_cache::impl::borrow_size(ggml_backend_dev_t dev) const {
+size_t nano_moe_cache::impl::borrow_size(ggml_backend_dev_t dev) const {
     size_t res = 0;
     for (const device & d : devices) {
         if (dev == nullptr || ggml_backend_get_device(d.backend) == dev) {
@@ -175,17 +175,17 @@ size_t llama_moe_cache::impl::borrow_size(ggml_backend_dev_t dev) const {
     return res;
 }
 
-bool llama_moe_cache::impl::borrow_active() const {
+bool nano_moe_cache::impl::borrow_active() const {
     return std::any_of(devices.begin(), devices.end(), [](const device & d) { return d.borrow.ig >= 0; });
 }
 
-bool llama_moe_cache::impl::borrow_keeps_banks(const llama_cparams & cparams, const llama_ubatch & ubatch, const llama_memory_context_i * mctx, bool decoder) const {
+bool nano_moe_cache::impl::borrow_keeps_banks(const nano_cparams & cparams, const nano_ubatch & ubatch, const nano_memory_context_i * mctx, bool decoder) const {
     GGML_UNUSED(cparams);
     if (!decoder || ubatch.n_tokens == 0 || ubatch.n_tokens > borrow_n_tokens) {
         return false;
     }
     // a full-cache k-pool regroup (after seq_rm/seq_add/seq_cp) needs the full compute buffer without borrowed banks
-    if (const auto * mctx_hyb = dynamic_cast<const llama_memory_hybrid_idx_context *>(mctx)) {
+    if (const auto * mctx_hyb = dynamic_cast<const nano_memory_hybrid_idx_context *>(mctx)) {
         const uint32_t kpool = mctx_hyb->get_kpool();
         if (kpool > 0) {
             const uint32_t n_seqs = std::max<uint32_t>(1u, ubatch.n_seqs_unq);
@@ -200,7 +200,7 @@ bool llama_moe_cache::impl::borrow_keeps_banks(const llama_cparams & cparams, co
 
 // the banks are the first leafs of the graphs of small ubatches, so the graph allocator puts them at the start of the compute buffer
 // as outputs they are not overwritten within a graph, so they keep the experts from one small graph to the next
-void llama_moe_cache::impl::build_borrow(const llm_graph_context & g, bool decoder) {
+void nano_moe_cache::impl::build_borrow(const llm_graph_context & g, bool decoder) {
     borrow_build = nullptr;
     if (!borrow_active()) {
         return;
@@ -227,12 +227,12 @@ void llama_moe_cache::impl::build_borrow(const llm_graph_context & g, bool decod
             GGML_ASSERT(bank->nb[2] == t->nb[2]);
             ggml_format_name(bank, "moe_cache.%d.%s", ig, t->name);
             inp->devs[id].banks.push_back(add(bank));
-            llama_moe_cache_scales scale_banks = {};
-            for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
+            nano_moe_cache_scales scale_banks = {};
+            for (int k = 0; k < NANO_MOE_CACHE_SCALE_COUNT; ++k) {
                 const int64_t rows = gb.scale_rows[ip][k];
                 if (rows > 0) {
                     scale_banks[k] = rows == 1 ? ggml_new_tensor_1d(g.ctx0, GGML_TYPE_F32, n_total) : ggml_new_tensor_2d(g.ctx0, GGML_TYPE_F32, rows, n_total);
-                    ggml_format_name(scale_banks[k], "moe_cache.%d.%s.%s", ig, t->name, k == LLAMA_MOE_CACHE_SCALE_WEIGHT ? "scale" : "input_scale");
+                    ggml_format_name(scale_banks[k], "moe_cache.%d.%s.%s", ig, t->name, k == NANO_MOE_CACHE_SCALE_WEIGHT ? "scale" : "input_scale");
                     add(scale_banks[k]);
                 }
             }
@@ -243,7 +243,7 @@ void llama_moe_cache::impl::build_borrow(const llm_graph_context & g, bool decod
 }
 
 // before each compute: a graph without the banks of a device overwrites them, a graph with them may have to fill them again
-void llama_moe_cache::impl::borrow_prepare(const borrow_input & inp) {
+void nano_moe_cache::impl::borrow_prepare(const borrow_input & inp) {
     borrow_build = nullptr;
     for (size_t id = 0; id < devices.size(); ++id) {
         borrowed & b = devices[id].borrow;
@@ -263,7 +263,7 @@ void llama_moe_cache::impl::borrow_prepare(const borrow_input & inp) {
         g.banks       = db.banks;
         g.scale_banks = db.scale_banks;
         std::vector<const void *> cur_data;
-        cur_data.reserve(db.banks.size() * (1 + LLAMA_MOE_CACHE_SCALE_COUNT));
+        cur_data.reserve(db.banks.size() * (1 + NANO_MOE_CACHE_SCALE_COUNT));
         for (size_t ip = 0; ip < db.banks.size(); ++ip) {
             cur_data.push_back(db.banks[ip]->data);
             for (ggml_tensor * sb : db.scale_banks[ip]) {
@@ -304,9 +304,9 @@ void llama_moe_cache::impl::borrow_prepare(const borrow_input & inp) {
         devices[id].n_fill++;
 
         const size_t offset = (const char *) first->data - (const char *) ggml_backend_buffer_get_base(first->buffer);
-        LLAMA_LOG_DEBUG("%s: %s: filling the banks of %zu layers at offset %zu\n", __func__, ggml_backend_buft_name(devices[id].buft), g.layers.size(), offset);
+        NANO_LOG_DEBUG("%s: %s: filling the banks of %zu layers at offset %zu\n", __func__, ggml_backend_buft_name(devices[id].buft), g.layers.size(), offset);
         if (moved && !borrow_warned) {
-            LLAMA_LOG_WARN("%s: %s: the MoE cache banks moved in the compute buffer between small ubatches (now at offset %zu), they may be filled again at every step\n",
+            NANO_LOG_WARN("%s: %s: the MoE cache banks moved in the compute buffer between small ubatches (now at offset %zu), they may be filled again at every step\n",
                 __func__, ggml_backend_buft_name(devices[id].buft), offset);
             borrow_warned = true;
         }
@@ -314,7 +314,7 @@ void llama_moe_cache::impl::borrow_prepare(const borrow_input & inp) {
 }
 
 // host-side only, with the upload paths of copy(), recording the LRU directly
-size_t llama_moe_cache::impl::warmup_group(int32_t ig) {
+size_t nano_moe_cache::impl::warmup_group(int32_t ig) {
     group & g = groups[ig];
     const int32_t id = g.id;
     ggml_backend_t backend = devices[id].backend;
@@ -342,7 +342,7 @@ size_t llama_moe_cache::impl::warmup_group(int32_t ig) {
                 ggml_backend_tensor_set_async(backend, bank, w->data, (size_t) slot*expert_size, (size_t) count*expert_size);
             }
             group_bytes += (size_t) count*expert_size;
-            for (int k = 0; k < LLAMA_MOE_CACHE_SCALE_COUNT; ++k) {
+            for (int k = 0; k < NANO_MOE_CACHE_SCALE_COUNT; ++k) {
                 if (ggml_tensor * scale_bank = g.scale_banks[ip][k]) {
                     const int64_t rows = g.scale_rows[ip][k];
                     const size_t scale_size = rows*sizeof(float);
@@ -368,14 +368,14 @@ size_t llama_moe_cache::impl::warmup_group(int32_t ig) {
     return group_bytes;
 }
 
-void llama_moe_cache::impl::warmup() {
+void nano_moe_cache::impl::warmup() {
     if (warmup_done) {
         return;
     }
     warmup_done = true;
-    const char * env_warmup = getenv("LLAMA_MOE_CACHE_WARMUP");
+    const char * env_warmup = getenv("NANO_MOE_CACHE_WARMUP");
     if (env_warmup != nullptr && *env_warmup != '\0' && atoi(env_warmup) == 0) {
-        LLAMA_LOG_INFO("%s: disabled by LLAMA_MOE_CACHE_WARMUP=0\n", __func__);
+        NANO_LOG_INFO("%s: disabled by NANO_MOE_CACHE_WARMUP=0\n", __func__);
         return;
     }
     if (groups.empty()) {
@@ -388,47 +388,47 @@ void llama_moe_cache::impl::warmup() {
     for (size_t ig = 0; ig < groups.size(); ++ig) {
         group & g = groups[ig];
         if (g.n_slots == 0) {
-            LLAMA_LOG_INFO("%s: group %zu %s skipped: no slots\n", __func__, ig, ggml_backend_buft_name(devices[g.id].buft));
+            NANO_LOG_INFO("%s: group %zu %s skipped: no slots\n", __func__, ig, ggml_backend_buft_name(devices[g.id].buft));
             continue;
         }
         n_slots_total += g.n_slots;
         if (is_borrowed((int32_t) ig)) {
-            LLAMA_LOG_INFO("%s: group %zu %s skipped: borrowed, its banks exist only in small-ubatch graphs\n", __func__, ig, ggml_backend_buft_name(devices[g.id].buft));
+            NANO_LOG_INFO("%s: group %zu %s skipped: borrowed, its banks exist only in small-ubatch graphs\n", __func__, ig, ggml_backend_buft_name(devices[g.id].buft));
             continue;
         }
         if (g.lru.n_filled > 0) {
-            LLAMA_LOG_INFO("%s: group %zu %s skipped: already filled (%d/%d slots)\n", __func__, ig, ggml_backend_buft_name(devices[g.id].buft), g.lru.n_filled, g.n_slots);
+            NANO_LOG_INFO("%s: group %zu %s skipped: already filled (%d/%d slots)\n", __func__, ig, ggml_backend_buft_name(devices[g.id].buft), g.lru.n_filled, g.n_slots);
             continue;
         }
         total_bytes += warmup_group((int32_t) ig);
         n_slots_populated += g.lru.n_filled;
     }
     if (n_slots_total > 0) {
-        LLAMA_LOG_INFO("%s: populated %d/%d MoE cache slots, %.2f GiB in %.2f s\n",
+        NANO_LOG_INFO("%s: populated %d/%d MoE cache slots, %.2f GiB in %.2f s\n",
             __func__, n_slots_populated, n_slots_total, total_bytes/1024.0/1024.0/1024.0, (ggml_time_us() - t_all)/1000000.0);
     }
 }
 
-void llama_moe_cache::impl::log_stats() const {
+void nano_moe_cache::impl::log_stats() const {
     auto log = [](const char * name, const stats & st) {
         const size_t n = st.hits + st.misses;
         if (n == 0) {
             return;
         }
-        LLAMA_LOG_INFO("llama_moe_cache: %s: hits = %zu, misses = %zu (%zu on the CPU), hit rate = %.2f%%, uploaded = %.2f MiB\n",
+        NANO_LOG_INFO("nano_moe_cache: %s: hits = %zu, misses = %zu (%zu on the CPU), hit rate = %.2f%%, uploaded = %.2f MiB\n",
             name, st.hits, st.misses, st.cpu, 100.0*st.hits/n, st.bytes/1024.0/1024.0);
     };
     log("ubatch <= 8", stats_small);
     log("ubatch  > 8", stats_large);
     if (stats_copy.hits > 0) {
-        LLAMA_LOG_INFO("llama_moe_cache: large batches: %zu experts copied from the cache, %.2f MiB\n", stats_copy.hits, stats_copy.bytes/1024.0/1024.0);
+        NANO_LOG_INFO("nano_moe_cache: large batches: %zu experts copied from the cache, %.2f MiB\n", stats_copy.hits, stats_copy.bytes/1024.0/1024.0);
     }
     if (reader) {
-        LLAMA_LOG_INFO("llama_moe_cache: direct I/O: %.2f MiB read%s\n", reader->bytes/1024.0/1024.0, reader->ok ? "" : ", disabled after a failed read");
+        NANO_LOG_INFO("nano_moe_cache: direct I/O: %.2f MiB read%s\n", reader->bytes/1024.0/1024.0, reader->ok ? "" : ", disabled after a failed read");
     }
     for (const device & d : devices) {
         if (d.borrow.ig >= 0) {
-            LLAMA_LOG_INFO("llama_moe_cache: %s compute buffer: %zu layers, %d slots, filled %lld times\n", ggml_backend_buft_name(d.buft),
+            NANO_LOG_INFO("nano_moe_cache: %s compute buffer: %zu layers, %d slots, filled %lld times\n", ggml_backend_buft_name(d.buft),
                 groups[d.borrow.ig].layers.size(), groups[d.borrow.ig].n_slots, (long long) d.n_fill);
         }
     }

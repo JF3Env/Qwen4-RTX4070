@@ -1,16 +1,16 @@
 #pragma once
 
-#include "llama-model.h"
-#include "llama-graph.h"
-#include "llama-model-loader.h"
+#include "nano-model.h"
+#include "nano-graph.h"
+#include "nano-model-loader.h"
 
 // note: almost all graphs require at least sqrtf, so include cmath globally
 #include <cmath>
 #include <map>
 
-class llama_memory_hybrid_idx_context;
+class nano_memory_hybrid_idx_context;
 
-// ref: https://github.com/ggml-org/llama.cpp/pull/28068
+// ref: upstream PR #28068
 static inline ggml_tensor * build_gdn_l2_norm(ggml_context * ctx, ggml_tensor * x, float eps) {
     const float n = x->ne[0];
 
@@ -88,10 +88,10 @@ struct llm_build_delta_net_base : public llm_graph_context {
 // models
 //
 
-struct llama_model_dflash : public llama_model_base {
-    llama_model_dflash(const struct llama_model_params & params) : llama_model_base(params) {}
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
+struct nano_model_dflash : public nano_model_base {
+    nano_model_dflash(const struct nano_model_params & params) : nano_model_base(params) {}
+    void load_arch_hparams(nano_model_loader & ml) override;
+    void load_arch_tensors(nano_model_loader & ml) override;
     uint32_t graph_nodes_per_tensor() const override;
 
     struct graph : public llm_graph_context {
@@ -114,22 +114,22 @@ struct llama_model_dflash : public llama_model_base {
         ggml_tensor * build_rope(ggml_tensor * cur, ggml_tensor * pos, int il);
     };
 
-    static ggml_tensor * get_tok_embd(const llm_graph_context & g, const llama_model & model);
-    static ggml_tensor * get_lm_head(const llm_graph_context & g, const llama_model & model);
+    static ggml_tensor * get_tok_embd(const llm_graph_context & g, const nano_model & model);
+    static ggml_tensor * get_lm_head(const llm_graph_context & g, const nano_model & model);
     static ggml_tensor * build_dflash2_conv(llm_graph_context & g, ggml_tensor * hidden, ggml_tensor * dynamic, ggml_tensor * base, int side, int il);
 
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
-struct llama_model_qwen4exp : public llama_model_base {
-    llama_model_qwen4exp(const struct llama_model_params & params) : llama_model_base(params) {}
+struct nano_model_qwen4exp : public nano_model_base {
+    nano_model_qwen4exp(const struct nano_model_params & params) : nano_model_base(params) {}
 
     class llm_graph_input_kpool;
 
-    void load_arch_hparams(llama_model_loader & ml) override;
-    void load_arch_tensors(llama_model_loader & ml) override;
+    void load_arch_hparams(nano_model_loader & ml) override;
+    void load_arch_tensors(nano_model_loader & ml) override;
     uint32_t graph_nodes_per_tensor() const override { return 32; }
-    memory_layers get_memory_layers(const llama_memory_params & params, const llama_cparams & cparams) const override;
+    memory_layers get_memory_layers(const nano_memory_params & params, const nano_cparams & cparams) const override;
 
     // if false, the derived model does not use the LM head and builds its own output
     virtual bool has_lm_head() const { return true; }
@@ -165,7 +165,7 @@ struct llama_model_qwen4exp : public llama_model_base {
 
         ggml_tensor * build_layer_attn(
               llm_graph_input_attn_kv * inp_attn,
-  const llama_memory_hybrid_idx_context * mctx_hyb,
+  const nano_memory_hybrid_idx_context * mctx_hyb,
           llm_graph_input_kpool * inp_kpool,
                     ggml_tensor * cur,
                     ggml_tensor * inp_pos,
@@ -183,8 +183,8 @@ struct llama_model_qwen4exp : public llama_model_base {
                           float   kq_scale,
                             int   il);
 
-        // the QSA layers share one set of k-pool inputs, see llama_memory_hybrid_idx
-        llm_graph_input_kpool * build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb);
+        // the QSA layers share one set of k-pool inputs, see nano_memory_hybrid_idx
+        llm_graph_input_kpool * build_inp_kpool(const nano_memory_hybrid_idx_context * mctx_hyb);
 
         // without memory: the ubatch holds the whole sequence, the cells are its tokens
         llm_graph_input_kpool * build_inp_kpool_no_mem();
@@ -193,7 +193,7 @@ struct llama_model_qwen4exp : public llama_model_base {
         // with inp_kpool->n_group > 0: the selected cells per group of n_group tokens in sel_rows [n_res, n_groups]
         // and each token's mask over its group's list [n_res, n_groups*n_group], the last group padded with -inf rows
         ggml_tensor * build_qsa_sel(
-  const llama_memory_hybrid_idx_context * mctx_hyb,
+  const nano_memory_hybrid_idx_context * mctx_hyb,
           llm_graph_input_kpool * inp_kpool,
                     ggml_tensor * cur,
                     ggml_tensor * inp_pos,
@@ -247,10 +247,10 @@ struct llama_model_qwen4exp : public llama_model_base {
                             int   il);
 
         ggml_tensor * build_inp_ple(
-  const llama_memory_hybrid_idx_context * mctx_hyb);
+  const nano_memory_hybrid_idx_context * mctx_hyb);
 
         void build_inp_ple_async(
-  const llama_memory_hybrid_idx_context * mctx_hyb,
+  const nano_memory_hybrid_idx_context * mctx_hyb,
                                  size_t   row_sz);
 
         ggml_tensor * build_ple(

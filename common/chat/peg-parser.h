@@ -2,7 +2,7 @@
 
 #include "json-schema.h"
 #include "json.h"
-#include "llama.h"
+#include "nano.h"
 #include "trie.h"
 
 #include <memory>
@@ -191,23 +191,23 @@ struct common_peg_recursion_error : std::invalid_argument {
 
 struct common_peg_token {
     std::string      text;
-    llama_token_attr attr;
+    nano_token_attr attr;
 };
 
 struct common_peg_tokens {
-    std::unordered_map<llama_token, common_peg_token> tokens;
-    std::unordered_map<std::string, llama_token>      ids;
+    std::unordered_map<nano_token, common_peg_token> tokens;
+    std::unordered_map<std::string, nano_token>      ids;
 
     common_peg_tokens() = default;
-    explicit common_peg_tokens(const llama_vocab * vocab);
+    explicit common_peg_tokens(const nano_vocab * vocab);
 
-    // LLAMA_TOKEN_NULL if text is not a special token
-    llama_token token_id(const std::string & text) const;
+    // NANO_TOKEN_NULL if text is not a special token
+    nano_token token_id(const std::string & text) const;
 };
 
 struct common_peg_parse_context {
     std::string input;               // [h,   e,  l,  l,  o,  _,  w,  o,  r,  l,  d]
-    std::vector<llama_token> tokens; // [id, -1, -1, -1, -1, id, -1, -1, -1, -1, -1]
+    std::vector<nano_token> tokens; // [id, -1, -1, -1, -1, id, -1, -1, -1, -1, -1]
     common_peg_parse_flags flags;
     common_peg_ast_arena ast;
 
@@ -220,7 +220,7 @@ struct common_peg_parse_context {
     common_peg_parse_context(const std::string & input, common_peg_parse_flags flags = COMMON_PEG_PARSE_FLAG_NONE)
         : input(input), flags(flags), parse_depth(0) {}
 
-    common_peg_parse_context(std::string input, std::vector<llama_token> tokens, common_peg_parse_flags flags = COMMON_PEG_PARSE_FLAG_NONE)
+    common_peg_parse_context(std::string input, std::vector<nano_token> tokens, common_peg_parse_flags flags = COMMON_PEG_PARSE_FLAG_NONE)
         : input(std::move(input)), tokens(std::move(tokens)), flags(flags), parse_depth(0) {
         GGML_ASSERT(this->tokens.empty() || this->tokens.size() == this->input.size());
     }
@@ -244,13 +244,13 @@ struct common_peg_literal_parser {
 };
 
 struct common_peg_token_parser {
-    llama_token token;
+    nano_token token;
     std::string piece;
 };
 
 // Matches one token that is not one of the tokens
 struct common_peg_token_not_parser {
-    std::vector<llama_token> tokens;
+    std::vector<nano_token> tokens;
 };
 
 struct common_peg_sequence_parser {

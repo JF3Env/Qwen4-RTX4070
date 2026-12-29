@@ -1,67 +1,67 @@
-llama_add_compile_flags()
+nano_add_compile_flags()
 
 #
 # libraries
 #
 
-# llama
+# nano
 
-file(GLOB LLAMA_MODELS_SOURCES "models/*.cpp")
+file(GLOB NANO_MODELS_SOURCES "models/*.cpp")
 
-set(LLAMA_CORE_SOURCES
-    model/llama-arch.cpp
-    model/llama-chat.cpp
-    model/llama-hparams.cpp
-    model/llama-mmap.cpp
-    model/llama-model-loader.cpp
-    model/llama-model.cpp
-    model/llama-vocab-regex.cpp
-    model/llama-vocab.cpp
+set(NANO_CORE_SOURCES
+    model/nano-arch.cpp
+    model/nano-chat.cpp
+    model/nano-hparams.cpp
+    model/nano-mmap.cpp
+    model/nano-model-loader.cpp
+    model/nano-model.cpp
+    model/nano-vocab-regex.cpp
+    model/nano-vocab.cpp
     model/unicode-data.cpp
     model/unicode.cpp
-    memory/llama-kv-cache-iswa.cpp
-    memory/llama-kv-cache.cpp
-    memory/llama-memory-hybrid-idx.cpp
-    memory/llama-memory-hybrid.cpp
-    memory/llama-memory-recurrent.cpp
-    memory/llama-memory.cpp
+    memory/nano-kv-cache-iswa.cpp
+    memory/nano-kv-cache.cpp
+    memory/nano-memory-hybrid-idx.cpp
+    memory/nano-memory-hybrid.cpp
+    memory/nano-memory-recurrent.cpp
+    memory/nano-memory.cpp
     moe/moe-cache-borrow.cpp
     moe/moe-cache-copy.cpp
     moe/moe-cache-host.cpp
     moe/moe-cache.cpp
-    runtime/llama-batch.cpp
-    runtime/llama-context.cpp
-    runtime/llama-cparams.cpp
-    runtime/llama-grammar.cpp
-    runtime/llama-graph.cpp
-    runtime/llama-impl.cpp
-    runtime/llama-io.cpp
-    runtime/llama-sampler.cpp
-    runtime/llama.cpp
+    runtime/nano-batch.cpp
+    runtime/nano-context.cpp
+    runtime/nano-cparams.cpp
+    runtime/nano-grammar.cpp
+    runtime/nano-graph.cpp
+    runtime/nano-impl.cpp
+    runtime/nano-io.cpp
+    runtime/nano-sampler.cpp
+    runtime/nano.cpp
 )
 
-add_library(llama
-            ../include/llama.h
-            ${LLAMA_CORE_SOURCES}
+add_library(nano
+            ../include/nano.h
+            ${NANO_CORE_SOURCES}
             model/unicode.h
-            ${LLAMA_MODELS_SOURCES}
+            ${NANO_MODELS_SOURCES}
             )
 
-set_target_properties(llama PROPERTIES
-    VERSION ${LLAMA_VERSION_BASE}
-    SOVERSION ${LLAMA_VERSION_MAJOR}
+set_target_properties(nano PROPERTIES
+    VERSION ${NANO_VERSION_BASE}
+    SOVERSION ${NANO_VERSION_MAJOR}
     MACHO_CURRENT_VERSION 0 # keep macOS linker from seeing oversized version number
     UNITY_BUILD ON
     UNITY_BUILD_BATCH_SIZE 16
 )
 
 # exclude non-model sources from unity build
-set_source_files_properties(${LLAMA_CORE_SOURCES} ../include/llama.h model/unicode.h
+set_source_files_properties(${NANO_CORE_SOURCES} ../include/nano.h model/unicode.h
     PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
 
-configure_file(runtime/llama-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/llama-version.h @ONLY)
+configure_file(runtime/nano-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/nano-version.h @ONLY)
 
-target_include_directories(llama PRIVATE
+target_include_directories(nano PRIVATE
     .
     model
     models
@@ -70,14 +70,14 @@ target_include_directories(llama PRIVATE
     runtime
     ${CMAKE_CURRENT_BINARY_DIR}
 )
-target_include_directories(llama PUBLIC ../include)
-target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
+target_include_directories(nano PUBLIC ../include)
+target_compile_features   (nano PRIVATE cxx_std_17) # don't bump
 
 find_package(Threads REQUIRED)
-target_link_libraries(llama PUBLIC ggml PRIVATE Threads::Threads)
+target_link_libraries(nano PUBLIC ggml PRIVATE Threads::Threads)
 
 if (BUILD_SHARED_LIBS)
-    set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_compile_definitions(llama PRIVATE LLAMA_BUILD)
-    target_compile_definitions(llama PUBLIC  LLAMA_SHARED)
+    set_target_properties(nano PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    target_compile_definitions(nano PRIVATE NANO_BUILD)
+    target_compile_definitions(nano PUBLIC  NANO_SHARED)
 endif()

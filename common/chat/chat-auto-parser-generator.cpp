@@ -69,7 +69,7 @@ common_chat_params peg_generator::generate_parser(const common_chat_template &  
     std::string trigger_marker = !autoparser.tools.format.section_start.empty() ? autoparser.tools.format.section_start :
                                                                                   autoparser.tools.format.per_call_start;
 
-    // bare JSON calls without a start marker (e.g. Llama 3.x): trigger the lazy grammar on the call's opening instead
+    // bare JSON calls without a start marker (e.g. Nano 3.x): trigger the lazy grammar on the call's opening instead
     std::string trigger_pattern;
     {
         const auto & fmt = autoparser.tools.format;
@@ -200,8 +200,7 @@ common_peg_parser analyze_tools::build_parser(parser_build_context & ctx) const 
             return build_tool_parser_tag_tagged(ctx);
         default:
             LOG_ERR("[ERROR] Template seems to support tool calls, but failed to determine tool format. Tool calling will not work properly. "
-                "Check for a fixed template for your model in the models/templates directory of your llama.cpp installation or "
-                "report an issue at https://github.com/ggml-org/llama.cpp/issues\n");
+                "Check the chat template for your model or report an issue at https://github.com/JF3Env/Qwen4-RTX4070/issues\n");
             return ctx.p.eps();
     }
 }

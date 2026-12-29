@@ -98,13 +98,13 @@ const char * common_chat_role_to_string(common_chat_role role) {
     return "";
 }
 
-void common_chat_msg_delimiters::tokenize(const llama_vocab * vocab) {
+void common_chat_msg_delimiters::tokenize(const nano_vocab * vocab) {
     for (auto & d : delimiters) {
         d.tokens = common_tokenize(vocab, d.delimiter, false, true);
     }
 }
 
-common_chat_msg_spans common_chat_msg_delimiters::split(const llama_tokens & tokens, const std::map<size_t, size_t> & skips) const {
+common_chat_msg_spans common_chat_msg_delimiters::split(const nano_tokens & tokens, const std::map<size_t, size_t> & skips) const {
     std::vector<std::pair<common_chat_role, size_t>> matches;
 
     auto skip = skips.begin();
@@ -445,7 +445,7 @@ std::vector<common_chat_msg> common_chat_msgs_parse_oaicompat(const json & messa
                 } else if (!content.is_null()) {
                     throw std::invalid_argument("Invalid 'content' type: expected string or array, got " +
                                                 content.dump() +
-                                                " (ref: https://github.com/ggml-org/llama.cpp/issues/8367)");
+                                                " (ref: upstream issue #8367)");
                 }
             }
             if (has_tool_calls) {
@@ -480,8 +480,8 @@ std::vector<common_chat_msg> common_chat_msgs_parse_oaicompat(const json & messa
             }
             if (!has_content && !has_tool_calls) {
                 throw std::invalid_argument(
-                    "Expected 'content' or 'tool_calls' (ref: https://github.com/ggml-org/llama.cpp/issues/8367 & "
-                    "https://github.com/ggml-org/llama.cpp/issues/12279)");
+                    "Expected 'content' or 'tool_calls' (ref: upstream issue #8367 & "
+                    "upstream issue #12279)");
             }
             if (message.contains("reasoning_content")) {
                 msg.reasoning_content = message.at("reasoning_content");
@@ -738,10 +738,10 @@ bool common_chat_verify_template(const std::string & tmpl, bool use_jinja) {
             return false;
         }
     }
-    llama_chat_message chat[] = {
+    nano_chat_message chat[] = {
         { "user", "test" }
     };
-    const int res = llama_chat_apply_template(tmpl.c_str(), chat, 1, true, nullptr, 0);
+    const int res = nano_chat_apply_template(tmpl.c_str(), chat, 1, true, nullptr, 0);
     return res >= 0;
 }
 
@@ -829,7 +829,7 @@ std::string common_chat_templates_source(const struct common_chat_templates * tm
     return tmpls->template_default->source();
 }
 
-common_chat_templates_ptr common_chat_templates_init(const struct llama_model * model,
+common_chat_templates_ptr common_chat_templates_init(const struct nano_model * model,
                                                      const std::string &        chat_template_override,
                                                      const std::string &        bos_token_override,
                                                      const std::string &        eos_token_override) {
@@ -839,12 +839,12 @@ common_chat_templates_ptr common_chat_templates_init(const struct llama_model * 
     bool has_explicit_template = !chat_template_override.empty();
     if (chat_template_override.empty()) {
         GGML_ASSERT(model != nullptr);
-        const auto * str = llama_model_chat_template(model, /* name */ nullptr);
+        const auto * str = nano_model_chat_template(model, /* name */ nullptr);
         if (str) {
             default_template_src  = str;
             has_explicit_template = true;
         }
-        str = llama_model_chat_template(model, /* name */ "tool_use");
+        str = nano_model_chat_template(model, /* name */ "tool_use");
         if (str) {
             template_tool_use_src = str;
             has_explicit_template = true;
@@ -861,7 +861,7 @@ common_chat_templates_ptr common_chat_templates_init(const struct llama_model * 
     }
 
     // TODO @ngxson : this is a temporary hack to prevent chat template from throwing an error
-    // Ref: https://github.com/ggml-org/llama.cpp/pull/15230#issuecomment-3173959633
+    // Ref: upstream PR #15230
     if (default_template_src.find("<|channel|>") != std::string::npos
         // search for the error message and patch it
         && default_template_src.find("in message.content or") != std::string::npos) {
@@ -877,9 +877,9 @@ common_chat_templates_ptr common_chat_templates_init(const struct llama_model * 
     bool        add_eos   = false;
     common_peg_tokens specials;
     if (model) {
-        const auto * vocab     = llama_model_get_vocab(model);
-        const auto   get_token = [&](llama_token token, const char * name, const char * jinja_variable_name) {
-            if (token == LLAMA_TOKEN_NULL) {
+        const auto * vocab     = nano_model_get_vocab(model);
+        const auto   get_token = [&](nano_token token, const char * name, const char * jinja_variable_name) {
+            if (token == NANO_TOKEN_NULL) {
                 if (default_template_src.find(jinja_variable_name) != std::string::npos ||
                     template_tool_use_src.find(jinja_variable_name) != std::string::npos) {
                     LOG_WRN(
@@ -891,10 +891,10 @@ common_chat_templates_ptr common_chat_templates_init(const struct llama_model * 
             }
             return common_token_to_piece(vocab, token, true);
         };
-        token_bos = get_token(llama_vocab_bos(vocab), "BOS", "bos_token");
-        token_eos = get_token(llama_vocab_eos(vocab), "EOS", "eos_token");
-        add_bos   = llama_vocab_get_add_bos(vocab);
-        add_eos   = llama_vocab_get_add_eos(vocab);
+        token_bos = get_token(nano_vocab_bos(vocab), "BOS", "bos_token");
+        token_eos = get_token(nano_vocab_eos(vocab), "EOS", "eos_token");
+        add_bos   = nano_vocab_get_add_bos(vocab);
+        add_eos   = nano_vocab_get_add_eos(vocab);
         specials  = common_peg_tokens(vocab);
     }
     common_chat_templates_ptr tmpls(new common_chat_templates());
@@ -1447,11 +1447,11 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
     }
 }
 
-// Legacy template route (adhoc C++ implementation of known templates), forward to llama_chat_apply_template.
+// Legacy template route (adhoc C++ implementation of known templates), forward to nano_chat_apply_template.
 static common_chat_params common_chat_templates_apply_legacy(const struct common_chat_templates *        tmpls,
                                                              const struct common_chat_templates_inputs & inputs) {
     size_t                          alloc_size = 0;
-    std::vector<llama_chat_message> chat;
+    std::vector<nano_chat_message> chat;
     std::vector<std::string>        contents;
 
     const std::vector<std::string> media_markers = chat_collect_media_markers(inputs.messages);
@@ -1483,20 +1483,20 @@ static common_chat_params common_chat_templates_apply_legacy(const struct common
 
     // run the first time to get the total output length
     const auto & src = tmpls->template_default->source();
-    int32_t      res = llama_chat_apply_template(src.c_str(), chat.data(), chat.size(), inputs.add_generation_prompt,
+    int32_t      res = nano_chat_apply_template(src.c_str(), chat.data(), chat.size(), inputs.add_generation_prompt,
                                                  buf.data(), buf.size());
 
     // error: chat template is not supported
     if (res < 0) {
         // if the custom "tmpl" is not supported, we throw an error
-        // this is a bit redundant (for good), since we're not sure if user validated the custom template with llama_chat_verify_template()
+        // this is a bit redundant (for good), since we're not sure if user validated the custom template with nano_chat_verify_template()
         throw std::runtime_error("this custom template is not supported, try using --jinja");
     }
 
     // if it turns out that our buffer is too small, we resize it
     if ((size_t) res > buf.size()) {
         buf.resize(res);
-        res = llama_chat_apply_template(src.c_str(), chat.data(), chat.size(), inputs.add_generation_prompt, buf.data(),
+        res = nano_chat_apply_template(src.c_str(), chat.data(), chat.size(), inputs.add_generation_prompt, buf.data(),
                                         buf.size());
     }
 
@@ -1619,7 +1619,7 @@ void common_chat_prompt::replace_last(const std::string & from, const std::strin
     }
 }
 
-common_chat_prompt common_chat_prompt::split_at_special(const llama_vocab * vocab) const {
+common_chat_prompt common_chat_prompt::split_at_special(const nano_vocab * vocab) const {
     const auto is_space = [](char c) { return std::isspace((unsigned char) c) != 0; };
 
     common_chat_prompt out;
@@ -1631,24 +1631,24 @@ common_chat_prompt common_chat_prompt::split_at_special(const llama_vocab * voca
         }
         size_t first = std::string::npos; // start of the first special token
         size_t end   = 0;                 // end of the last one
-        for (const llama_token token : common_tokenize(vocab, s, /* add_special */ false, /* parse_special */ true)) {
-            const llama_token_attr attr = llama_vocab_get_attr(vocab, token);
-            if (!(attr & (LLAMA_TOKEN_ATTR_CONTROL | LLAMA_TOKEN_ATTR_UNKNOWN))) {
+        for (const nano_token token : common_tokenize(vocab, s, /* add_special */ false, /* parse_special */ true)) {
+            const nano_token_attr attr = nano_vocab_get_attr(vocab, token);
+            if (!(attr & (NANO_TOKEN_ATTR_CONTROL | NANO_TOKEN_ATTR_UNKNOWN))) {
                 continue;
             }
-            const std::string text = llama_vocab_get_text(vocab, token);
+            const std::string text = nano_vocab_get_text(vocab, token);
             const size_t      pos  = s.find(text, end);
             if (pos == std::string::npos) {
                 continue;
             }
             if (first == std::string::npos) {
                 first = pos;
-                while ((attr & LLAMA_TOKEN_ATTR_LSTRIP) && first > 0 && is_space(s[first - 1])) {
+                while ((attr & NANO_TOKEN_ATTR_LSTRIP) && first > 0 && is_space(s[first - 1])) {
                     first--;
                 }
             }
             end = pos + text.size();
-            while ((attr & LLAMA_TOKEN_ATTR_RSTRIP) && end < s.size() && is_space(s[end])) {
+            while ((attr & NANO_TOKEN_ATTR_RSTRIP) && end < s.size() && is_space(s[end])) {
                 end++;
             }
         }
@@ -1663,12 +1663,12 @@ common_chat_prompt common_chat_prompt::split_at_special(const llama_vocab * voca
     return out;
 }
 
-void common_chat_input::append(const std::string & piece, llama_token token) {
+void common_chat_input::append(const std::string & piece, nano_token token) {
     if (piece.empty()) {
         return;
     }
     tokens.push_back(token);
-    tokens.resize(tokens.size() + piece.size() - 1, LLAMA_TOKEN_NULL);
+    tokens.resize(tokens.size() + piece.size() - 1, NANO_TOKEN_NULL);
     text += piece;
 }
 
@@ -1692,7 +1692,7 @@ common_chat_input common_chat_input::substr(size_t pos, size_t n) const {
 }
 
 void common_chat_input::prepend(const std::string & prefix) {
-    tokens.insert(tokens.begin(), prefix.size(), LLAMA_TOKEN_NULL);
+    tokens.insert(tokens.begin(), prefix.size(), NANO_TOKEN_NULL);
     text = prefix + text;
 }
 
@@ -1701,7 +1701,7 @@ void common_chat_input::prepend(const common_chat_input & prefix) {
     text = prefix.text + text;
 }
 
-common_chat_input common_chat_input_tokenize(const llama_vocab * vocab, const std::string & text) {
+common_chat_input common_chat_input_tokenize(const nano_vocab * vocab, const std::string & text) {
     common_chat_input input;
     auto tokens = common_tokenize(vocab, text, false, true);
     for (size_t i = 0; i < tokens.size(); i++) {
@@ -1808,7 +1808,7 @@ common_chat_msg common_chat_peg_parse(const common_peg_arena &          src_pars
 }
 
 common_chat_session::common_chat_session(const common_chat_templates *        tmpls,
-                                         const llama_vocab *                  vocab,
+                                         const nano_vocab *                  vocab,
                                          const common_chat_templates_inputs & inputs,
                                          const common_chat_session_params &   params) {
     auto applied = common_chat_templates_apply(tmpls, inputs);

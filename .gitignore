@@ -46,8 +46,8 @@
 /build*
 /release
 /debug
-/libllama.so
-/llama-*
+/libnano.so
+/nano-*
 /vulkan-shaders-gen
 /rpc-server
 /out/
@@ -111,7 +111,7 @@ flake.lock
 /tests/test-double-float
 /tests/test-grad0
 /tests/test-grammar-parser
-/tests/test-llama-grammar
+/tests/test-nano-grammar
 /tests/test-opt
 /tests/test-quantize-fns
 /tests/test-quantize-perf

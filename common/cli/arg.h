@@ -16,7 +16,7 @@
 ggml_type common_parse_kv_cache_type(const std::string & value);
 
 struct common_arg {
-    std::set<enum llama_example> examples = {LLAMA_EXAMPLE_COMMON};
+    std::set<enum nano_example> examples = {NANO_EXAMPLE_COMMON};
     std::vector<const char *> args;
     std::vector<const char *> args_neg;  // for negated args like --no-xxx
     const char * value_hint   = nullptr; // help text or example for arg value
@@ -69,11 +69,11 @@ struct common_arg {
         void (*handler)(common_params & params, const std::string &, const std::string &)
     ) : args(args), value_hint(value_hint), value_hint_2(value_hint_2), help(help), handler_str_str(handler) {}
 
-    common_arg & set_examples(std::initializer_list<enum llama_example> examples);
+    common_arg & set_examples(std::initializer_list<enum nano_example> examples);
     common_arg & set_env(const char * env);
     common_arg & set_sampling();
     common_arg & set_spec();
-    bool in_example(enum llama_example ex);
+    bool in_example(enum nano_example ex);
     bool get_value_from_env(std::string & output) const;
     bool has_value_from_env() const;
     std::string to_string() const;
@@ -104,7 +104,7 @@ namespace common_arg_utils {
 }
 
 struct common_params_context {
-    enum llama_example ex = LLAMA_EXAMPLE_COMMON;
+    enum nano_example ex = NANO_EXAMPLE_COMMON;
     common_params & params;
     std::vector<common_arg> options;
     void(*print_usage)(int, char **) = nullptr;
@@ -113,12 +113,12 @@ struct common_params_context {
 
 // parse input arguments from CLI
 // if one argument has invalid value, it will automatically display usage of the specific argument (and not the full usage message)
-// TODO: this function can load ggml backend (by calling llama_support_rpc)
+// TODO: this function can load ggml backend (by calling nano_support_rpc)
 //       this is a side-effect that should be avoided
-bool common_params_parse(int argc, char ** argv, common_params & params, llama_example ex, void(*print_usage)(int, char **) = nullptr);
+bool common_params_parse(int argc, char ** argv, common_params & params, nano_example ex, void(*print_usage)(int, char **) = nullptr);
 
 // load all backends and print the list of available (non-CPU) devices to stdout
 void common_print_available_devices();
 
 // initialize argument parser context
-common_params_context common_params_parser_init(common_params & params, llama_example ex, void(*print_usage)(int, char **) = nullptr);
+common_params_context common_params_parser_init(common_params & params, nano_example ex, void(*print_usage)(int, char **) = nullptr);

@@ -2,7 +2,7 @@
 
 > For **Nano Inference** visual architecture diagrams, execution flows, 200k memory maps, and measured throughput/latency progression charts built from this ledger, see [ARCHITECTURE_FLOWS.md](ARCHITECTURE_FLOWS.md).
 
-This is the project's running record of defects, hardware/OS/toolchain constraints, and disproved optimization hypotheses discovered during the `llama.cpp` RTX 4070 (`AD104` / `sm_89`) optimization work.
+This is the project's running record of defects, hardware/OS/toolchain constraints, and disproved optimization hypotheses discovered during the `Nano Inference` RTX 4070 (`AD104` / `sm_89`) optimization work.
 It uses a one-file-per-entry ledger layout (`docs/DEFECTS.md` index + one file per entry at `docs/defects/DEF-<NNN>.md`, with no non-entry files inside `docs/defects/`).
 Entries are never deleted. A status changes only with measured evidence.
 
@@ -38,7 +38,7 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-012](defects/DEF-012.md) | 2026-12-13 | benchmarking harness, external GPU contention and clock jitter | WONTFIX |
 | [DEF-013](defects/DEF-013.md) | 2026-12-14 | Qwen 4 CLI, NTFS-3G FUSE seek jitter and PLE loading (-lzm off) | WONTFIX |
 | [DEF-014](defects/DEF-014.md) | 2026-12-16 | speculative decoding, 12 GiB VRAM MoE cache trade-off on UD-IQ4_XS | NOT-A-DEFECT |
-| [DEF-015](defects/DEF-015.md) | 2026-12-16 | CLI tooling, llama-completion vs llama-cli flag differences | WONTFIX |
+| [DEF-015](defects/DEF-015.md) | 2026-12-16 | CLI tooling, nano-completion vs nano-cli flag differences | WONTFIX |
 | [DEF-016](defects/DEF-016.md) | 2026-12-16 | ggml-cuda, dsv4-hc Q4_K lane mapping, nt>1 weight re-read, and GDN BF16 precision | FIXED |
 | [DEF-017](defects/DEF-017.md) | 2026-12-16 | negative experiment, moe_weighted_reduction into dsv4_hc_post fusion | WONTFIX |
 | [DEF-018](defects/DEF-018.md) | 2026-12-14 | negative experiment, mmq split-padded 2x LDS.32 IQ LUT | WONTFIX |
@@ -66,18 +66,18 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-040](defects/DEF-040.md) | 2026-12-28 | host-mapped token_embd and raw indexer_k, compute-buffer borrowing with decode graphs, small DFlash2 reserve, and 16-graph cache cap | FIXED |
 | [DEF-041](defects/DEF-041.md) | 2026-12-28 | ggml-cpu, x86-64 AVX2/AVX-VNNI inline assembly for MoE cache miss execution (Q4_K, Q5_K, Q6_K) | FIXED |
 | [DEF-042](defects/DEF-042.md) | 2026-12-28 | ggml-cuda, fused PTX sm_89 kernels for ggml_internal_dflash2_conv and ggml_internal_dflash2_selector | FIXED |
-| [DEF-043](defects/DEF-043.md) | 2026-12-28 | llama-model-loader, host-map DFlash2 selector_predecessor and selector_successor tables (+129 MiB MoE cache VRAM) | FIXED |
+| [DEF-043](defects/DEF-043.md) | 2026-12-28 | nano-model-loader, host-map DFlash2 selector_predecessor and selector_successor tables (+129 MiB MoE cache VRAM) | FIXED |
 | [DEF-044](defects/DEF-044.md) | 2026-12-28 | negative experiment, PTX sm_89 streaming ld.global.cs/st.global.cs in cache_fill and kv_window_copy | WONTFIX |
 | [DEF-045](defects/DEF-045.md) | 2026-12-28 | ggml-cuda, PTX sm_89 Tensor Core GQA-8 Q8_0 FlashAttention kernel for D=256 (flash_attn_ext_vec_gqa8_q8_0_ptx) | FIXED |
 | [DEF-046](defects/DEF-046.md) | 2026-12-28 | ggml-cuda, PTX sm_89 Tensor Core lightning_indexer Q8_0 kernel for N_EMBD=128, N_HEAD=4, n_batch<=8 | FIXED |
 | [DEF-047](defects/DEF-047.md) | 2026-12-28 | ggml-cuda, PTX sm_89 Tensor Core small-K Q8_0 matmul (K=256, 512; ncols=5..8) with inline Q8_1 quantization | FIXED |
 | [DEF-048](defects/DEF-048.md) | 2026-12-28 | ggml-cuda, PTX sm_89 3-launch 11-bit radix top-k kernel (top_k_fast11_ptx) for large ncols (> 8192) | FIXED |
 | [DEF-049](defects/DEF-049.md) | 2026-12-28 | ggml-cuda, PTX sm_89 multi-block vectorized argmax_f32 kernel (argmax_f32_split_stage1_ptx / stage2_ptx) | FIXED |
-| [DEF-050](defects/DEF-050.md) | 2026-12-28 | llama-kv-cells / llama-kv-cache, flat bitset, sorted seq_pos vector, and x86-64 AVX2 inline assembly for KV cell extraction and attention mask fill | FIXED |
+| [DEF-050](defects/DEF-050.md) | 2026-12-28 | nano-kv-cells / nano-kv-cache, flat bitset, sorted seq_pos vector, and x86-64 AVX2 inline assembly for KV cell extraction and attention mask fill | FIXED |
 | [DEF-051](defects/DEF-051.md) | 2026-12-28 | ggml-cuda, PTX sm_89 cache_assign_ptx, host_call_store_ptx, and host_call_wait_ptx for MoE cache lookup and host-call synchronization | FIXED |
-| [DEF-052](defects/DEF-052.md) | 2026-12-28 | llama-model-loader / llama-mmap / ggml-cuda, file-backed lazy PLE under -lm dio -lzm off with async io_uring overlap and PTX sm_89 IQ4_NL dequantization | FIXED |
-| [DEF-053](defects/DEF-053.md) | 2026-12-28 | llama-moe-cache / ggml-cpu / ggml-cuda, CPU-side AVX2 weighted MoE reduction, overlapped GPU moe_weighted_reduction, PTX sm_89 host_add_ptx, and async_reorder fusion fix | FIXED |
+| [DEF-052](defects/DEF-052.md) | 2026-12-28 | nano-model-loader / nano-mmap / ggml-cuda, file-backed lazy PLE under -lm dio -lzm off with async io_uring overlap and PTX sm_89 IQ4_NL dequantization | FIXED |
+| [DEF-053](defects/DEF-053.md) | 2026-12-28 | nano-moe-cache / ggml-cpu / ggml-cuda, CPU-side AVX2 weighted MoE reduction, overlapped GPU moe_weighted_reduction, PTX sm_89 host_add_ptx, and async_reorder fusion fix | FIXED |
 | [DEF-054](defects/DEF-054.md) | 2026-12-29 | negative experiment, PTX sm_89 cache_book_ptx with SMEM head/tail and zero-collision parallel unlink | WONTFIX |
 | [DEF-055](defects/DEF-055.md) | 2026-12-29 | ggml-cpu, x86-64 AVX2/AVX-VNNI inline assembly for quantize_row_q8_K and bulk hid_vec quantization | FIXED |
-| [DEF-056](defects/DEF-056.md) | 2026-12-29 | ggml-cuda / llama-mmap, fix non-coherent ld.global.nc and pipelined multi-ubatch slot race in async PLE (DEF-052) and final 200+ tok/s verification | FIXED |
+| [DEF-056](defects/DEF-056.md) | 2026-12-29 | ggml-cuda / nano-mmap, fix non-coherent ld.global.nc and pipelined multi-ubatch slot race in async PLE (DEF-052) and final 200+ tok/s verification | FIXED |
 | [DEF-057](defects/DEF-057.md) | 2026-12-29 | repo-wide refactor, dead-code elimination (-383k LOC, 73->34 MiB), monolith decomposition, 0-warning audit, and 190k zero-regression verification | FIXED |

@@ -12,14 +12,14 @@
 #include <vector>
 
 struct token_matcher {
-    std::vector<llama_tokens> seqs;
+    std::vector<nano_tokens> seqs;
     common_aho_corasick ac;
     size_t state = 0;
 
-    token_matcher(const std::vector<llama_tokens> & seqs) : seqs(collect(seqs)), ac(build_trie(this->seqs)) {}
+    token_matcher(const std::vector<nano_tokens> & seqs) : seqs(collect(seqs)), ac(build_trie(this->seqs)) {}
 
-    static std::vector<llama_tokens> collect(const std::vector<llama_tokens> & seqs) {
-        std::vector<llama_tokens> res;
+    static std::vector<nano_tokens> collect(const std::vector<nano_tokens> & seqs) {
+        std::vector<nano_tokens> res;
         for (const auto & seq : seqs) {
             if (!seq.empty() && std::find(res.begin(), res.end(), seq) == res.end()) {
                 res.push_back(seq);
@@ -28,11 +28,11 @@ struct token_matcher {
         return res;
     }
 
-    static common_trie build_trie(const std::vector<llama_tokens> & seqs) {
+    static common_trie build_trie(const std::vector<nano_tokens> & seqs) {
         common_trie t;
         for (const auto & seq : seqs) {
             std::vector<common_trie::symbol> symbols;
-            for (llama_token token : seq) {
+            for (nano_token token : seq) {
                 symbols.push_back(common_trie::symbol::token(token));
             }
             t.insert(symbols);
@@ -41,7 +41,7 @@ struct token_matcher {
     }
 
     // returns the index into seqs of the longest sequence ending at this token, or -1
-    int32_t advance(llama_token token) {
+    int32_t advance(nano_token token) {
         state = ac.next(state, common_trie::symbol::token(token));
         const int32_t p = ac.match_pattern(state);
         if (p >= 0) {
@@ -54,11 +54,11 @@ struct token_matcher {
 };
 
 struct common_reasoning_budget_ctx {
-    const llama_vocab * vocab;
+    const nano_vocab * vocab;
 
     token_matcher start_matcher;
     token_matcher end_matcher;
-    llama_tokens forced_tokens;
+    nano_tokens forced_tokens;
 
     int32_t budget;           // maximum tokens in reasoning block
     int32_t remaining;        // tokens remaining in budget
@@ -71,11 +71,11 @@ struct common_reasoning_budget_ctx {
     int32_t end_match;        // index into end_matcher.seqs of the sequence that transitioned to DONE, -1 if none
 };
 
-static const char * common_reasoning_budget_name(const struct llama_sampler * /*smpl*/) {
+static const char * common_reasoning_budget_name(const struct nano_sampler * /*smpl*/) {
     return "reasoning-budget";
 }
 
-static void common_reasoning_budget_accept(struct llama_sampler * smpl, llama_token token) {
+static void common_reasoning_budget_accept(struct nano_sampler * smpl, nano_token token) {
     auto * ctx = (common_reasoning_budget_ctx *) smpl->ctx;
 
     switch (ctx->state) {
@@ -168,7 +168,7 @@ static void common_reasoning_budget_accept(struct llama_sampler * smpl, llama_to
     }
 }
 
-static void common_reasoning_budget_apply(struct llama_sampler * smpl, llama_token_data_array * cur_p) {
+static void common_reasoning_budget_apply(struct nano_sampler * smpl, nano_token_data_array * cur_p) {
     auto * ctx = (common_reasoning_budget_ctx *) smpl->ctx;
 
     if (ctx->state != REASONING_BUDGET_FORCING) {
@@ -180,7 +180,7 @@ static void common_reasoning_budget_apply(struct llama_sampler * smpl, llama_tok
         return;
     }
 
-    const llama_token forced = ctx->forced_tokens[ctx->force_pos];
+    const nano_token forced = ctx->forced_tokens[ctx->force_pos];
 
     // set all logits to -inf except the forced token
     for (size_t i = 0; i < cur_p->size; i++) {
@@ -190,7 +190,7 @@ static void common_reasoning_budget_apply(struct llama_sampler * smpl, llama_tok
     }
 }
 
-static void common_reasoning_budget_reset(struct llama_sampler * smpl) {
+static void common_reasoning_budget_reset(struct nano_sampler * smpl) {
     auto * ctx = (common_reasoning_budget_ctx *) smpl->ctx;
     ctx->state = REASONING_BUDGET_IDLE;
     ctx->remaining = ctx->budget;
@@ -200,18 +200,18 @@ static void common_reasoning_budget_reset(struct llama_sampler * smpl) {
     ctx->end_match = -1;
 }
 
-static struct llama_sampler * common_reasoning_budget_init_state(
-        const struct llama_vocab * vocab, const std::vector<llama_tokens> & start_seqs,
-        const std::vector<llama_tokens> & end_seqs, const llama_tokens & forced_tokens,
+static struct nano_sampler * common_reasoning_budget_init_state(
+        const struct nano_vocab * vocab, const std::vector<nano_tokens> & start_seqs,
+        const std::vector<nano_tokens> & end_seqs, const nano_tokens & forced_tokens,
         int32_t budget, common_reasoning_budget_state initial_state);
 
-static struct llama_sampler * common_reasoning_budget_clone(const struct llama_sampler * smpl);
+static struct nano_sampler * common_reasoning_budget_clone(const struct nano_sampler * smpl);
 
-static void common_reasoning_budget_free(struct llama_sampler * smpl) {
+static void common_reasoning_budget_free(struct nano_sampler * smpl) {
     delete (common_reasoning_budget_ctx *) smpl->ctx;
 }
 
-static struct llama_sampler_i common_reasoning_budget_i = {
+static struct nano_sampler_i common_reasoning_budget_i = {
     /* .name              = */ common_reasoning_budget_name,
     /* .accept            = */ common_reasoning_budget_accept,
     /* .apply             = */ common_reasoning_budget_apply,
@@ -226,20 +226,20 @@ static struct llama_sampler_i common_reasoning_budget_i = {
     /* .copy_state        = */ nullptr,
 };
 
-static struct llama_sampler * common_reasoning_budget_clone(const struct llama_sampler * smpl) {
+static struct nano_sampler * common_reasoning_budget_clone(const struct nano_sampler * smpl) {
     const auto * ctx = (const common_reasoning_budget_ctx *) smpl->ctx;
 
-    return llama_sampler_init(
+    return nano_sampler_init(
         /* .iface = */ &common_reasoning_budget_i,
         /* .ctx   = */ new common_reasoning_budget_ctx(*ctx)
     );
 }
 
-static struct llama_sampler * common_reasoning_budget_init_state(
-        const struct llama_vocab        * vocab,
-        const std::vector<llama_tokens> & start_seqs,
-        const std::vector<llama_tokens> & end_seqs,
-        const llama_tokens              & forced_tokens,
+static struct nano_sampler * common_reasoning_budget_init_state(
+        const struct nano_vocab        * vocab,
+        const std::vector<nano_tokens> & start_seqs,
+        const std::vector<nano_tokens> & end_seqs,
+        const nano_tokens              & forced_tokens,
         int32_t                           budget,
         common_reasoning_budget_state     initial_state) {
     // promote COUNTING with budget <= 0 to FORCING
@@ -247,7 +247,7 @@ static struct llama_sampler * common_reasoning_budget_init_state(
         initial_state = REASONING_BUDGET_FORCING;
     }
 
-    return llama_sampler_init(
+    return nano_sampler_init(
         /* .iface = */ &common_reasoning_budget_i,
         /* .ctx   = */ new common_reasoning_budget_ctx {
             /* .vocab         = */ vocab,
@@ -263,24 +263,24 @@ static struct llama_sampler * common_reasoning_budget_init_state(
     );
 }
 
-struct llama_sampler * common_reasoning_budget_init(
-        const struct llama_vocab        * vocab,
-        const std::vector<llama_tokens> & start_seqs,
-        const std::vector<llama_tokens> & end_seqs,
-        const llama_tokens              & forced_tokens,
+struct nano_sampler * common_reasoning_budget_init(
+        const struct nano_vocab        * vocab,
+        const std::vector<nano_tokens> & start_seqs,
+        const std::vector<nano_tokens> & end_seqs,
+        const nano_tokens              & forced_tokens,
         int32_t                           budget,
         common_reasoning_budget_state     initial_state) {
     return common_reasoning_budget_init_state(vocab, start_seqs, end_seqs, forced_tokens, budget, initial_state);
 }
 
-common_reasoning_budget_state common_reasoning_budget_get_state(const struct llama_sampler * smpl) {
+common_reasoning_budget_state common_reasoning_budget_get_state(const struct nano_sampler * smpl) {
     if (!smpl) {
         return REASONING_BUDGET_IDLE;
     }
     return ((const common_reasoning_budget_ctx *)smpl->ctx)->state;
 }
 
-const llama_tokens * common_reasoning_budget_get_end_match(const struct llama_sampler * smpl) {
+const nano_tokens * common_reasoning_budget_get_end_match(const struct nano_sampler * smpl) {
     if (!smpl) {
         return nullptr;
     }
@@ -293,7 +293,7 @@ const llama_tokens * common_reasoning_budget_get_end_match(const struct llama_sa
     return &ctx->end_matcher.seqs[ctx->end_match];
 }
 
-bool common_reasoning_budget_force(struct llama_sampler * smpl) {
+bool common_reasoning_budget_force(struct nano_sampler * smpl) {
     if (!smpl) {
         return false;
     }

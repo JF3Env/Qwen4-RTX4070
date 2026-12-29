@@ -129,7 +129,7 @@ when quoting a chat template. The parser can tell them apart when the builder
 knows the special tokens of the vocabulary, and the input carries the ids of
 the tokens that produced it.
 
-A `common_peg_tokens` table constructed from a `llama_vocab` registers every
+A `common_peg_tokens` table constructed from a `nano_vocab` registers every
 control and user-defined token. Pass it to the builder:
 
 ```cpp
@@ -242,7 +242,7 @@ should be limited and preferably hidden behind a `schema()` parser. In many
 cases, `until(delimiter)` or `until_one_of(delimiters)` is a better choice.
 
 Another limitation is that the PEG parser requires an unambiguous grammar. In
-contrast, the `llama-grammar` implementation can support ambiguous grammars,
+contrast, the `nano-grammar` implementation can support ambiguous grammars,
 though they are difficult to parse.
 
 ### Lazy Grammars

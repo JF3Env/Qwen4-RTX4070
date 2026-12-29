@@ -34,7 +34,7 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         throw std::invalid_argument("'input' is required");
     }
     if (!json_value(response_body, "previous_response_id", std::string{}).empty()) {
-        throw std::invalid_argument("llama.cpp does not support 'previous_response_id'.");
+        throw std::invalid_argument("nano-server does not support 'previous_response_id'.");
     }
 
     const json input_value = response_body.at("input");
@@ -116,7 +116,7 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
                             {"type", "image_url"},
                         });
                     } else if (type == "input_file") {
-                        throw std::invalid_argument("'input_file' is not supported by llamacpp at this moment");
+                        throw std::invalid_argument("'input_file' is not supported by nano-server at this moment");
                     } else {
                         throw std::invalid_argument("'type' must be one of 'input_text', 'input_image', or 'input_file'");
                     }
@@ -339,7 +339,7 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
         }
     }
 
-    // llama.cpp params (e.g. seed, min_p) go under extra_params and are merged into the converted body
+    // Nano Inference params (e.g. seed, min_p) go under extra_params and are merged into the converted body
     if (response_body.contains("extra_params")) {
         chatcmpl_body.erase("extra_params");
         if (response_body.at("extra_params").is_object()) {
@@ -357,10 +357,10 @@ json server_chat_convert_responses_to_chatcmpl(const json & response_body) {
 //
 // This is a claude message with a "cch=ef01a" attribute that breaks prefix caching.
 // The cch stamp is a whitebox end-to-end integrity hint. It's not meaningful as a
-// system prompt data, particularly to llama.cpp, but its presence means the prefix
+// system prompt data, particularly to Nano Inference, but its presence means the prefix
 // cache will not get past it: It changes on each request.
 //
-// Reference: https://github.com/ggml-org/llama.cpp/pull/21793
+// Reference: upstream PR #21793
 // Example header:
 // ```
 // x-anthropic-billing-header: cc_version=2.1.101.e51; cc_entrypoint=cli; cch=a5145;You are Claude Code, Anthropic's official CLI for Claude.
@@ -684,7 +684,7 @@ json server_chat_convert_anthropic_to_oai(const json & body) {
         }
     }
 
-    // llama.cpp params (e.g. seed, min_p) go under extra_params and are merged into the converted body
+    // Nano Inference params (e.g. seed, min_p) go under extra_params and are merged into the converted body
     if (body.contains("extra_params") && body.at("extra_params").is_object()) {
         for (const auto & [key, value] : body.at("extra_params").items()) {
             oai_body[key] = value;

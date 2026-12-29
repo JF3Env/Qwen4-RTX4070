@@ -1,7 +1,7 @@
 #include "server-slot-sched.h"
 
 #include "common.h"
-#include "llama.h"
+#include "nano.h"
 #include "log.h"
 
 #include <algorithm>
@@ -12,14 +12,14 @@
 // server_prompt
 //
 
-server_prompt_reuse server_prompt::get_reuse(int32_t n_prefix, bool has_new_tokens, int32_t n_swa, llama_pos pos_min) const {
+server_prompt_reuse server_prompt::get_reuse(int32_t n_prefix, bool has_new_tokens, int32_t n_swa, nano_pos pos_min) const {
     server_prompt_reuse res;
     res.n_past   = n_prefix;
     res.pos_next = tokens.pos_next(n_prefix);
 
     // the first evaluated token attends to the positions > pos_eval - n_swa, so a SWA state
     // starting at pos_eval - n_swa + 1 is enough, while a state without SWA must end before pos_eval
-    const llama_pos pos_eval = res.pos_next - (has_new_tokens ? 0 : 1);
+    const nano_pos pos_eval = res.pos_next - (has_new_tokens ? 0 : 1);
 
     // a state or a checkpoint is useful when its pos_min is below this threshold
     const auto pos_min_thold = std::max(0, n_swa > 0 ? pos_eval - n_swa + 2 : pos_eval);
@@ -217,7 +217,7 @@ bool server_prompt_cache::has_better(const server_prompt & prompt, const server_
     return find_better(prompt, tokens_new, lcp, f_keep) != states.cend();
 }
 
-bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
+bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, nano_context * ctx_tgt, nano_context * ctx_dft, int32_t id_slot) {
     int lcp_best = 0;
     float f_keep_best = -1.0f;
     auto it_found = find_better(prompt, tokens_new, lcp_best, f_keep_best);
@@ -239,7 +239,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
             const auto & data = it_best->data.main;
 
             const size_t size = data.size();
-            const size_t n = llama_state_seq_set_data_ext(ctx_tgt, data.data(), size, id_slot, 0);
+            const size_t n = nano_state_seq_set_data_ext(ctx_tgt, data.data(), size, id_slot, 0);
             if (n != size) {
                 SRV_ERR("failed to restore state with size %zu\n", size);
 
@@ -252,7 +252,7 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
 
             if (ctx_dft) {
                 const size_t size = data.size();
-                const size_t n = llama_state_seq_set_data_ext(ctx_dft, data.data(), size, id_slot, 0);
+                const size_t n = nano_state_seq_set_data_ext(ctx_dft, data.data(), size, id_slot, 0);
                 if (n != size) {
                     SRV_WRN("failed to restore state with size %zu\n", size);
 

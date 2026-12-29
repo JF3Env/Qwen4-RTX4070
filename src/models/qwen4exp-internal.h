@@ -1,9 +1,9 @@
 #pragma once
 
 #include "models.h"
-#include "llama-impl.h"
-#include "llama-memory-hybrid-idx.h"
-#include "llama-memory-recurrent.h"
+#include "nano-impl.h"
+#include "nano-memory-hybrid-idx.h"
+#include "nano-memory-recurrent.h"
 
 #include <algorithm>
 #include <cinttypes>

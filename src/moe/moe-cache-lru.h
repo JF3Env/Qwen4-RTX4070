@@ -1,14 +1,14 @@
 #pragma once
 
-#include "llama-moe-cache.h"
+#include "nano-moe-cache.h"
 
-#include "llama-ext.h"
-#include "llama-graph.h"
-#include "llama-impl.h"
-#include "llama-memory.h"
-#include "llama-memory-hybrid-idx.h"
-#include "llama-mmap.h"
-#include "llama-model.h"
+#include "nano-ext.h"
+#include "nano-graph.h"
+#include "nano-impl.h"
+#include "nano-memory.h"
+#include "nano-memory-hybrid-idx.h"
+#include "nano-mmap.h"
+#include "nano-model.h"
 
 #include "ggml.h"
 #include "ggml-cpp.h"
@@ -405,10 +405,10 @@ struct moe_cache_lru {
     }
 };
 
-using llama_moe_cache_scales = std::array<ggml_tensor *, LLAMA_MOE_CACHE_SCALE_COUNT>;
+using nano_moe_cache_scales = std::array<ggml_tensor *, NANO_MOE_CACHE_SCALE_COUNT>;
 
 // gate, up, down or gate_up, down
-static inline std::vector<ggml_tensor *> llama_moe_cache_layer_experts(const llama_layer & layer, const llama_weight_scales * ws = nullptr, std::vector<llama_moe_cache_scales> * scales = nullptr) {
+static inline std::vector<ggml_tensor *> nano_moe_cache_layer_experts(const nano_layer & layer, const nano_weight_scales * ws = nullptr, std::vector<nano_moe_cache_scales> * scales = nullptr) {
     std::vector<ggml_tensor *> res;
     for (ggml_tensor * t : { layer.ffn_gate_up_exps, layer.ffn_gate_exps, layer.ffn_up_exps, layer.ffn_down_exps }) {
         if (t != nullptr) {
@@ -421,7 +421,7 @@ static inline std::vector<ggml_tensor *> llama_moe_cache_layer_experts(const lla
     return res;
 }
 
-static inline bool llama_moe_cache_same_layout(const std::vector<ggml_tensor *> & a, const std::vector<ggml_tensor *> & b) {
+static inline bool nano_moe_cache_same_layout(const std::vector<ggml_tensor *> & a, const std::vector<ggml_tensor *> & b) {
     if (a.size() != b.size()) {
         return false;
     }
@@ -434,7 +434,7 @@ static inline bool llama_moe_cache_same_layout(const std::vector<ggml_tensor *> 
 }
 
 // the CPU extra buffer types hold a repacked layout that cannot be read back
-static inline bool llama_moe_cache_is_cpu_extra_buft(ggml_backend_buffer_type_t buft) {
+static inline bool nano_moe_cache_is_cpu_extra_buft(ggml_backend_buffer_type_t buft) {
     ggml_backend_dev_t cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if (cpu_dev == nullptr) {
         return false;
@@ -449,7 +449,7 @@ static inline bool llama_moe_cache_is_cpu_extra_buft(ggml_backend_buffer_type_t 
 }
 
 // weights in CPU memory: host weights are uploaded from their data, the others are read with ggml_backend_tensor_get
-static inline bool llama_moe_cache_is_cpu_weight(const ggml_tensor * t) {
+static inline bool nano_moe_cache_is_cpu_weight(const ggml_tensor * t) {
     if (t->buffer == nullptr || ggml_backend_buffer_get_usage(t->buffer) != GGML_BACKEND_BUFFER_USAGE_WEIGHTS) {
         return false;
     }
@@ -458,33 +458,33 @@ static inline bool llama_moe_cache_is_cpu_weight(const ggml_tensor * t) {
     }
     ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(t->buffer);
     ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft);
-    return (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) && !llama_moe_cache_is_cpu_extra_buft(buft);
+    return (dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) && !nano_moe_cache_is_cpu_extra_buft(buft);
 }
 
 // the scheduler only reads host weights, so the experts of other CPU buffers can only be read from the cache
-static inline bool llama_moe_cache_needs_cache(const ggml_tensor * t) {
-    return t != nullptr && llama_moe_cache_is_cpu_weight(t) && !ggml_backend_buffer_is_host(t->buffer);
+static inline bool nano_moe_cache_needs_cache(const ggml_tensor * t) {
+    return t != nullptr && nano_moe_cache_is_cpu_weight(t) && !ggml_backend_buffer_is_host(t->buffer);
 }
 
 // copy of the graph of t in ctx: the tensors in map are replaced, the host weights are kept, nullptr if the graph has any other leaf
-static inline ggml_tensor * llama_moe_cache_copy_graph(ggml_context * ctx, ggml_tensor * t, std::unordered_map<const ggml_tensor *, ggml_tensor *> & map) {
+static inline ggml_tensor * nano_moe_cache_copy_graph(ggml_context * ctx, ggml_tensor * t, std::unordered_map<const ggml_tensor *, ggml_tensor *> & map) {
     const auto it = map.find(t);
     if (it != map.end()) {
         return it->second;
     }
     if (t->op == GGML_OP_NONE && t->view_src == nullptr) {
-        return llama_moe_cache_is_cpu_weight(t) && ggml_backend_buffer_is_host(t->buffer) ? t : nullptr;
+        return nano_moe_cache_is_cpu_weight(t) && ggml_backend_buffer_is_host(t->buffer) ? t : nullptr;
     }
 
     // the sources first: the nodes of the copy are allocated in the order of the context
     ggml_tensor * src[GGML_MAX_SRC] = {};
     for (int j = 0; j < GGML_MAX_SRC; ++j) {
-        if (t->src[j] != nullptr && (src[j] = llama_moe_cache_copy_graph(ctx, t->src[j], map)) == nullptr) {
+        if (t->src[j] != nullptr && (src[j] = nano_moe_cache_copy_graph(ctx, t->src[j], map)) == nullptr) {
             return nullptr;
         }
     }
     ggml_tensor * view_src = nullptr;
-    if (t->view_src != nullptr && (view_src = llama_moe_cache_copy_graph(ctx, t->view_src, map)) == nullptr) {
+    if (t->view_src != nullptr && (view_src = nano_moe_cache_copy_graph(ctx, t->view_src, map)) == nullptr) {
         return nullptr;
     }
 
@@ -504,7 +504,7 @@ static inline ggml_tensor * llama_moe_cache_copy_graph(ggml_context * ctx, ggml_
 }
 
 // memory the page cache of the model files can use: MemAvailable, or less under a cgroup memory limit, 0 if unknown
-static inline size_t llama_moe_cache_mem_available() {
+static inline size_t nano_moe_cache_mem_available() {
 #if defined(__linux__)
     size_t avail = 0;
     {
@@ -594,7 +594,7 @@ struct moe_cache_reader {
         const uint8_t * addr;
         size_t size;
         size_t align;
-        std::unique_ptr<llama_file> f;
+        std::unique_ptr<nano_file> f;
         native_file fd;
     };
 
@@ -641,21 +641,21 @@ struct moe_cache_reader {
     size_t n_taken = 0;
     bool   stop    = false;
 
-    moe_cache_reader(const llama_model & model, const std::vector<ggml_backend_t> & backends) {
+    moe_cache_reader(const nano_model & model, const std::vector<ggml_backend_t> & backends) {
 #if defined(__linux__) || defined(_WIN32)
         size_t align_max = 1;
         for (const auto & m : model.get_mappings()) {
-            auto f = std::make_unique<llama_file>(m.path.c_str(), "rb", true);
+            auto f = std::make_unique<nano_file>(m.path.c_str(), "rb", true);
             const size_t align  = f->read_alignment();
             const bool   direct = f->has_direct_io();
             if (!direct || f->size() != m.size || align == 0 || (align & (align - 1)) != 0 || align > slot_size) {
-                LLAMA_LOG_WARN("%s: no direct I/O for %s, its experts are read through mmap\n", __func__, m.path.c_str());
+                NANO_LOG_WARN("%s: no direct I/O for %s, its experts are read through mmap\n", __func__, m.path.c_str());
                 continue;
             }
 #ifdef _WIN32
             const HANDLE fd = ReOpenFile((HANDLE) _get_osfhandle(f->file_id()), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED);
             if (fd == INVALID_HANDLE_VALUE) {
-                LLAMA_LOG_WARN("%s: no direct I/O for %s, its experts are read through mmap\n", __func__, m.path.c_str());
+                NANO_LOG_WARN("%s: no direct I/O for %s, its experts are read through mmap\n", __func__, m.path.c_str());
                 continue;
             }
 #else
@@ -665,7 +665,7 @@ struct moe_cache_reader {
             files.push_back({ (const uint8_t *) m.addr, m.size, align, std::move(f), fd });
         }
         if (files.empty()) {
-            LLAMA_LOG_WARN("%s: the experts are not mmap'd from the model files, direct I/O is not used\n", __func__);
+            NANO_LOG_WARN("%s: the experts are not mmap'd from the model files, direct I/O is not used\n", __func__);
             return;
         }
         for (ggml_backend_t backend : backends) {
@@ -678,7 +678,7 @@ struct moe_cache_reader {
                 base = (uint8_t *) GGML_PAD((uintptr_t) base, align_max);
             }
             if (base == nullptr || (uintptr_t) base % align_max != 0) {
-                LLAMA_LOG_WARN("%s: no pinned buffer for %s, its experts are read through mmap\n", __func__, ggml_backend_name(backend));
+                NANO_LOG_WARN("%s: no pinned buffer for %s, its experts are read through mmap\n", __func__, ggml_backend_name(backend));
                 continue;
             }
             stage & st = stages[backend];
@@ -690,12 +690,12 @@ struct moe_cache_reader {
         for (int32_t i = 0; i < n_threads; ++i) {
             workers.emplace_back([this] { worker(); });
         }
-        LLAMA_LOG_INFO("%s: reading the uploaded experts with direct I/O, %d threads, %d pinned slots of %zu MiB per device\n", __func__, n_threads, n_slots, slot_size/1024/1024);
+        NANO_LOG_INFO("%s: reading the uploaded experts with direct I/O, %d threads, %d pinned slots of %zu MiB per device\n", __func__, n_threads, n_slots, slot_size/1024/1024);
 #else
         GGML_UNUSED(model);
         GGML_UNUSED(backends);
         GGML_UNUSED(n_slots);
-        LLAMA_LOG_WARN("%s: direct I/O is not supported on this platform, the experts are read through mmap\n", __func__);
+        NANO_LOG_WARN("%s: direct I/O is not supported on this platform, the experts are read through mmap\n", __func__);
 #endif
     }
 
@@ -860,7 +860,7 @@ struct moe_cache_reader {
                 std::unique_lock<std::mutex> lock(mutex);
                 cv_done.wait(lock, [&] { return state[i] != 0; });
                 if (state[i] == 2 && ok) {
-                    LLAMA_LOG_WARN("%s: direct I/O read failed, reading the experts through mmap from now on\n", __func__);
+                    NANO_LOG_WARN("%s: direct I/O read failed, reading the experts through mmap from now on\n", __func__);
                     ok = false;
                 }
             }
@@ -934,9 +934,9 @@ struct moe_cache_pins {
 
     // with -lm auto (unless --no-host), page-lock the mmap'd data of these weights in place for faster uploads, up to half of the RAM minus 4 GiB (divided among GPUs on Windows)
     // returns the bytes newly pinned by this call
-    size_t pin(const llama_model & model, ggml_backend_reg_t reg, const std::vector<const ggml_tensor *> & weights, const std::vector<llama_model::mapping> & mappings) {
+    size_t pin(const nano_model & model, ggml_backend_reg_t reg, const std::vector<const ggml_tensor *> & weights, const std::vector<nano_model::mapping> & mappings) {
         // -lm mmap and --no-host keep the weights pageable
-        if (model.load_mode() != LLAMA_LOAD_MODE_AUTO || model.no_host() || mappings.empty()) {
+        if (model.load_mode() != NANO_LOAD_MODE_AUTO || model.no_host() || mappings.empty()) {
             return 0;
         }
 
@@ -1012,7 +1012,7 @@ struct moe_cache_pins {
                 break;
             }
             if (n_pinned == 0 && ranges.size() > 1) {
-                LLAMA_LOG_INFO("%s: pinning %.2f MiB of mmap'd weights in place...\n", __func__, std::min(n_bytes, rem)/1024.0/1024.0);
+                NANO_LOG_INFO("%s: pinning %.2f MiB of mmap'd weights in place...\n", __func__, std::min(n_bytes, rem)/1024.0/1024.0);
             }
             const auto key = std::make_pair(reg, ptr);
             tab.entries.emplace(key, entry{ size, 1, unpin_fn });
@@ -1024,9 +1024,9 @@ struct moe_cache_pins {
 
         // nothing is logged when nothing is pinned: registration is disabled or failed, or the first weight is over the budget
         if (n_pinned == n_bytes) {
-            LLAMA_LOG_INFO("%s: pinned %.2f MiB of mmap'd weights in place, -lm mmap does not pin them\n", __func__, n_pinned/1024.0/1024.0);
+            NANO_LOG_INFO("%s: pinned %.2f MiB of mmap'd weights in place, -lm mmap does not pin them\n", __func__, n_pinned/1024.0/1024.0);
         } else if (n_pinned > 0) {
-            LLAMA_LOG_WARN("%s: pinned %.2f of %.2f MiB of mmap'd weights, uploads from the others are slower\n", __func__, n_pinned/1024.0/1024.0, n_bytes/1024.0/1024.0);
+            NANO_LOG_WARN("%s: pinned %.2f of %.2f MiB of mmap'd weights, uploads from the others are slower\n", __func__, n_pinned/1024.0/1024.0, n_bytes/1024.0/1024.0);
         }
         return n_pinned;
     }

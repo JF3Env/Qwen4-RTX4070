@@ -1,10 +1,10 @@
 #include "models.h"
 
-#include "llama-impl.h"
-#include "llama-kv-cache.h"
-#include "llama-kv-cache-iswa.h"
+#include "nano-impl.h"
+#include "nano-kv-cache.h"
+#include "nano-kv-cache-iswa.h"
 
-void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
+void nano_model_dflash::load_arch_hparams(nano_model_loader & ml) {
     ml.get_key(LLM_KV_EMBEDDING_SCALE,       hparams.f_embedding_scale,  false);
     ml.get_key(LLM_KV_ATTENTION_SCALE,       hparams.f_attention_scale,  false);
     ml.get_key(LLM_KV_ATTENTION_VALUE_SCALE, hparams.f_attn_value_scale, false);
@@ -55,10 +55,10 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
         layers_str += std::to_string(id);
         sep = ", ";
     }
-    LLAMA_LOG_INFO("%s: DFlash2 extract_layers = [%s]\n", __func__, layers_str.c_str());
+    NANO_LOG_INFO("%s: DFlash2 extract_layers = [%s]\n", __func__, layers_str.c_str());
 
     if (ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW, hparams.n_swa, false) && hparams.n_swa > 0) {
-        hparams.swa_type = LLAMA_SWA_TYPE_STANDARD;
+        hparams.swa_type = NANO_SWA_TYPE_STANDARD;
         ml.get_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, hparams.is_swa_impl);
         hparams.rope_freq_base_train_swa  = hparams.rope_freq_base_train;
         hparams.rope_freq_scale_train_swa = hparams.rope_freq_scale_train;
@@ -69,8 +69,8 @@ void llama_model_dflash::load_arch_hparams(llama_model_loader & ml) {
     type = LLM_TYPE_UNKNOWN;
 }
 
-void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
-    LLAMA_LOAD_LOCALS;
+void nano_model_dflash::load_arch_tensors(nano_model_loader &) {
+    NANO_LOAD_LOCALS;
 
     const int64_t n_embd_inp = hparams.n_embd_inp_enc();
     const int64_t rank       = hparams.dflash_selector_rank;
@@ -122,12 +122,12 @@ void llama_model_dflash::load_arch_tensors(llama_model_loader &) {
         layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), { n_embd, n_ff }, 0);
     }
 
-    LLAMA_LOG_INFO("%s: DFlash2 conv kernel = %u, group = %u, selector rank = %u, top-k = %u\n", __func__,
+    NANO_LOG_INFO("%s: DFlash2 conv kernel = %u, group = %u, selector rank = %u, top-k = %u\n", __func__,
             hparams.dflash_conv_kernel_size, hparams.dflash_conv_group_size,
             hparams.dflash_selector_rank, hparams.dflash_selector_top_k);
 }
 
-uint32_t llama_model_dflash::graph_nodes_per_tensor() const {
+uint32_t nano_model_dflash::graph_nodes_per_tensor() const {
     return 12u * std::max<uint32_t>(1u, hparams.dflash_block_size / 8u);
 }
 
@@ -158,22 +158,22 @@ static ggml_tensor * build_inp_target_features(llm_graph_context & g, llm_graph_
     return inp.embd;
 }
 
-ggml_tensor * llama_model_dflash::get_tok_embd(const llm_graph_context & g, const llama_model & model) {
+ggml_tensor * nano_model_dflash::get_tok_embd(const llm_graph_context & g, const nano_model & model) {
     if (model.tok_embd) {
         return model.tok_embd;
     }
     GGML_ASSERT(g.cparams.ctx_other != nullptr);
-    const auto * model_other = llama_get_model(g.cparams.ctx_other);
+    const auto * model_other = nano_get_model(g.cparams.ctx_other);
     GGML_ASSERT(model_other->tok_embd != nullptr && "DFlash2 draft requires target token embeddings");
     return model_other->tok_embd;
 }
 
-ggml_tensor * llama_model_dflash::get_lm_head(const llm_graph_context & g, const llama_model & model) {
+ggml_tensor * nano_model_dflash::get_lm_head(const llm_graph_context & g, const nano_model & model) {
     if (model.output) {
         return model.output;
     }
     GGML_ASSERT(g.cparams.ctx_other != nullptr);
-    const auto * model_other = llama_get_model(g.cparams.ctx_other);
+    const auto * model_other = nano_get_model(g.cparams.ctx_other);
 
     if (model_other->output_draft != nullptr && model_other->output_draft_map_dev != nullptr &&
         model_other->vocab.n_tokens() == model.vocab.n_tokens()) {
@@ -184,7 +184,7 @@ ggml_tensor * llama_model_dflash::get_lm_head(const llm_graph_context & g, const
     return model_other->output;
 }
 
-ggml_tensor * llama_model_dflash::build_dflash2_conv(
+ggml_tensor * nano_model_dflash::build_dflash2_conv(
         llm_graph_context & g,
         ggml_tensor * hidden,
         ggml_tensor * dynamic,
@@ -254,7 +254,7 @@ ggml_tensor * llama_model_dflash::build_dflash2_conv(
     return result;
 }
 
-static void build_dflash2_selector(llm_graph_context & g, const llama_model & model, ggml_tensor * tokens) {
+static void build_dflash2_selector(llm_graph_context & g, const nano_model & model, ggml_tensor * tokens) {
     ggml_context * ctx0 = g.ctx0;
     auto         & res  = g.res;
 
@@ -282,7 +282,7 @@ static void build_dflash2_selector(llm_graph_context & g, const llama_model & mo
     ggml_build_forward_expand(g.gf, unary);
     if (res->t_logits->ne[0] < (int64_t) model.vocab.n_tokens()) {
         GGML_ASSERT(g.cparams.ctx_other != nullptr);
-        const auto * model_other = llama_get_model(g.cparams.ctx_other);
+        const auto * model_other = nano_get_model(g.cparams.ctx_other);
         GGML_ASSERT(model_other != nullptr && model_other->output_draft_map_dev != nullptr);
         ggml_tensor * map_rows = model_other->output_draft_map_dev;
         ggml_tensor * flat_ids = ggml_reshape_1d(ctx0, candidates, top_k * n_tokens);
@@ -365,12 +365,12 @@ static void build_dflash2_selector(llm_graph_context & g, const llama_model & mo
     ggml_build_forward_expand(g.gf, packed);
 }
 
-llama_model_dflash::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
+nano_model_dflash::graph::graph(const llm_graph_params & params) : llm_graph_context(params) {
     n_embd_head = hparams.n_embd_head_v();
     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
 
     inp_pos  = build_inp_pos();
-    use_iswa = hparams.swa_type != LLAMA_SWA_TYPE_NONE;
+    use_iswa = hparams.swa_type != NANO_SWA_TYPE_NONE;
     if (use_iswa) {
         inp_attn_iswa = build_attn_inp_kv_iswa();
     } else {
@@ -391,7 +391,7 @@ llama_model_dflash::graph::graph(const llm_graph_params & params) : llm_graph_co
     build_dflash2_selector(*this, model, inp_tokens);
 }
 
-ggml_tensor * llama_model_dflash::graph::build_rope(ggml_tensor * cur, ggml_tensor * pos, int il) {
+ggml_tensor * nano_model_dflash::graph::build_rope(ggml_tensor * cur, ggml_tensor * pos, int il) {
     if (!hparams.has_rope(il)) {
         return cur;
     }
@@ -405,7 +405,7 @@ ggml_tensor * llama_model_dflash::graph::build_rope(ggml_tensor * cur, ggml_tens
                 ext_factor, attn_factor, beta_fast, beta_slow);
 }
 
-void llama_model_dflash::graph::store_inject_kv(ggml_tensor * Kcur, ggml_tensor * Vcur, int il) {
+void nano_model_dflash::graph::store_inject_kv(ggml_tensor * Kcur, ggml_tensor * Vcur, int il) {
     if (use_iswa) {
         const bool    is_swa = hparams.is_swa(il);
         const auto  * kv     = is_swa ? inp_attn_iswa->mctx->get_swa() : inp_attn_iswa->mctx->get_base();
@@ -414,26 +414,26 @@ void llama_model_dflash::graph::store_inject_kv(ggml_tensor * Kcur, ggml_tensor 
         ggml_tensor * k_rot  = is_swa ? inp_attn_iswa->self_k_rot_swa[il] : inp_attn_iswa->self_k_rot[il];
         ggml_tensor * v_rot  = is_swa ? inp_attn_iswa->self_v_rot_swa[il] : inp_attn_iswa->self_v_rot[il];
         if (k_rot) {
-            Kcur = llama_mul_mat_hadamard(ctx0, Kcur, k_rot);
+            Kcur = nano_mul_mat_hadamard(ctx0, Kcur, k_rot);
         }
         if (v_rot) {
-            Vcur = llama_mul_mat_hadamard(ctx0, Vcur, v_rot);
+            Vcur = nano_mul_mat_hadamard(ctx0, Vcur, v_rot);
         }
         ggml_build_forward_expand(gf, kv->cpy_k(ctx0, Kcur, k_idxs, il));
         ggml_build_forward_expand(gf, kv->cpy_v(ctx0, Vcur, v_idxs, il));
     } else {
         if (inp_attn->self_k_rot[il]) {
-            Kcur = llama_mul_mat_hadamard(ctx0, Kcur, inp_attn->self_k_rot[il]);
+            Kcur = nano_mul_mat_hadamard(ctx0, Kcur, inp_attn->self_k_rot[il]);
         }
         if (inp_attn->self_v_rot[il]) {
-            Vcur = llama_mul_mat_hadamard(ctx0, Vcur, inp_attn->self_v_rot[il]);
+            Vcur = nano_mul_mat_hadamard(ctx0, Vcur, inp_attn->self_v_rot[il]);
         }
         ggml_build_forward_expand(gf, inp_attn->mctx->cpy_k(ctx0, Kcur, inp_attn->get_k_idxs(), il));
         ggml_build_forward_expand(gf, inp_attn->mctx->cpy_v(ctx0, Vcur, inp_attn->get_v_idxs(), il));
     }
 }
 
-ggml_tensor * llama_model_dflash::graph::build_inject() {
+ggml_tensor * nano_model_dflash::graph::build_inject() {
     const int64_t n_embd_inp = hparams.n_embd_inp_enc();
     auto inp = std::make_unique<llm_graph_input_embd>(n_embd_inp);
     ggml_tensor * inp_target = build_inp_target_features(*this, *inp, n_embd_inp);
@@ -463,7 +463,7 @@ ggml_tensor * llama_model_dflash::graph::build_inject() {
     return inp_g;
 }
 
-ggml_tensor * llama_model_dflash::graph::build_inp_tokens() {
+ggml_tensor * nano_model_dflash::graph::build_inp_tokens() {
     ggml_tensor * inp_tokens = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_tokens);
     ggml_set_input(inp_tokens);
     res->t_inp_tokens = inp_tokens;
@@ -475,7 +475,7 @@ ggml_tensor * llama_model_dflash::graph::build_inp_tokens() {
     return inp_tokens;
 }
 
-ggml_tensor * llama_model_dflash::graph::build_layers(ggml_tensor * inp_tokens) {
+ggml_tensor * nano_model_dflash::graph::build_layers(ggml_tensor * inp_tokens) {
     const float kq_scale = hparams.f_attention_scale != 0.0f ? hparams.f_attention_scale : 1.0f / sqrtf(float(n_embd_head));
 
     ggml_tensor * inpL = ggml_get_rows(ctx0, get_tok_embd(*this, model), inp_tokens);
@@ -557,7 +557,7 @@ ggml_tensor * llama_model_dflash::graph::build_layers(ggml_tensor * inp_tokens) 
     return cur;
 }
 
-ggml_tensor * llama_model_dflash::graph::build_logits(ggml_tensor * cur) {
+ggml_tensor * nano_model_dflash::graph::build_logits(ggml_tensor * cur) {
     auto * output = get_lm_head(*this, model);
     cur = build_mm(output, cur);
 
@@ -579,6 +579,6 @@ ggml_tensor * llama_model_dflash::graph::build_logits(ggml_tensor * cur) {
     return cur;
 }
 
-std::unique_ptr<llm_graph_context> llama_model_dflash::build_arch_graph(const llm_graph_params & params) const {
+std::unique_ptr<llm_graph_context> nano_model_dflash::build_arch_graph(const llm_graph_params & params) const {
     return std::make_unique<graph>(params);
 }

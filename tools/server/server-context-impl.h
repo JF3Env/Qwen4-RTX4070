@@ -10,9 +10,9 @@ public:
     // only use these pointers outside of this class:
     //  - when not in sleeping state
     //  - and, with thread-safe APIs (e.g., tokenizer calls)
-    llama_model * model_tgt = nullptr;
+    nano_model * model_tgt = nullptr;
 
-    const llama_vocab * vocab = nullptr;
+    const nano_vocab * vocab = nullptr;
 
     server_queue    queue_tasks;
     server_response queue_results;
@@ -45,16 +45,16 @@ private:
     common_params params_base;
 
     // note: keep these alive - they determine the lifetime of the model, context, etc.
-    common_init_result_ptr llama_init;
+    common_init_result_ptr nano_init;
 
-    llama_context * ctx_tgt = nullptr;
+    nano_context * ctx_tgt = nullptr;
 
-    bool logits_on_demand = false; // see llama_set_logits_on_demand()
+    bool logits_on_demand = false; // see nano_set_logits_on_demand()
 
     server_batch batch;
 
-    llama_model   * model_dft = nullptr;
-    llama_context * ctx_dft   = nullptr;
+    nano_model   * model_dft = nullptr;
+    nano_context * ctx_dft   = nullptr;
 
     common_speculative_init_result_ptr spec_init;
 
@@ -64,8 +64,8 @@ private:
 
     // true if one of the contexts cannot take back n_draft tokens, then both go back to the checkpoint
     bool needs_spec_ckpt(size_t n_draft) const {
-        const auto needs_ckpt = [&](const llama_context * ctx, common_context_seq_rm_type type) {
-            return type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL || (type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_draft > llama_n_rs_seq(ctx));
+        const auto needs_ckpt = [&](const nano_context * ctx, common_context_seq_rm_type type) {
+            return type == COMMON_CONTEXT_SEQ_RM_TYPE_FULL || (type == COMMON_CONTEXT_SEQ_RM_TYPE_RS && n_draft > nano_n_rs_seq(ctx));
         };
         return needs_ckpt(ctx_tgt, ctx_tgt_seq_rm_type) || (ctx_dft != nullptr && needs_ckpt(ctx_dft, ctx_dft_seq_rm_type));
     }
@@ -82,7 +82,7 @@ private:
 
     int32_t n_ctx; // total context for all clients / slots
 
-    // set to llama_model_n_swa(model)
+    // set to nano_model_n_swa(model)
     // if swa_full is enabled, this is set to 0 to simulate a non-SWA model
     int32_t n_swa;
 
@@ -92,9 +92,9 @@ private:
     // slots / clients
     std::vector<server_slot> slots;
 
-    int trace = 0;        // env: LLAMA_TRACE
-    int slots_debug = 0;  // env: LLAMA_SERVER_SLOTS_DEBUG
-    int slots_n_diff = 0; // env: LLAMA_SERVER_SLOTS_N_DIFF
+    int trace = 0;        // env: NANO_TRACE
+    int slots_debug = 0;  // env: NANO_SERVER_SLOTS_DEBUG
+    int slots_n_diff = 0; // env: NANO_SERVER_SLOTS_N_DIFF
 
     int n_empty_consecutive = 0;
 
@@ -105,7 +105,7 @@ private:
 
     server_metrics metrics;
 
-    // queued prompt stats - llama_decode() is async, so the timing is only valid after a sync
+    // queued prompt stats - nano_decode() is async, so the timing is only valid after a sync
     // note: kept out of server_metrics, which is copied as-is into the task result
     int64_t  t_decode_start  = 0; // start of the last submitted decode
     int64_t  t_prompt_start  = 0; // start of the oldest queued prompt decode
@@ -148,7 +148,7 @@ private:
 
     std::vector<server_slot *> get_free_slots(size_t n_slots_needed, int exclude_id_slot);
     bool launch_slots_with_parent_task(server_slot & parent_slot, std::vector<server_slot *> & child_slots, server_task && parent_task);
-    void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max);
+    void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, nano_pos pos_min, nano_pos pos_max);
 
     static bool ckpt_read(std::ifstream & ifs, void * dst, size_t size, size_t & n_read);
     template <typename Buf>
@@ -185,13 +185,13 @@ private:
 
     // context size of a single slot, capped by --kv-unified-per-slot and by the training context of the model
     int n_ctx_slot() const {
-        int res = llama_n_ctx_seq(ctx_tgt);
+        int res = nano_n_ctx_seq(ctx_tgt);
 
         if (params_base.kv_unified_per_slot > 0) {
             res = std::min(res, params_base.kv_unified_per_slot);
         }
 
-        return std::min(res, llama_model_n_ctx_train(model_tgt));
+        return std::min(res, nano_model_n_ctx_train(model_tgt));
     }
 
     server_response_reader get_response_reader() {
@@ -282,7 +282,7 @@ private:
             return;
         }
 
-        llama_synchronize(ctx_tgt);
+        nano_synchronize(ctx_tgt);
         metrics_flush_prompt();
     }
 

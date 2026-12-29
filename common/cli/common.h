@@ -2,10 +2,10 @@
 
 #pragma once
 
-#include "llama-cpp.h"
+#include "nano-cpp.h"
 
 #include "ggml.h"
-#include "llama.h"
+#include "nano.h"
 
 #include <array>
 #include <list>
@@ -52,7 +52,7 @@ struct common_time_meas {
     int64_t & t_acc;
 };
 
-using llama_tokens = std::vector<llama_token>;
+using nano_tokens = std::vector<nano_token>;
 
 //
 // CPU utils
@@ -74,12 +74,12 @@ int32_t common_cpu_get_num_math();
 // Common params
 //
 
-enum llama_example {
-    LLAMA_EXAMPLE_COMMON,
-    LLAMA_EXAMPLE_SERVER,
-    LLAMA_EXAMPLE_PERPLEXITY,
+enum nano_example {
+    NANO_EXAMPLE_COMMON,
+    NANO_EXAMPLE_SERVER,
+    NANO_EXAMPLE_PERPLEXITY,
 
-    LLAMA_EXAMPLE_COUNT,
+    NANO_EXAMPLE_COUNT,
 };
 
 enum common_sampler_type {
@@ -120,7 +120,7 @@ enum common_grammar_trigger_type {
 struct common_grammar_trigger {
     common_grammar_trigger_type type;
     std::string value;
-    llama_token token = LLAMA_TOKEN_NULL;
+    nano_token token = NANO_TOKEN_NULL;
 };
 
 enum common_params_sampling_config : uint64_t {
@@ -183,7 +183,7 @@ inline bool common_grammar_needs_prefill(const common_grammar & g) {
 
 // sampling parameters
 struct common_params_sampling {
-    uint32_t seed = LLAMA_DEFAULT_SEED; // the seed used to initialize llama_sampler
+    uint32_t seed = NANO_DEFAULT_SEED; // the seed used to initialize nano_sampler
 
     int32_t n_prev             = 64;     // number of previous tokens to remember
     int32_t n_probs            = 0;      // if greater than 0, output the probabilities of top n_probs tokens.
@@ -234,10 +234,10 @@ struct common_params_sampling {
     bool                                grammar_lazy = false;
     std::vector<common_grammar_trigger> grammar_triggers; // optional triggers (for lazy grammars)
     std::string                         json_schema;      // schema the output-format grammar was built from, applied through the chat template
-    std::set<llama_token>               preserved_tokens;
+    std::set<nano_token>               preserved_tokens;
 
-    std::vector<llama_logit_bias> logit_bias;     // logit biases to apply
-    std::vector<llama_logit_bias> logit_bias_eog; // pre-calculated logit biases for EOG tokens
+    std::vector<nano_logit_bias> logit_bias;     // logit biases to apply
+    std::vector<nano_logit_bias> logit_bias_eog; // pre-calculated logit biases for EOG tokens
 
     // The assistant generation prompt already prefilled into the prompt.
     // Fed to the grammar sampler (to advance past pre-existing tokens) and used
@@ -248,9 +248,9 @@ struct common_params_sampling {
     // reasoning budget sampler parameters
     // these are populated by the server/CLI based on chat template params
     int32_t                   reasoning_budget_tokens   = -1;  // -1 = disabled, >= 0 = token budget
-    std::vector<llama_token>  reasoning_budget_start;          // start tag token sequence
-    std::vector<llama_tokens> reasoning_budget_end;            // end tag token sequences; the first tag is used as the forcing sequence
-    std::vector<llama_token>  reasoning_budget_forced;         // forced sequence (message + first end tag)
+    std::vector<nano_token>  reasoning_budget_start;          // start tag token sequence
+    std::vector<nano_tokens> reasoning_budget_end;            // end tag token sequences; the first tag is used as the forcing sequence
+    std::vector<nano_token>  reasoning_budget_forced;         // forced sequence (message + first end tag)
     std::string               reasoning_budget_message;        // message injected before end tag when budget exhausted
     bool                      reasoning_control = false;       // create the budget sampler on demand so reasoning can be ended at runtime
 
@@ -301,8 +301,8 @@ struct common_params_speculative_draft {
 
     common_params_model mparams;
 
-    llama_context * ctx_tgt = nullptr;
-    llama_context * ctx_dft = nullptr;
+    nano_context * ctx_tgt = nullptr;
+    nano_context * ctx_dft = nullptr;
 
     // set before the target model is loaded by a program that creates the draft context with common_speculative_init_from_params:
     // that context has the target context as its ctx_other and can use its compute buffers, which --fit then counts once
@@ -320,7 +320,7 @@ struct common_params_speculative_draft {
 
     std::vector<ggml_backend_dev_t> devices; // devices to use for offloading
 
-    std::vector<llama_model_tensor_buft_override> tensor_buft_overrides;
+    std::vector<nano_model_tensor_buft_override> tensor_buft_overrides;
 };
 
 struct common_params_speculative {
@@ -372,7 +372,7 @@ enum common_reasoning_format {
     COMMON_REASONING_FORMAT_DEEPSEEK,        // Extract thinking tag contents and return as `message.reasoning_content`, including in streaming deltas.
     // do not extend this enum unless you absolutely have to
     // in most cases, use COMMON_REASONING_FORMAT_AUTO
-    // see: https://github.com/ggml-org/llama.cpp/pull/15408
+    // see: upstream PR #15408
 };
 
 struct common_params {
@@ -400,10 +400,10 @@ struct common_params {
     int32_t main_gpu           = 0;     // the GPU that is used for scratch and small tensors
     float   tensor_split[128]  = {0};   // how split tensors should be distributed across GPUs
 
-    enum llama_split_mode split_mode = LLAMA_SPLIT_MODE_LAYER; // how to split the model across GPUs
-    enum llama_load_mode  load_mode  = LLAMA_LOAD_MODE_AUTO; // how to load the model
+    enum nano_split_mode split_mode = NANO_SPLIT_MODE_LAYER; // how to split the model across GPUs
+    enum nano_load_mode  load_mode  = NANO_LOAD_MODE_AUTO; // how to load the model
 
-    enum llama_lazy_mode lazy_mode = LLAMA_LAZY_MODE_AUTO; // on-demand reading of tensors marked by the arch
+    enum nano_lazy_mode lazy_mode = NANO_LAZY_MODE_AUTO; // on-demand reading of tensors marked by the arch
 
     common_cpu_params cpuparams;
     common_cpu_params cpuparams_batch;
@@ -413,10 +413,10 @@ struct common_params {
 
     ggml_numa_strategy numa = GGML_NUMA_STRATEGY_DISABLED;
 
-    enum llama_rope_scaling_type rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_UNSPECIFIED;
-    enum llama_pooling_type      pooling_type      = LLAMA_POOLING_TYPE_UNSPECIFIED; // pooling type for embeddings
-    enum llama_attention_type    attention_type    = LLAMA_ATTENTION_TYPE_UNSPECIFIED; // attention type for embeddings
-    enum llama_flash_attn_type   flash_attn_type   = LLAMA_FLASH_ATTN_TYPE_AUTO; // whether to use Flash Attention
+    enum nano_rope_scaling_type rope_scaling_type = NANO_ROPE_SCALING_TYPE_UNSPECIFIED;
+    enum nano_pooling_type      pooling_type      = NANO_POOLING_TYPE_UNSPECIFIED; // pooling type for embeddings
+    enum nano_attention_type    attention_type    = NANO_ATTENTION_TYPE_UNSPECIFIED; // attention type for embeddings
+    enum nano_flash_attn_type   flash_attn_type   = NANO_FLASH_ATTN_TYPE_AUTO; // whether to use Flash Attention
 
     struct common_params_sampling    sampling;
     struct common_params_speculative speculative;
@@ -432,8 +432,8 @@ struct common_params {
     std::string path_prompts_log_dir = ""; // directory with logged prompts                                 // NOLINT
 
     std::vector<std::string> antiprompt; // strings upon which more user input is prompted (a.k.a. reverse prompts)
-    std::vector<llama_model_kv_override> kv_overrides;
-    std::vector<llama_model_tensor_buft_override> tensor_buft_overrides;
+    std::vector<nano_model_kv_override> kv_overrides;
+    std::vector<nano_model_tensor_buft_override> tensor_buft_overrides;
 
     int32_t verbosity                  = 3;  // LOG_LEVEL_INFO
 
@@ -452,7 +452,7 @@ struct common_params {
 
     bool   kl_divergence    = false; // compute KL divergence
 
-    bool check             = false; // check rather than generate results for llama-results
+    bool check             = false; // check rather than generate results for nano-results
 
     bool usage             = false; // print usage
     bool completion        = false; // print source-able completion script
@@ -462,7 +462,7 @@ struct common_params {
     bool cont_batching     = true;  // insert new sequences for decoding on-the-fly
     bool no_perf           = false; // disable performance metrics
     bool ctx_shift         = false; // context shift on infinite text generation
-    bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
+    bool swa_full          = false; // use full-size SWA cache (upstream PR #13194)
     bool kv_unified        = false; // enable unified KV cache
 
     bool no_kv_offload     = false; // disable KV offloading
@@ -544,7 +544,7 @@ struct common_params {
     // optional callback for model loading progress and cancellation:
     // called with a progress value between 0.0 and 1.0.
     // return false from callback to abort model loading or true to continue
-    llama_progress_callback load_progress_callback = NULL;
+    nano_progress_callback load_progress_callback = NULL;
     void *                  load_progress_callback_user_data = NULL;
     bool no_alloc = false; // Don't allocate model buffers
 };
@@ -567,15 +567,15 @@ bool set_process_priority(enum ggml_sched_priority prio);
 
 #ifdef __GNUC__
 #    if defined(__MINGW32__) && !defined(__clang__)
-#        define LLAMA_COMMON_ATTRIBUTE_FORMAT(...) __attribute__((format(gnu_printf, __VA_ARGS__)))
+#        define NANO_COMMON_ATTRIBUTE_FORMAT(...) __attribute__((format(gnu_printf, __VA_ARGS__)))
 #    else
-#        define LLAMA_COMMON_ATTRIBUTE_FORMAT(...) __attribute__((format(printf, __VA_ARGS__)))
+#        define NANO_COMMON_ATTRIBUTE_FORMAT(...) __attribute__((format(printf, __VA_ARGS__)))
 #    endif
 #else
-#    define LLAMA_COMMON_ATTRIBUTE_FORMAT(...)
+#    define NANO_COMMON_ATTRIBUTE_FORMAT(...)
 #endif
 
-LLAMA_COMMON_ATTRIBUTE_FORMAT(1, 2)
+NANO_COMMON_ATTRIBUTE_FORMAT(1, 2)
 std::string string_format(const char * fmt, ...);
 
 std::string string_strip(const std::string & str);
@@ -663,12 +663,12 @@ inline size_t string_find_partial_stop(std::string_view str, std::string_view st
     return std::string::npos;
 }
 
-bool string_parse_kv_override(const char * data, std::vector<llama_model_kv_override> & overrides);
+bool string_parse_kv_override(const char * data, std::vector<nano_model_kv_override> & overrides);
 void string_process_escapes(std::string & input);
 
 std::string string_from(bool value);
 std::string string_from(const std::vector<int> & values);
-std::string string_from(const struct llama_context * ctx, const std::vector<llama_token> & tokens);
+std::string string_from(const struct nano_context * ctx, const std::vector<nano_token> & tokens);
 
 bool glob_match(const std::string & pattern, const std::string & str);
 
@@ -707,11 +707,11 @@ inline bool common_create_directories(const std::filesystem::path & path, std::e
 
 std::filesystem::path fs_get_cache_directory();
 std::filesystem::path fs_get_cache_file(const std::string & filename);
-// what the user edits: ${XDG_CONFIG_HOME:-~/.config}/llama (%APPDATA%\llama on windows)
+// what the user edits: ${XDG_CONFIG_HOME:-~/.config}/nano (%APPDATA%\nano on windows)
 std::filesystem::path fs_get_config_directory();
-// the config directory of older builds, to migrate from: ${XDG_CONFIG_HOME:-~/.config}/llama.cpp (%APPDATA%\llama.cpp on windows)
+// the config directory of older builds, to migrate from: ${XDG_CONFIG_HOME:-~/.config}/Nano Inference (%APPDATA%\Nano Inference on windows)
 std::filesystem::path fs_get_legacy_config_directory();
-// what llama writes on its own: $LLAMA_HOME, else ~/.llama (%LOCALAPPDATA%\llama on windows)
+// what nano writes on its own: $NANO_HOME, else ~/.nano (%LOCALAPPDATA%\nano on windows)
 std::filesystem::path fs_get_data_directory();
 
 // owner_only: other users cannot read the file (no effect on windows)
@@ -739,10 +739,10 @@ struct common_init_result {
     common_init_result(common_params & params, bool model_only = false);
     ~common_init_result();
 
-    llama_model * model();
-    llama_context * context();
+    nano_model * model();
+    nano_context * context();
 
-    common_sampler * sampler(llama_seq_id seq_id);
+    common_sampler * sampler(nano_seq_id seq_id);
     void reset_samplers();
 
 private:
@@ -754,10 +754,10 @@ using common_init_result_ptr = std::unique_ptr<common_init_result>;
 
 common_init_result_ptr common_init_from_params(common_params & params, bool model_only = false);
 
-struct llama_model_params   common_model_params_to_llama  (      common_params & params);
-struct llama_context_params common_context_params_to_llama(const common_params & params);
+struct nano_model_params   common_model_params_to_nano  (      common_params & params);
+struct nano_context_params common_context_params_to_nano(const common_params & params);
 
-struct llama_model * common_model_load(const std::vector<std::string> & paths, const struct llama_model_params & mparams);
+struct nano_model * common_model_load(const std::vector<std::string> & paths, const struct nano_model_params & mparams);
 
 // model endpoint from env
 std::string common_get_model_endpoint();
@@ -778,7 +778,7 @@ struct common_threadpools {
     common_threadpools(const common_threadpools &) = delete;
     common_threadpools & operator=(const common_threadpools &) = delete;
 
-    void init(llama_context * ctx, const common_params & params);
+    void init(nano_context * ctx, const common_params & params);
 
 private:
     ggml_threadpool * threadpool       = nullptr;
@@ -798,45 +798,45 @@ enum common_context_seq_rm_type {
     COMMON_CONTEXT_SEQ_RM_TYPE_RS = 3, // can seq_rm partial sequences, bounded by n_rs_seq
 };
 
-// check if the llama_context can remove sequences
+// check if the nano_context can remove sequences
 // note: clears the memory of the context
-common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx);
+common_context_seq_rm_type common_context_can_seq_rm(nano_context * ctx);
 
 struct common_memory {
-    llama_context * ctx_tgt = nullptr;
-    llama_context * ctx_dft = nullptr;
+    nano_context * ctx_tgt = nullptr;
+    nano_context * ctx_dft = nullptr;
 
-    void init(llama_context * ctx_tgt, llama_context * ctx_dft = nullptr);
+    void init(nano_context * ctx_tgt, nano_context * ctx_dft = nullptr);
 
     // aborts execution on failure
-    void seq_rm (llama_seq_id seq_id, llama_pos p0, llama_pos p1) const;
-    void seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos delta) const;
-    void seq_cp (llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const;
+    void seq_rm (nano_seq_id seq_id, nano_pos p0, nano_pos p1) const;
+    void seq_add(nano_seq_id seq_id, nano_pos p0, nano_pos p1, nano_pos delta) const;
+    void seq_cp (nano_seq_id seq_id_src, nano_seq_id seq_id_dst, nano_pos p0, nano_pos p1) const;
 };
 
 //
 // Batch utils
 //
 
-// wrapper around llama_batch_ext that provide getter functions for downstream code
+// wrapper around nano_batch_ext that provide getter functions for downstream code
 // entries can exceed n_batch, use get_sub_batch() to decode them in chunks
 struct common_batch {
     struct embd_source {
         virtual ~embd_source() = default;
-        virtual int32_t transfer(llama_batch_ext * dst, llama_seq_id seq_id, int32_t offset, int32_t n) const = 0;
+        virtual int32_t transfer(nano_batch_ext * dst, nano_seq_id seq_id, int32_t offset, int32_t n) const = 0;
     };
 
     struct token {
-        llama_token  id;
-        std::array<llama_pos, GGML_MROPE_SECTIONS> pos; // only pos[0] is used for text tokens
-        llama_seq_id seq_id; // the first sequence id, see add_seq()
+        nano_token  id;
+        std::array<nano_pos, GGML_MROPE_SECTIONS> pos; // only pos[0] is used for text tokens
+        nano_seq_id seq_id; // the first sequence id, see add_seq()
         bool         output;
-        llama_embd   embd; // non-owning view of the data passed to add_embd()/set_embd(), data == NULL if none
-        llama_embd   state; // non-owning view of the data passed to set_embd_state(), data == NULL if none
-        std::vector<llama_seq_id> seq_ids_extra; // see add_seq()
-        int32_t      span = 0; // see llama_batch_ext_set_pool_span()
-        int32_t      span_type = 0; // see llama_batch_ext_set_pool_span_type()
-        int32_t      attn_scope = 0; // see llama_batch_ext_set_attn_scope()
+        nano_embd   embd; // non-owning view of the data passed to add_embd()/set_embd(), data == NULL if none
+        nano_embd   state; // non-owning view of the data passed to set_embd_state(), data == NULL if none
+        std::vector<nano_seq_id> seq_ids_extra; // see add_seq()
+        int32_t      span = 0; // see nano_batch_ext_set_pool_span()
+        int32_t      span_type = 0; // see nano_batch_ext_set_pool_span_type()
+        int32_t      attn_scope = 0; // see nano_batch_ext_set_attn_scope()
         int32_t      embd_row = -1; // see add_embd_row(), -1 if none
         int32_t      state_row = -1; // see set_embd_state_row(), -1 if none
         const embd_source * source = nullptr;
@@ -844,60 +844,60 @@ struct common_batch {
     };
 
     std::vector<token> tokens; // mirror of the entries, tokens[i] describes batch index i
-    llama_batch_ext_ptr batch;
+    nano_batch_ext_ptr batch;
 
     int32_t n_pos = 1; // positions per embedding entry, GGML_MROPE_SECTIONS for MROPE/IMROPE
 
     common_batch() = default;
-    common_batch(struct llama_context * ctx);
+    common_batch(struct nano_context * ctx);
 
-    llama_batch_ext * get() { return get_sub_batch(0, size()); }
+    nano_batch_ext * get() { return get_sub_batch(0, size()); }
 
     // render entries [off, off + n) into batch, the result is overwritten by the next call
-    llama_batch_ext * get_sub_batch(int32_t off, int32_t n);
+    nano_batch_ext * get_sub_batch(int32_t off, int32_t n);
 
     // content type of the batch, all entries carry the same combination
-    bool has_token() const { return !tokens.empty() && tokens[0].id != LLAMA_TOKEN_NULL; }
+    bool has_token() const { return !tokens.empty() && tokens[0].id != NANO_TOKEN_NULL; }
     bool has_embd () const { return !tokens.empty() && (tokens[0].embd.data || tokens[0].source); }
 
     void clear();
 
     // returns the batch index
-    int32_t add(llama_token id, llama_pos pos, llama_seq_id seq_id, bool output);
+    int32_t add(nano_token id, nano_pos pos, nano_seq_id seq_id, bool output);
 
     // same, with the entry shared by all seq_ids (must not be empty)
-    int32_t add(llama_token id, llama_pos pos, const std::vector<llama_seq_id> & seq_ids, bool output);
+    int32_t add(nano_token id, nano_pos pos, const std::vector<nano_seq_id> & seq_ids, bool output);
 
     // add the entry at idx to another sequence, tokens[idx].seq_id keeps the first one
-    bool add_seq(int32_t idx, llama_seq_id seq_id);
+    bool add_seq(int32_t idx, nano_seq_id seq_id);
 
     bool set_output(int32_t idx, bool value);
 
     // attach a token embedding to the entry at idx, can only be set once per entry
-    bool set_embd(int32_t idx, llama_embd embd);
+    bool set_embd(int32_t idx, nano_embd embd);
 
     // attach a state embedding (e.g. the target hidden state for MTP) to the entry at idx, can only be set once per entry
-    bool set_embd_state(int32_t idx, llama_embd state);
+    bool set_embd_state(int32_t idx, nano_embd state);
 
-    // the state of entry idx is row `row` of the h_nextn device buffer of the state source context, see llama_set_ctx_state_src()
+    // the state of entry idx is row `row` of the h_nextn device buffer of the state source context, see nano_set_ctx_state_src()
     bool set_embd_state_row(int32_t idx, int32_t row);
 
     // add an embedding-only entry (no token id)
     // pos points to n_pos positions
-    int32_t add_embd(llama_embd embd, const llama_pos * pos, llama_seq_id seq_id, bool output);
-    int32_t add_embd(const embd_source & source, int32_t row, size_t width, const llama_pos * pos, llama_seq_id seq_id, bool output);
+    int32_t add_embd(nano_embd embd, const nano_pos * pos, nano_seq_id seq_id, bool output);
+    int32_t add_embd(const embd_source & source, int32_t row, size_t width, const nano_pos * pos, nano_seq_id seq_id, bool output);
 
     // add an entry whose embedding is row `row` of the layer input device buffer of the context's ctx_other
     // pos points to n_pos positions
-    int32_t add_embd_row(int32_t row, const llama_pos * pos, llama_seq_id seq_id, bool output);
+    int32_t add_embd_row(int32_t row, const nano_pos * pos, nano_seq_id seq_id, bool output);
 
     int32_t size() const { return (int32_t) tokens.size(); }
 };
 
 // create a single-sequence batch from a list of tokens
 // positions continue from the memory, last token always have output_logits set to true
-common_batch common_batch_get_one(struct llama_context * ctx, const llama_token * tokens, int32_t n_tokens);
-common_batch common_batch_get_one(struct llama_context * ctx, const llama_tokens & tokens);
+common_batch common_batch_get_one(struct nano_context * ctx, const nano_token * tokens, int32_t n_tokens);
+common_batch common_batch_get_one(struct nano_context * ctx, const nano_tokens & tokens);
 
 // decodes a single batch of tokens for a prompt and manages session tokens
 //
@@ -905,8 +905,8 @@ common_batch common_batch_get_one(struct llama_context * ctx, const llama_tokens
 // compatibility with all memory types. Recurrent/hybrid models cannot remove
 // tokens from memory, so this approach works across all model architectures.
 bool common_prompt_batch_decode(
-              struct llama_context * ctx,
-                const llama_tokens & all_tokens,
+              struct nano_context * ctx,
+                const nano_tokens & all_tokens,
                                int   n_new,
                                int & n_past,
                                int   n_batch,
@@ -915,7 +915,7 @@ bool common_prompt_batch_decode(
 
 // replays the last token after loading state to regenerate logits
 // used after loading session state to ensure the sampling context has valid logits
-bool common_replay_last_token(struct llama_context * ctx, llama_token last_token, int32_t pos);
+bool common_replay_last_token(struct nano_context * ctx, nano_token last_token, int32_t pos);
 
 //
 // Vocab utils
@@ -923,14 +923,14 @@ bool common_replay_last_token(struct llama_context * ctx, llama_token last_token
 
 // tokenizes a string into a vector of tokens
 // should work similar to Python's `tokenizer.encode`
-std::vector<llama_token> common_tokenize(
-  const struct llama_context * ctx,
+std::vector<nano_token> common_tokenize(
+  const struct nano_context * ctx,
            const std::string & text,
                         bool   add_special,
                         bool   parse_special = false);
 
-std::vector<llama_token> common_tokenize(
-    const struct llama_vocab * vocab,
+std::vector<nano_token> common_tokenize(
+    const struct nano_vocab * vocab,
            const std::string & text,
                         bool   add_special,
                         bool   parse_special = false);
@@ -938,26 +938,26 @@ std::vector<llama_token> common_tokenize(
 // tokenizes a token into a piece, optionally renders special/control tokens
 // should work similar to Python's `tokenizer.id_to_piece`
 std::string common_token_to_piece(
-        const struct llama_context * ctx,
-                       llama_token   token,
+        const struct nano_context * ctx,
+                       nano_token   token,
                        bool          special = true);
 
 std::string common_token_to_piece(
-          const struct llama_vocab * vocab,
-                       llama_token   token,
+          const struct nano_vocab * vocab,
+                       nano_token   token,
                        bool          special = true);
 
 // detokenizes a vector of tokens into a string
 // should work similar to Python's `tokenizer.decode`
 // optionally renders special/control tokens
 std::string common_detokenize(
-            const struct llama_context * ctx,
-        const std::vector<llama_token> & tokens,
+            const struct nano_context * ctx,
+        const std::vector<nano_token> & tokens,
                                   bool   special = true);
 
 std::string common_detokenize(
-              const struct llama_vocab * vocab,
-        const std::vector<llama_token> & tokens,
+              const struct nano_vocab * vocab,
+        const std::vector<nano_token> & tokens,
                                   bool   special = true);
 
 //
@@ -991,11 +991,11 @@ inline std::string llm_ffn_block_regex(int idx, const char * ffn_regex) {
     return string_format("blk\\.%d%s", idx, ffn_regex);
 }
 
-inline llama_model_tensor_buft_override llm_ffn_exps_cpu_override() {
+inline nano_model_tensor_buft_override llm_ffn_exps_cpu_override() {
     return { LLM_FFN_EXPS_REGEX, ggml_backend_cpu_buffer_type() };
 }
 
-inline void llm_add_n_cpu_ffn_overrides(int n, const char * ffn_regex, std::vector<llama_model_tensor_buft_override> & overrides) {
+inline void llm_add_n_cpu_ffn_overrides(int n, const char * ffn_regex, std::vector<nano_model_tensor_buft_override> & overrides) {
     // keep strings alive and avoid leaking memory by storing them in a static list
     static std::list<std::string> buft_override_strings;
     for (int i = 0; i < n; ++i) {
@@ -1019,7 +1019,7 @@ struct common_no_init_allocator : std::allocator<T> {
     template <typename U> void construct(U * p) { ::new ((void *) p) U; }
 };
 
-// sequence state data, filled by llama_state_seq_get_data_ext()
+// sequence state data, filled by nano_state_seq_get_data_ext()
 using common_state_data = std::vector<uint8_t, common_no_init_allocator<uint8_t>>;
 
 struct common_prompt_checkpoint {
@@ -1028,8 +1028,8 @@ struct common_prompt_checkpoint {
     // (optional) id of the task that created the checkpoint
     int id_task = -1;
 
-    llama_pos pos_min;
-    llama_pos pos_max;
+    nano_pos pos_min;
+    nano_pos pos_max;
 
     common_state_data data_tgt;
     common_state_data data_dft;
@@ -1045,29 +1045,29 @@ struct common_prompt_checkpoint {
 
     void update_pos(
             int64_t n_tokens,
-            llama_pos pos_min,
-            llama_pos pos_max);
+            nano_pos pos_min,
+            nano_pos pos_max);
 
     void update_tgt(
-            llama_context * ctx,
-            llama_seq_id seq_id,
-            llama_state_seq_flags flags);
+            nano_context * ctx,
+            nano_seq_id seq_id,
+            nano_state_seq_flags flags);
 
     void update_dft(
-            llama_context * ctx,
-            llama_seq_id seq_id,
-            llama_state_seq_flags flags);
+            nano_context * ctx,
+            nano_seq_id seq_id,
+            nano_state_seq_flags flags);
 
     // return false if the state could not be restored
     bool load_tgt(
-            llama_context * ctx,
-            llama_seq_id seq_id,
-            llama_state_seq_flags flags) const;
+            nano_context * ctx,
+            nano_seq_id seq_id,
+            nano_state_seq_flags flags) const;
 
     bool load_dft(
-            llama_context * ctx,
-            llama_seq_id seq_id,
-            llama_state_seq_flags flags) const;
+            nano_context * ctx,
+            nano_seq_id seq_id,
+            nano_state_seq_flags flags) const;
 
     void clear_tgt();
     void clear_dft();

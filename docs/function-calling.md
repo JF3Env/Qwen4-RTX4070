@@ -1,14 +1,14 @@
 # Function Calling
 
-[chat.h](../common/chat.h) (https://github.com/ggml-org/llama.cpp/pull/9639) adds support for [OpenAI-style function calling](https://platform.openai.com/docs/guides/function-calling) and is used in:
-- `llama-server` when started w/ `--jinja` flag
+[chat.h](../common/chat.h) (upstream PR #9639) adds support for [OpenAI-style function calling](https://platform.openai.com/docs/guides/function-calling) and is used in:
+- `nano-server` when started w/ `--jinja` flag
 
 ## Universal support w/ Native & Generic handlers
 
-Function calling is supported for all models (see https://github.com/ggml-org/llama.cpp/pull/9639):
+Function calling is supported for all models (see upstream PR #9639):
 
 - Native tool call formats supported:
-  - Llama 3.1 / 3.3 (including builtin tools support - tool names for `wolfram_alpha`, `web_search` / `brave_search`, `code_interpreter`), Llama 3.2
+  - Nano 3.1 / 3.3 (including builtin tools support - tool names for `wolfram_alpha`, `web_search` / `brave_search`, `code_interpreter`), Nano 3.2
   - Functionary v3.1 / v3.2
   - Hermes 2/3, Qwen 2.5
   - Qwen 2.5 Coder
@@ -30,7 +30,7 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | Template | Format |
 |----------|--------|
 | Almawave-Velvet-14B.jinja | Hermes 2 Pro |
-| AtlaAI-Selene-1-Mini-Llama-3.1-8B.jinja | Llama 3.x |
+| AtlaAI-Selene-1-Mini-Nano-3.1-8B.jinja | Nano 3.x |
 | CohereForAI-aya-expanse-8b.jinja | Generic |
 | CohereForAI-c4ai-command-r-plus-default.jinja | Generic |
 | CohereForAI-c4ai-command-r-plus-rag.jinja | Generic |
@@ -39,7 +39,7 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | CohereForAI-c4ai-command-r7b-12-2024-rag.jinja | Command R7B (extract reasoning) |
 | CohereForAI-c4ai-command-r7b-12-2024-tool_use.jinja | Command R7B (extract reasoning) |
 | CohereForAI-c4ai-command-r7b-12-2024.jinja | Generic |
-| DavieLion-Llama-3.2-1B-SPIN-iter3.jinja | Generic |
+| DavieLion-Nano-3.2-1B-SPIN-iter3.jinja | Generic |
 | Delta-Vector-Rei-12B.jinja | Mistral Nemo |
 | EpistemeAI-Mistral-Nemo-Instruct-12B-Philosophy-Math.jinja | Mistral Nemo |
 | FlofloB-83k_continued_pretraining_Qwen2.5-0.5B-Instruct_Unsloth_merged_16bit.jinja | Hermes 2 Pro |
@@ -51,27 +51,27 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | INSAIT-Institute-BgGPT-Gemma-2-27B-IT-v1.0.jinja | Generic |
 | Ihor-Text2Graph-R1-Qwen2.5-0.5b.jinja | Hermes 2 Pro |
 | Infinigence-Megrez-3B-Instruct.jinja | Generic |
-| Josephgflowers-TinyLlama_v1.1_math_code-world-test-1.jinja | Generic |
+| Josephgflowers-TinyNano_v1.1_math_code-world-test-1.jinja | Generic |
 | LGAI-EXAONE-EXAONE-3.5-2.4B-Instruct.jinja | Generic |
 | LGAI-EXAONE-EXAONE-3.5-7.8B-Instruct.jinja | Generic |
 | LatitudeGames-Wayfarer-12B.jinja | Generic |
-| Magpie-Align-Llama-3-8B-Magpie-Align-v0.1.jinja | Generic |
-| Magpie-Align-Llama-3.1-8B-Magpie-Align-v0.1.jinja | Generic |
+| Magpie-Align-Nano-3-8B-Magpie-Align-v0.1.jinja | Generic |
+| Magpie-Align-Nano-3.1-8B-Magpie-Align-v0.1.jinja | Generic |
 | MaziyarPanahi-calme-3.2-instruct-78b.jinja | Generic |
 | MiniMaxAI-MiniMax-Text-01.jinja | Generic |
 | MiniMaxAI-MiniMax-VL-01.jinja | Generic |
 | NaniDAO-deepseek-r1-qwen-2.5-32B-ablated.jinja | DeepSeek R1 (extract reasoning) |
 | NexaAIDev-Octopus-v2.jinja | Generic |
-| NousResearch-Hermes-2-Pro-Llama-3-8B-default.jinja | Generic |
-| NousResearch-Hermes-2-Pro-Llama-3-8B-tool_use.jinja | Hermes 2 Pro |
+| NousResearch-Hermes-2-Pro-Nano-3-8B-default.jinja | Generic |
+| NousResearch-Hermes-2-Pro-Nano-3-8B-tool_use.jinja | Hermes 2 Pro |
 | NousResearch-Hermes-2-Pro-Mistral-7B-default.jinja | Generic |
 | NousResearch-Hermes-2-Pro-Mistral-7B-tool_use.jinja | Hermes 2 Pro |
-| NousResearch-Hermes-3-Llama-3.1-70B-default.jinja | Generic |
-| NousResearch-Hermes-3-Llama-3.1-70B-tool_use.jinja | Hermes 2 Pro |
+| NousResearch-Hermes-3-Nano-3.1-70B-default.jinja | Generic |
+| NousResearch-Hermes-3-Nano-3.1-70B-tool_use.jinja | Hermes 2 Pro |
 | NovaSky-AI-Sky-T1-32B-Flash.jinja | Hermes 2 Pro |
 | NovaSky-AI-Sky-T1-32B-Preview.jinja | Hermes 2 Pro |
 | OnlyCheeini-greesychat-turbo.jinja | Generic |
-| Orenguteng-Llama-3.1-8B-Lexi-Uncensored-V2.jinja | Llama 3.x |
+| Orenguteng-Nano-3.1-8B-Lexi-Uncensored-V2.jinja | Nano 3.x |
 | OrionStarAI-Orion-14B-Chat.jinja | Generic |
 | PowerInfer-SmallThinker-3B-Preview.jinja | Generic |
 | PrimeIntellect-INTELLECT-1-Instruct.jinja | Generic |
@@ -102,30 +102,30 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | RWKV-Red-Team-ARWKV-7B-Preview-0.1.jinja | Hermes 2 Pro |
 | SakanaAI-TinySwallow-1.5B-Instruct.jinja | Hermes 2 Pro |
 | SakanaAI-TinySwallow-1.5B.jinja | Hermes 2 Pro |
-| Sao10K-70B-L3.3-Cirrus-x1.jinja | Llama 3.x |
-| SentientAGI-Dobby-Mini-Leashed-Llama-3.1-8B.jinja | Llama 3.x |
-| SentientAGI-Dobby-Mini-Unhinged-Llama-3.1-8B.jinja | Llama 3.x |
-| Steelskull-L3.3-Damascus-R1.jinja | Llama 3.x |
-| Steelskull-L3.3-MS-Nevoria-70b.jinja | Llama 3.x |
-| Steelskull-L3.3-Nevoria-R1-70b.jinja | Llama 3.x |
+| Sao10K-70B-L3.3-Cirrus-x1.jinja | Nano 3.x |
+| SentientAGI-Dobby-Mini-Leashed-Nano-3.1-8B.jinja | Nano 3.x |
+| SentientAGI-Dobby-Mini-Unhinged-Nano-3.1-8B.jinja | Nano 3.x |
+| Steelskull-L3.3-Damascus-R1.jinja | Nano 3.x |
+| Steelskull-L3.3-MS-Nevoria-70b.jinja | Nano 3.x |
+| Steelskull-L3.3-Nevoria-R1-70b.jinja | Nano 3.x |
 | THUDM-glm-4-9b-chat.jinja | Generic |
 | THUDM-glm-edge-1.5b-chat.jinja | Generic |
-| Tarek07-Progenitor-V1.1-LLaMa-70B.jinja | Llama 3.x |
+| Tarek07-Progenitor-V1.1-Nano-70B.jinja | Nano 3.x |
 | TheBloke-FusionNet_34Bx2_MoE-AWQ.jinja | Generic |
-| TinyLlama-TinyLlama-1.1B-Chat-v1.0.jinja | Generic |
+| TinyNano-TinyNano-1.1B-Chat-v1.0.jinja | Generic |
 | UCLA-AGI-Mistral7B-PairRM-SPPO-Iter3.jinja | Generic |
-| ValiantLabs-Llama3.1-8B-Enigma.jinja | Llama 3.x |
+| ValiantLabs-Nano3.1-8B-Enigma.jinja | Nano 3.x |
 | abacusai-Fewshot-Metamath-OrcaVicuna-Mistral.jinja | Generic |
 | ai21labs-AI21-Jamba-1.5-Large.jinja | Generic |
-| allenai-Llama-3.1-Tulu-3-405B-SFT.jinja | Generic |
-| allenai-Llama-3.1-Tulu-3-405B.jinja | Generic |
-| allenai-Llama-3.1-Tulu-3-8B.jinja | Generic |
+| allenai-Nano-3.1-Tulu-3-405B-SFT.jinja | Generic |
+| allenai-Nano-3.1-Tulu-3-405B.jinja | Generic |
+| allenai-Nano-3.1-Tulu-3-8B.jinja | Generic |
 | arcee-ai-Virtuoso-Lite.jinja | Hermes 2 Pro |
 | arcee-ai-Virtuoso-Medium-v2.jinja | Hermes 2 Pro |
 | arcee-ai-Virtuoso-Small-v2.jinja | Hermes 2 Pro |
 | avemio-GRAG-NEMO-12B-ORPO-HESSIAN-AI.jinja | Generic |
 | bespokelabs-Bespoke-Stratos-7B.jinja | Hermes 2 Pro |
-| bfuzzy1-acheron-m1a-llama.jinja | Generic |
+| bfuzzy1-acheron-m1a-nano.jinja | Generic |
 | bofenghuang-vigogne-2-70b-chat.jinja | Generic |
 | bytedance-research-UI-TARS-72B-DPO.jinja | Generic |
 | bytedance-research-UI-TARS-7B-DPO.jinja | Generic |
@@ -137,8 +137,8 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | deepseek-ai-DeepSeek-Coder-V2-Instruct.jinja | Generic |
 | deepseek-ai-DeepSeek-Coder-V2-Lite-Base.jinja | Generic |
 | deepseek-ai-DeepSeek-Coder-V2-Lite-Instruct.jinja | Generic |
-| deepseek-ai-DeepSeek-R1-Distill-Llama-70B.jinja | DeepSeek R1 (extract reasoning) |
-| deepseek-ai-DeepSeek-R1-Distill-Llama-8B.jinja | DeepSeek R1 (extract reasoning) |
+| deepseek-ai-DeepSeek-R1-Distill-Nano-70B.jinja | DeepSeek R1 (extract reasoning) |
+| deepseek-ai-DeepSeek-R1-Distill-Nano-8B.jinja | DeepSeek R1 (extract reasoning) |
 | deepseek-ai-DeepSeek-R1-Distill-Qwen-1.5B.jinja | DeepSeek R1 (extract reasoning) |
 | deepseek-ai-DeepSeek-R1-Distill-Qwen-14B.jinja | DeepSeek R1 (extract reasoning) |
 | deepseek-ai-DeepSeek-R1-Distill-Qwen-32B.jinja | DeepSeek R1 (extract reasoning) |
@@ -155,15 +155,15 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | deepseek-ai-deepseek-llm-7b-chat.jinja | Generic |
 | dicta-il-dictalm2.0-instruct.jinja | Generic |
 | ehristoforu-Falcon3-8B-Franken-Basestruct.jinja | Hermes 2 Pro |
-| fireworks-ai-llama-3-firefunction-v2.jinja | FireFunction v2 |
+| fireworks-ai-nano-3-firefunction-v2.jinja | FireFunction v2 |
 | godlikehhd-alpaca_data_sampled_ifd_new_5200.jinja | Hermes 2 Pro |
 | godlikehhd-alpaca_data_score_max_0.7_2600.jinja | Hermes 2 Pro |
 | google-gemma-2-27b-it.jinja | Generic |
 | google-gemma-2-2b-it.jinja | Generic |
 | google-gemma-2-2b-jpn-it.jinja | Generic |
 | google-gemma-7b-it.jinja | Generic |
-| huihui-ai-DeepSeek-R1-Distill-Llama-70B-abliterated.jinja | DeepSeek R1 (extract reasoning) |
-| huihui-ai-DeepSeek-R1-Distill-Llama-8B-abliterated.jinja | DeepSeek R1 (extract reasoning) |
+| huihui-ai-DeepSeek-R1-Distill-Nano-70B-abliterated.jinja | DeepSeek R1 (extract reasoning) |
+| huihui-ai-DeepSeek-R1-Distill-Nano-8B-abliterated.jinja | DeepSeek R1 (extract reasoning) |
 | huihui-ai-DeepSeek-R1-Distill-Qwen-14B-abliterated-v2.jinja | DeepSeek R1 (extract reasoning) |
 | huihui-ai-DeepSeek-R1-Distill-Qwen-32B-abliterated.jinja | DeepSeek R1 (extract reasoning) |
 | huihui-ai-DeepSeek-R1-Distill-Qwen-7B-abliterated-v2.jinja | DeepSeek R1 (extract reasoning) |
@@ -176,17 +176,17 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | knifeayumu-Cydonia-v1.3-Magnum-v4-22B.jinja | Mistral Nemo |
 | langgptai-qwen1.5-7b-chat-sa-v0.1.jinja | Generic |
 | lightblue-DeepSeek-R1-Distill-Qwen-7B-Japanese.jinja | DeepSeek R1 (extract reasoning) |
-| mattshumer-Reflection-Llama-3.1-70B.jinja | Generic |
-| meetkai-functionary-medium-v3.1.jinja | Functionary v3.1 Llama 3.1 |
+| mattshumer-Reflection-Nano-3.1-70B.jinja | Generic |
+| meetkai-functionary-medium-v3.1.jinja | Functionary v3.1 Nano 3.1 |
 | meetkai-functionary-medium-v3.2.jinja | Functionary v3.2 |
-| meta-llama-Llama-2-7b-chat-hf.jinja | Generic |
-| meta-llama-Llama-3.1-8B-Instruct.jinja | Llama 3.x |
-| meta-llama-Llama-3.2-11B-Vision-Instruct.jinja | Llama 3.x |
-| meta-llama-Llama-3.2-1B-Instruct.jinja | Llama 3.x |
-| meta-llama-Llama-3.2-3B-Instruct.jinja | Llama 3.x |
-| meta-llama-Llama-3.3-70B-Instruct.jinja | Llama 3.x |
-| meta-llama-Meta-Llama-3-8B-Instruct.jinja | Generic |
-| meta-llama-Meta-Llama-3.1-8B-Instruct.jinja | Llama 3.x |
+| meta-nano-Nano-2-7b-chat-hf.jinja | Generic |
+| meta-nano-Nano-3.1-8B-Instruct.jinja | Nano 3.x |
+| meta-nano-Nano-3.2-11B-Vision-Instruct.jinja | Nano 3.x |
+| meta-nano-Nano-3.2-1B-Instruct.jinja | Nano 3.x |
+| meta-nano-Nano-3.2-3B-Instruct.jinja | Nano 3.x |
+| meta-nano-Nano-3.3-70B-Instruct.jinja | Nano 3.x |
+| meta-nano-Meta-Nano-3-8B-Instruct.jinja | Generic |
+| meta-nano-Meta-Nano-3.1-8B-Instruct.jinja | Nano 3.x |
 | microsoft-Phi-3-medium-4k-instruct.jinja | Generic |
 | microsoft-Phi-3-mini-4k-instruct.jinja | Generic |
 | microsoft-Phi-3-small-8k-instruct.jinja | Generic |
@@ -215,7 +215,7 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | nvidia-AceMath-7B-RM.jinja | Hermes 2 Pro |
 | nvidia-Eagle2-1B.jinja | Hermes 2 Pro |
 | nvidia-Eagle2-9B.jinja | Hermes 2 Pro |
-| nvidia-Llama-3.1-Nemotron-70B-Instruct-HF.jinja | Llama 3.x |
+| nvidia-Nano-3.1-Nemotron-70B-Instruct-HF.jinja | Nano 3.x |
 | onnx-community-DeepSeek-R1-Distill-Qwen-1.5B-ONNX.jinja | DeepSeek R1 (extract reasoning) |
 | open-thoughts-OpenThinker-7B.jinja | Hermes 2 Pro |
 | openchat-openchat-3.5-0106.jinja | Generic |
@@ -224,9 +224,9 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | princeton-nlp-Mistral-7B-Instruct-DPO.jinja | Generic |
 | princeton-nlp-Mistral-7B-Instruct-RDPO.jinja | Generic |
 | prithivMLmods-Bellatrix-Tiny-1.5B-R1.jinja | Hermes 2 Pro |
-| prithivMLmods-Bellatrix-Tiny-1B-R1.jinja | Llama 3.x |
+| prithivMLmods-Bellatrix-Tiny-1B-R1.jinja | Nano 3.x |
 | prithivMLmods-Bellatrix-Tiny-1B-v3.jinja | Generic |
-| prithivMLmods-Bellatrix-Tiny-3B-R1.jinja | Llama 3.x |
+| prithivMLmods-Bellatrix-Tiny-3B-R1.jinja | Nano 3.x |
 | prithivMLmods-Blaze-14B-xElite.jinja | Generic |
 | prithivMLmods-Calcium-Opus-14B-Elite2-R1.jinja | Hermes 2 Pro |
 | prithivMLmods-Calme-Ties-78B.jinja | Generic |
@@ -235,7 +235,7 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | prithivMLmods-ChemQwen2-vL.jinja | Generic |
 | prithivMLmods-GWQ2b.jinja | Generic |
 | prithivMLmods-LatexMind-2B-Codec.jinja | Generic |
-| prithivMLmods-Llama-3.2-6B-AlgoCode.jinja | Llama 3.x |
+| prithivMLmods-Nano-3.2-6B-AlgoCode.jinja | Nano 3.x |
 | prithivMLmods-Megatron-Opus-14B-Exp.jinja | Hermes 2 Pro |
 | prithivMLmods-Megatron-Opus-14B-Stock.jinja | Hermes 2 Pro |
 | prithivMLmods-Megatron-Opus-7B-Exp.jinja | Hermes 2 Pro |
@@ -261,8 +261,8 @@ Function calling is supported for all models (see https://github.com/ggml-org/ll
 | teknium-OpenHermes-2.5-Mistral-7B.jinja | Generic |
 | thirdeyeai-elevate360m.jinja | Generic |
 | tiiuae-Falcon3-10B-Instruct.jinja | Hermes 2 Pro |
-| unsloth-DeepSeek-R1-Distill-Llama-8B-unsloth-bnb-4bit.jinja | DeepSeek R1 (extract reasoning) |
-| unsloth-DeepSeek-R1-Distill-Llama-8B.jinja | DeepSeek R1 (extract reasoning) |
+| unsloth-DeepSeek-R1-Distill-Nano-8B-unsloth-bnb-4bit.jinja | DeepSeek R1 (extract reasoning) |
+| unsloth-DeepSeek-R1-Distill-Nano-8B.jinja | DeepSeek R1 (extract reasoning) |
 | unsloth-DeepSeek-R1.jinja | DeepSeek R1 (extract reasoning) |
 | unsloth-Mistral-Small-24B-Instruct-2501-unsloth-bnb-4bit.jinja | Generic |
 | upstage-solar-pro-preview-instruct.jinja | Generic |
@@ -289,46 +289,46 @@ Here are some models known to work (w/ chat template override when needed):
 ```shell
 # Native support:
 
-llama-server --jinja -fa -hf bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M
-llama-server --jinja -fa -hf bartowski/Mistral-Nemo-Instruct-2407-GGUF:Q6_K_L
-llama-server --jinja -fa -hf bartowski/Llama-3.3-70B-Instruct-GGUF:Q4_K_M
-llama-server --jinja -fa -hf ibm-granite/granite-4.1-3b-GGUF:Q4_K_M
+nano-server --jinja -fa -hf bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M
+nano-server --jinja -fa -hf bartowski/Mistral-Nemo-Instruct-2407-GGUF:Q6_K_L
+nano-server --jinja -fa -hf bartowski/Nano-3.3-70B-Instruct-GGUF:Q4_K_M
+nano-server --jinja -fa -hf ibm-granite/granite-4.1-3b-GGUF:Q4_K_M
 
 # Native support for DeepSeek R1 works best w/ our template override (official template is buggy, although we do work around it)
 
-llama-server --jinja -fa -hf bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF:Q6_K_L \
-    --chat-template-file models/templates/llama-cpp-deepseek-r1.jinja
+nano-server --jinja -fa -hf bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF:Q6_K_L \
+    --chat-template-file models/templates/nano-cpp-deepseek-r1.jinja
 
-llama-server --jinja -fa -hf bartowski/DeepSeek-R1-Distill-Qwen-32B-GGUF:Q4_K_M \
-    --chat-template-file models/templates/llama-cpp-deepseek-r1.jinja
+nano-server --jinja -fa -hf bartowski/DeepSeek-R1-Distill-Qwen-32B-GGUF:Q4_K_M \
+    --chat-template-file models/templates/nano-cpp-deepseek-r1.jinja
 
 # Native support requires the right template for these GGUFs:
 
-llama-server --jinja -fa -hf bartowski/functionary-small-v3.2-GGUF:Q4_K_M
+nano-server --jinja -fa -hf bartowski/functionary-small-v3.2-GGUF:Q4_K_M
     --chat-template-file models/templates/meetkai-functionary-medium-v3.2.jinja
 
-llama-server --jinja -fa -hf bartowski/Hermes-2-Pro-Llama-3-8B-GGUF:Q4_K_M \
-    --chat-template-file models/templates/NousResearch-Hermes-2-Pro-Llama-3-8B-tool_use.jinja
+nano-server --jinja -fa -hf bartowski/Hermes-2-Pro-Nano-3-8B-GGUF:Q4_K_M \
+    --chat-template-file models/templates/NousResearch-Hermes-2-Pro-Nano-3-8B-tool_use.jinja
 
-llama-server --jinja -fa -hf bartowski/Hermes-3-Llama-3.1-8B-GGUF:Q4_K_M \
-    --chat-template-file models/templates/NousResearch-Hermes-3-Llama-3.1-8B-tool_use.jinja
+nano-server --jinja -fa -hf bartowski/Hermes-3-Nano-3.1-8B-GGUF:Q4_K_M \
+    --chat-template-file models/templates/NousResearch-Hermes-3-Nano-3.1-8B-tool_use.jinja
 
-llama-server --jinja -fa -hf bartowski/firefunction-v2-GGUF -hff firefunction-v2-IQ1_M.gguf \
-    --chat-template-file models/templates/fireworks-ai-llama-3-firefunction-v2.jinja
+nano-server --jinja -fa -hf bartowski/firefunction-v2-GGUF -hff firefunction-v2-IQ1_M.gguf \
+    --chat-template-file models/templates/fireworks-ai-nano-3-firefunction-v2.jinja
 
-llama-server --jinja -fa -hf bartowski/c4ai-command-r7b-12-2024-GGUF:Q6_K_L \
+nano-server --jinja -fa -hf bartowski/c4ai-command-r7b-12-2024-GGUF:Q6_K_L \
     --chat-template-file models/templates/CohereForAI-c4ai-command-r7b-12-2024-tool_use.jinja
 
 # Generic format support
-llama-server --jinja -fa -hf bartowski/phi-4-GGUF:Q4_0
-llama-server --jinja -fa -hf bartowski/gemma-2-2b-it-GGUF:Q8_0
-llama-server --jinja -fa -hf bartowski/c4ai-command-r-v01-GGUF:Q2_K
+nano-server --jinja -fa -hf bartowski/phi-4-GGUF:Q4_0
+nano-server --jinja -fa -hf bartowski/gemma-2-2b-it-GGUF:Q8_0
+nano-server --jinja -fa -hf bartowski/c4ai-command-r-v01-GGUF:Q2_K
 ```
 
 To get the official template from original HuggingFace repos, you can use [scripts/get_chat_template.py](../scripts/get_chat_template.py) (see examples invocations in [models/templates/README.md](../models/templates/README.md))
 
 > [!TIP]
-> If there is no official `tool_use` Jinja template, you may want to set `--chat-template chatml` to use a default that works with many models (YMMV!), or write your own (e.g. we provide a custom [llama-cpp-deepseek-r1.jinja](../models/templates/llama-cpp-deepseek-r1.jinja) for DeepSeek R1 distills)
+> If there is no official `tool_use` Jinja template, you may want to set `--chat-template chatml` to use a default that works with many models (YMMV!), or write your own (e.g. we provide a custom [nano-cpp-deepseek-r1.jinja](../models/templates/nano-cpp-deepseek-r1.jinja) for DeepSeek R1 distills)
 
 > [!CAUTION]
 > Beware of extreme KV quantizations (e.g. `-ctk q4_0`), they can substantially degrade the model's tool calling performance.

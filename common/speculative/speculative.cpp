@@ -3,11 +3,11 @@
 #include "ggml.h"
 #include "ggml-cpp.h"
 #include "gguf.h"
-#include "llama.h"
+#include "nano.h"
 #include "log.h"
 #include "common.h"
 #include "sampling.h"
-#include "../../src/runtime/llama-ext.h"
+#include "../../src/runtime/nano-ext.h"
 
 #include <algorithm>
 #include <cmath>
@@ -35,19 +35,19 @@ static const std::map<std::string, common_speculative_type> common_speculative_t
 
 using common_speculative_draft_params_vec = std::vector<common_speculative_draft_params>;
 
-bool common_speculative_are_compatible(const llama_model * model_tgt, const llama_model * model_dft) {
-    const llama_vocab * vocab_tgt = llama_model_get_vocab(model_tgt);
-    const llama_vocab * vocab_dft = llama_model_get_vocab(model_dft);
+bool common_speculative_are_compatible(const nano_model * model_tgt, const nano_model * model_dft) {
+    const nano_vocab * vocab_tgt = nano_model_get_vocab(model_tgt);
+    const nano_vocab * vocab_dft = nano_model_get_vocab(model_dft);
 
-    if (llama_vocab_type(vocab_tgt) != llama_vocab_type(vocab_dft)) {
+    if (nano_vocab_type(vocab_tgt) != nano_vocab_type(vocab_dft)) {
         LOG_DBG("%s: draft model vocab type mismatch\n", __func__);
         return false;
     }
 
-    if (llama_vocab_get_add_bos(vocab_tgt) != llama_vocab_get_add_bos(vocab_dft) ||
-        llama_vocab_get_add_eos(vocab_tgt) != llama_vocab_get_add_eos(vocab_dft) ||
-        llama_vocab_bos(vocab_tgt) != llama_vocab_bos(vocab_dft) ||
-        llama_vocab_eos(vocab_tgt) != llama_vocab_eos(vocab_dft)) {
+    if (nano_vocab_get_add_bos(vocab_tgt) != nano_vocab_get_add_bos(vocab_dft) ||
+        nano_vocab_get_add_eos(vocab_tgt) != nano_vocab_get_add_eos(vocab_dft) ||
+        nano_vocab_bos(vocab_tgt) != nano_vocab_bos(vocab_dft) ||
+        nano_vocab_eos(vocab_tgt) != nano_vocab_eos(vocab_dft)) {
         LOG_DBG("%s: draft model special tokens mismatch\n", __func__);
         return false;
     }
@@ -72,7 +72,7 @@ struct common_speculative_impl_dflash2 {
     int32_t n_embd_tgt     = 0;
     int32_t block_size     = 0;
     int32_t selector_top_k = 0;
-    llama_token mask_token_id = 0;
+    nano_token mask_token_id = 0;
 
     bool causal_attn      = false;
     bool use_dev_features = false;
@@ -107,39 +107,39 @@ struct common_speculative_impl_dflash2 {
         auto * ctx_dft = this->params.ctx_dft;
         GGML_ASSERT(ctx_tgt && ctx_dft && "DFlash2 requires ctx_tgt and ctx_dft");
 
-        const llama_model * model_dft = llama_get_model(ctx_dft);
-        const llama_model * model_tgt = llama_get_model(ctx_tgt);
+        const nano_model * model_dft = nano_get_model(ctx_dft);
+        const nano_model * model_tgt = nano_get_model(ctx_tgt);
 
-        if (llama_model_dflash_variant(model_dft) != LLAMA_DFLASH_VARIANT_DFLASH2) {
+        if (nano_model_dflash_variant(model_dft) != NANO_DFLASH_VARIANT_DFLASH2) {
             throw std::runtime_error("--spec-type draft-dflash2 requires a DFlash2 draft model");
         }
 
-        target_layer_ids   = llama_model_target_layer_ids  (model_dft);
-        target_layer_ids_n = llama_model_target_layer_ids_n(model_dft);
+        target_layer_ids   = nano_model_target_layer_ids  (model_dft);
+        target_layer_ids_n = nano_model_target_layer_ids_n(model_dft);
         GGML_ASSERT(target_layer_ids_n > 0 && "DFlash2 model has no target_layer_ids");
 
-        n_embd_tgt     = llama_model_n_embd(model_tgt);
-        n_embd_dec     = llama_model_n_embd(model_dft);
+        n_embd_tgt     = nano_model_n_embd(model_tgt);
+        n_embd_dec     = nano_model_n_embd(model_dft);
         n_embd_enc     = (int32_t) target_layer_ids_n * n_embd_tgt;
-        selector_top_k = llama_model_dflash_selector_top_k(model_dft);
+        selector_top_k = nano_model_dflash_selector_top_k(model_dft);
 
         block_size = 16;
         {
             char buf[32] = {};
-            if (llama_model_meta_val_str(model_dft, "dflash.block_size", buf, sizeof(buf)) >= 0) {
+            if (nano_model_meta_val_str(model_dft, "dflash.block_size", buf, sizeof(buf)) >= 0) {
                 block_size = std::atoi(buf);
             }
-            if (llama_model_meta_val_str(model_dft, "dflash.attention.causal", buf, sizeof(buf)) >= 0) {
+            if (nano_model_meta_val_str(model_dft, "dflash.attention.causal", buf, sizeof(buf)) >= 0) {
                 causal_attn = std::strcmp(buf, "true") == 0;
             }
         }
 
-        mask_token_id = llama_vocab_mask(llama_model_get_vocab(model_dft));
+        mask_token_id = nano_vocab_mask(nano_model_get_vocab(model_dft));
 
-        const int32_t n_swa_dft = llama_model_n_swa(model_dft);
-        if (n_swa_dft > 1 && llama_model_meta_val_str(model_dft, "dflash.hyper_connection.count", nullptr, 0) >= 0) {
-            GGML_ASSERT(llama_model_n_layer(model_dft) == llama_model_n_layer_swa(model_dft));
-            swa_bound = n_swa_dft - 1 + (int32_t) llama_n_rs_seq(ctx_tgt);
+        const int32_t n_swa_dft = nano_model_n_swa(model_dft);
+        if (n_swa_dft > 1 && nano_model_meta_val_str(model_dft, "dflash.hyper_connection.count", nullptr, 0) >= 0) {
+            GGML_ASSERT(nano_model_n_layer(model_dft) == nano_model_n_layer_swa(model_dft));
+            swa_bound = n_swa_dft - 1 + (int32_t) nano_n_rs_seq(ctx_tgt);
         }
 
         const int32_t n_draft_max = block_size - 1;
@@ -158,33 +158,33 @@ struct common_speculative_impl_dflash2 {
         seed.assign(n_seq, -1);
 
         for (uint32_t k = 0; k < target_layer_ids_n; ++k) {
-            llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k], true);
+            nano_set_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k], true);
         }
 
         {
             char tap[32] = {};
-            if (llama_model_meta_val_str(model_dft, "dflash.target_feature_tap", tap, sizeof(tap)) >= 0 &&
+            if (nano_model_meta_val_str(model_dft, "dflash.target_feature_tap", tap, sizeof(tap)) >= 0 &&
                 std::strcmp(tap, "layer_input") != 0) {
                 if (std::strcmp(tap, "attn_input") != 0) {
                     throw std::runtime_error(std::string("DFlash2: unknown target_feature_tap: ") + tap);
                 }
-                if (!llama_set_embeddings_layer_inp_attn(ctx_tgt, true)) {
+                if (!nano_set_embeddings_layer_inp_attn(ctx_tgt, true)) {
                     throw std::runtime_error("DFlash2: target model does not expose attn_input tap");
                 }
             }
         }
 
         {
-            const char * env = getenv("LLAMA_DFLASH_DEV");
+            const char * env = getenv("NANO_DFLASH_DEV");
             const bool ascending = std::adjacent_find(target_layer_ids, target_layer_ids + target_layer_ids_n,
                     [](int32_t a, int32_t b) { return a >= b; }) == target_layer_ids + target_layer_ids_n;
 
             use_dev_features = ascending && (env == nullptr || atoi(env) != 0);
             if (use_dev_features) {
-                llama_set_embeddings_layer_inp_dev(ctx_tgt, true);
-                use_dev_features = llama_supports_embd_row(ctx_dft);
+                nano_set_embeddings_layer_inp_dev(ctx_tgt, true);
+                use_dev_features = nano_supports_embd_row(ctx_dft);
                 if (!use_dev_features) {
-                    llama_set_embeddings_layer_inp_dev(ctx_tgt, false);
+                    nano_set_embeddings_layer_inp_dev(ctx_tgt, false);
                 }
             }
             LOG_INF("%s: DFlash2 n_max=%d, p_path=%.2f, block=%d, features=%s\n",
@@ -192,12 +192,12 @@ struct common_speculative_impl_dflash2 {
                     use_dev_features ? "device" : "host");
         }
 
-        llama_set_embeddings_nextn(ctx_dft, true, false);
-        llama_set_causal_attn(ctx_dft, causal_attn);
+        nano_set_embeddings_nextn(ctx_dft, true, false);
+        nano_set_causal_attn(ctx_dft, causal_attn);
     }
 
-    void begin(llama_seq_id seq_id, const llama_tokens & prompt) {
-        if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
+    void begin(nano_seq_id seq_id, const nano_tokens & prompt) {
+        if (seq_id < 0 || seq_id >= (nano_seq_id) n_seq) {
             return;
         }
         seed[seq_id] = -1;
@@ -207,7 +207,7 @@ struct common_speculative_impl_dflash2 {
             return;
         }
 
-        const llama_pos pos_max = llama_memory_seq_pos_max(llama_get_memory(params.ctx_dft), seq_id);
+        const nano_pos pos_max = nano_memory_seq_pos_max(nano_get_memory(params.ctx_dft), seq_id);
         if (pos_max < N - 1) {
             LOG_WRN("%s: ctx_dft pos_max=%d < N-1=%d - drafts may degrade\n", __func__, (int) pos_max, N - 1);
         }
@@ -222,8 +222,8 @@ struct common_speculative_impl_dflash2 {
         std::vector<int32_t> i_batch_beg(n_seq, -1);
         std::vector<int32_t> i_batch_end(n_seq, -1);
         for (int32_t k = 0; k < n_tokens; ++k) {
-            const llama_seq_id seq_id = batch_in.tokens[k].seq_id;
-            if (seq_id < 0 || seq_id >= (llama_seq_id) n_seq) {
+            const nano_seq_id seq_id = batch_in.tokens[k].seq_id;
+            if (seq_id < 0 || seq_id >= (nano_seq_id) n_seq) {
                 continue;
             }
             i_batch_end[seq_id] = k;
@@ -234,9 +234,9 @@ struct common_speculative_impl_dflash2 {
 
         auto * ctx_tgt = params.ctx_tgt;
         auto * ctx_dft = params.ctx_dft;
-        const int32_t n_ubatch = (int32_t) llama_n_ubatch(ctx_dft);
+        const int32_t n_ubatch = (int32_t) nano_n_ubatch(ctx_dft);
 
-        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+        for (nano_seq_id seq_id = 0; seq_id < (nano_seq_id) n_seq; ++seq_id) {
             if (i_batch_beg[seq_id] < 0) {
                 continue;
             }
@@ -244,17 +244,17 @@ struct common_speculative_impl_dflash2 {
 
             int32_t start_offset = 0;
             if (swa_bound > 0) {
-                const llama_pos pos_max = batch_in.tokens[i_batch_end[seq_id]].pos[0];
+                const nano_pos pos_max = batch_in.tokens[i_batch_end[seq_id]].pos[0];
                 start_offset = n_rows;
                 while (start_offset > 0 &&
                         (int64_t) pos_max - (int64_t) batch_in.tokens[i_batch_beg[seq_id] + start_offset - 1].pos[0] < swa_bound) {
                     --start_offset;
                 }
                 if (start_offset > 0) {
-                    const llama_pos p_first = batch_in.tokens[i_batch_beg[seq_id] + start_offset].pos[0];
-                    const llama_pos p_last  = llama_memory_seq_pos_max(llama_get_memory(ctx_dft), seq_id);
+                    const nano_pos p_first = batch_in.tokens[i_batch_beg[seq_id] + start_offset].pos[0];
+                    const nano_pos p_last  = nano_memory_seq_pos_max(nano_get_memory(ctx_dft), seq_id);
                     if (p_last >= 0 && p_first != p_last + 1) {
-                        llama_memory_seq_rm(llama_get_memory(ctx_dft), seq_id, -1, -1);
+                        nano_memory_seq_rm(nano_get_memory(ctx_dft), seq_id, -1, -1);
                     }
                 }
             }
@@ -266,13 +266,13 @@ struct common_speculative_impl_dflash2 {
                     batch_inject.clear();
                     for (int32_t i = 0; i < n_chunk; ++i) {
                         const int32_t   row        = i_batch_beg[seq_id] + offset + i;
-                        const llama_pos p          = batch_in.tokens[row].pos[0];
-                        const llama_pos pos_arr[4] = { p, p, p, 0 };
+                        const nano_pos p          = batch_in.tokens[row].pos[0];
+                        const nano_pos pos_arr[4] = { p, p, p, 0 };
                         batch_inject.add_embd_row(row, pos_arr, seq_id, false);
                     }
-                    const int32_t rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch_inject.get());
+                    const int32_t rc = nano_process(ctx_dft, NANO_PROCESS_TYPE_DECODE, batch_inject.get());
                     if (rc != 0) {
-                        LOG_ERR("%s: llama_process(ctx_dft) failed rc=%d\n", __func__, rc);
+                        LOG_ERR("%s: nano_process(ctx_dft) failed rc=%d\n", __func__, rc);
                         return false;
                     }
                     continue;
@@ -280,7 +280,7 @@ struct common_speculative_impl_dflash2 {
 
                 features_buf.resize((size_t) n_chunk * n_embd_enc);
                 for (uint32_t k = 0; k < target_layer_ids_n; ++k) {
-                    const float * layer = llama_get_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k]);
+                    const float * layer = nano_get_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k]);
                     if (!layer) {
                         GGML_ABORT("DFlash2: target layer %d input not extracted", target_layer_ids[k]);
                     }
@@ -293,13 +293,13 @@ struct common_speculative_impl_dflash2 {
 
                 batch_inject.clear();
                 for (int32_t i = 0; i < n_chunk; ++i) {
-                    const llama_pos p = batch_in.tokens[i_batch_beg[seq_id] + offset + i].pos[0];
-                    const llama_pos pos_arr[4] = { p, p, p, 0 };
+                    const nano_pos p = batch_in.tokens[i_batch_beg[seq_id] + offset + i].pos[0];
+                    const nano_pos pos_arr[4] = { p, p, p, 0 };
                     batch_inject.add_embd({ features_buf.data() + (size_t) i * n_embd_enc, 1, (size_t) n_embd_enc }, pos_arr, seq_id, false);
                 }
-                const int32_t rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch_inject.get());
+                const int32_t rc = nano_process(ctx_dft, NANO_PROCESS_TYPE_DECODE, batch_inject.get());
                 if (rc != 0) {
-                    LOG_ERR("%s: llama_process(ctx_dft) failed rc=%d\n", __func__, rc);
+                    LOG_ERR("%s: nano_process(ctx_dft) failed rc=%d\n", __func__, rc);
                     return false;
                 }
             }
@@ -315,7 +315,7 @@ struct common_speculative_impl_dflash2 {
         std::vector<int32_t> i_block_beg(n_seq, -1);
         std::vector<int32_t> n_block    (n_seq,  0);
 
-        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+        for (nano_seq_id seq_id = 0; seq_id < (nano_seq_id) n_seq; ++seq_id) {
             auto & dp = dparams[seq_id];
             if (!dp.drafting) {
                 continue;
@@ -334,16 +334,16 @@ struct common_speculative_impl_dflash2 {
             return;
         }
 
-        const int ret = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        const int ret = nano_process(ctx_dft, NANO_PROCESS_TYPE_DECODE, batch.get());
         if (ret != 0) {
-            LOG_WRN("%s: llama_process returned %d\n", __func__, ret);
+            LOG_WRN("%s: nano_process returned %d\n", __func__, ret);
             return;
         }
 
-        const float * lattice = llama_get_embeddings_nextn(ctx_dft);
+        const float * lattice = nano_get_embeddings_nextn(ctx_dft);
         GGML_ASSERT(lattice && "DFlash2 selector produced no lattice");
 
-        for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) n_seq; ++seq_id) {
+        for (nano_seq_id seq_id = 0; seq_id < (nano_seq_id) n_seq; ++seq_id) {
             if (i_block_beg[seq_id] < 0) {
                 continue;
             }
@@ -357,7 +357,7 @@ struct common_speculative_impl_dflash2 {
 
             if (sample && seed[seq_id] != dp.seed) {
                 seed[seq_id] = dp.seed;
-                rng[seq_id].seed(dp.seed == LLAMA_DEFAULT_SEED ? std::random_device{}() : dp.seed ^ 0x85ebca6bu);
+                rng[seq_id].seed(dp.seed == NANO_DEFAULT_SEED ? std::random_device{}() : dp.seed ^ 0x85ebca6bu);
             }
 
             std::vector<float>   probs;
@@ -405,10 +405,10 @@ struct common_speculative_impl_dflash2 {
                     auto & q = dp.result_q->emplace_back();
                     q.reserve(top_k);
                     for (int32_t k = 0; k < top_k; ++k) {
-                        q.push_back({ (llama_token) row[k], scores[k], probs[k] });
+                        q.push_back({ (nano_token) row[k], scores[k], probs[k] });
                     }
                 }
-                result.push_back((llama_token) row[predecessor]);
+                result.push_back((nano_token) row[predecessor]);
             }
 
             if (result.size() < (size_t) params.n_min) {
@@ -577,7 +577,7 @@ common_params common_base_params_to_speculative(const common_params & params) {
     common_params result = params;
 
     result.embedding    = false;
-    result.pooling_type = LLAMA_POOLING_TYPE_UNSPECIFIED;
+    result.pooling_type = NANO_POOLING_TYPE_UNSPECIFIED;
 
     if (params.speculative.has_dft()) {
         if (!params_spec.devices.empty()) {
@@ -610,23 +610,23 @@ common_params common_base_params_to_speculative(const common_params & params) {
 }
 
 struct common_speculative_init_result::impl {
-    llama_model_ptr   model;
-    llama_context_ptr context;
+    nano_model_ptr   model;
+    nano_context_ptr context;
 };
 
 common_speculative_init_result::common_speculative_init_result(
     common_params & params,
-      llama_model * /*model_tgt*/,
-    llama_context * ctx_tgt) :
+      nano_model * /*model_tgt*/,
+    nano_context * ctx_tgt) :
     pimpl(new impl{}) {
     if (!params.speculative.has_dft()) {
         return;
     }
 
-    auto mparams = common_model_params_to_llama(params);
-    auto cparams = common_context_params_to_llama(params);
+    auto mparams = common_model_params_to_nano(params);
+    auto cparams = common_context_params_to_nano(params);
 
-    cparams.n_ctx     = llama_n_ctx(ctx_tgt);
+    cparams.n_ctx     = nano_n_ctx(ctx_tgt);
     cparams.n_rs_seq  = 0;
     cparams.ctx_other = ctx_tgt;
 
@@ -639,14 +639,14 @@ common_speculative_init_result::common_speculative_init_result(
     const std::string & model_path = params.speculative.draft.mparams.path;
     LOG_INF("%s: loading draft model '%s'\n", __func__, model_path.c_str());
 
-    llama_model * model_dft = common_model_load(params.speculative.draft.mparams.get_paths(), mparams);
+    nano_model * model_dft = common_model_load(params.speculative.draft.mparams.get_paths(), mparams);
     if (model_dft == nullptr) {
         LOG_ERR("%s: failed to load draft model '%s'\n", __func__, model_path.c_str());
         return;
     }
     pimpl->model.reset(model_dft);
 
-    llama_context * ctx_dft = llama_init_from_model(model_dft, cparams);
+    nano_context * ctx_dft = nano_init_from_model(model_dft, cparams);
     if (ctx_dft == nullptr) {
         LOG_ERR("%s: failed to create draft context\n", __func__);
         return;
@@ -656,15 +656,15 @@ common_speculative_init_result::common_speculative_init_result(
 
 common_speculative_init_result::~common_speculative_init_result() = default;
 
-llama_model * common_speculative_init_result::model() {
+nano_model * common_speculative_init_result::model() {
     return pimpl->model.get();
 }
 
-llama_context * common_speculative_init_result::context() {
+nano_context * common_speculative_init_result::context() {
     return pimpl->context.get();
 }
 
-common_speculative_init_result_ptr common_speculative_init_from_params(common_params & params, llama_model * model_tgt, llama_context * ctx_tgt) {
+common_speculative_init_result_ptr common_speculative_init_from_params(common_params & params, nano_model * model_tgt, nano_context * ctx_tgt) {
     return std::make_unique<common_speculative_init_result>(params, model_tgt, ctx_tgt);
 }
 
@@ -713,13 +713,13 @@ void common_speculative_free(common_speculative * spec) {
 
 common_speculative_draft_params & common_speculative_get_draft_params(
         common_speculative * spec,
-        llama_seq_id seq_id) {
+        nano_seq_id seq_id) {
     GGML_ASSERT(spec);
-    GGML_ASSERT(seq_id < (llama_seq_id) spec->dparams.size());
+    GGML_ASSERT(seq_id < (nano_seq_id) spec->dparams.size());
     return spec->dparams[seq_id];
 }
 
-void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt) {
+void common_speculative_begin(common_speculative * spec, nano_seq_id seq_id, const nano_tokens & prompt) {
     if (spec && spec->impl) {
         common_time_meas tm(spec->impl->t_begin_us, false);
         spec->impl->begin(seq_id, prompt);
@@ -754,7 +754,7 @@ void common_speculative_draft(common_speculative * spec) {
         spec->impl->n_call_draft++;
     }
 
-    for (llama_seq_id seq_id = 0; seq_id < (llama_seq_id) dparams.size(); ++seq_id) {
+    for (nano_seq_id seq_id = 0; seq_id < (nano_seq_id) dparams.size(); ++seq_id) {
         auto & dp = dparams[seq_id];
         if (!dp.drafting) {
             continue;
@@ -774,7 +774,7 @@ void common_speculative_draft(common_speculative * spec) {
     }
 }
 
-void common_speculative_accept(common_speculative * spec, llama_seq_id /*seq_id*/, uint16_t n_accepted) {
+void common_speculative_accept(common_speculative * spec, nano_seq_id /*seq_id*/, uint16_t n_accepted) {
     if (!spec || !spec->impl) {
         return;
     }
@@ -793,11 +793,11 @@ void common_speculative_accept(common_speculative * spec, llama_seq_id /*seq_id*
     impl.n_call_accept++;
 }
 
-bool common_speculative_get_state(common_speculative * /*spec*/, llama_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) {
+bool common_speculative_get_state(common_speculative * /*spec*/, nano_seq_id /*seq_id*/, std::vector<uint8_t> & /*data*/) {
     return false;
 }
 
-void common_speculative_set_state(common_speculative * /*spec*/, llama_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {
+void common_speculative_set_state(common_speculative * /*spec*/, nano_seq_id /*seq_id*/, const std::vector<uint8_t> & /*data*/) {
 }
 
 void common_speculative_print_stats(const common_speculative * spec) {

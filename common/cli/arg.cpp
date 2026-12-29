@@ -5,7 +5,7 @@
 #include "common.h"
 #include "json-schema-to-grammar.h"
 #include "json.h"
-#include "llama.h"
+#include "nano.h"
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
@@ -39,7 +39,7 @@ static std::string read_file(const std::string & fname) {
     return content;
 }
 
-common_arg & common_arg::set_examples(std::initializer_list<enum llama_example> examples) {
+common_arg & common_arg::set_examples(std::initializer_list<enum nano_example> examples) {
     this->examples = examples;
     return *this;
 }
@@ -60,16 +60,16 @@ common_arg & common_arg::set_spec() {
     return *this;
 }
 
-bool common_arg::in_example(enum llama_example ex) {
+bool common_arg::in_example(enum nano_example ex) {
     return examples.find(ex) != examples.end();
 }
 
 bool common_arg::get_value_from_env(std::string & output) const {
     if (env == nullptr) return false;
     if (!args_neg.empty()) {
-        // for compatibility, we need to check LLAMA_ARG_NO_ env as well
+        // for compatibility, we need to check NANO_ARG_NO_ env as well
         std::string neg_env = env;
-        string_replace_all(neg_env, "LLAMA_ARG_", "LLAMA_ARG_NO_");
+        string_replace_all(neg_env, "NANO_ARG_", "NANO_ARG_NO_");
         char * neg_value = std::getenv(neg_env.c_str());
         if (neg_value) {
             output = "0"; // falsey
@@ -86,9 +86,9 @@ bool common_arg::get_value_from_env(std::string & output) const {
 
 bool common_arg::has_value_from_env() const {
     if (env != nullptr && !args_neg.empty()) {
-        // for compatibility, we need to check LLAMA_ARG_NO_ env as well
+        // for compatibility, we need to check NANO_ARG_NO_ env as well
         std::string neg_env = env;
-        string_replace_all(neg_env, "LLAMA_ARG_", "LLAMA_ARG_NO_");
+        string_replace_all(neg_env, "NANO_ARG_", "NANO_ARG_NO_");
         if (std::getenv(neg_env.c_str())) {
             return true;
         }
@@ -178,9 +178,9 @@ std::vector<std::string> common_arg::get_env() const {
         result.push_back(std::string(env));
     }
     if (!args_neg.empty() && env) {
-        // for compatibility, we need to add LLAMA_ARG_NO_ variant
+        // for compatibility, we need to add NANO_ARG_NO_ variant
         std::string neg_env = env;
-        string_replace_all(neg_env, "LLAMA_ARG_", "LLAMA_ARG_NO_");
+        string_replace_all(neg_env, "NANO_ARG_", "NANO_ARG_NO_");
         result.push_back(neg_env);
     }
     return result;
@@ -191,7 +191,7 @@ std::vector<std::string> common_arg::get_env() const {
 //
 
 // Helper function to parse tensor buffer override strings
-static void parse_tensor_buffer_overrides(const std::string & value, std::vector<llama_model_tensor_buft_override> & overrides) {
+static void parse_tensor_buffer_overrides(const std::string & value, std::vector<nano_model_tensor_buft_override> & overrides) {
     ggml_backend_load_all();
 
     std::map<std::string, ggml_backend_buffer_type_t> buft_list;
@@ -401,7 +401,7 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
         throw std::invalid_argument("error: --ignore-eos is not supported with --grammar or --json-schema\n");
     }
 
-    if (ctx_arg.ex != LLAMA_EXAMPLE_SERVER) {
+    if (ctx_arg.ex != NANO_EXAMPLE_SERVER) {
         if (!params.usage && !params.completion && params.model.path.empty()) {
             throw std::invalid_argument("error: --model is required\n");
         }
@@ -427,8 +427,8 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
         params.kv_overrides.back().key[0] = 0;
     }
 
-    // pad tensor_buft_overrides for llama_params_fit:
-    const size_t ntbo = llama_max_tensor_buft_overrides();
+    // pad tensor_buft_overrides for nano_params_fit:
+    const size_t ntbo = nano_max_tensor_buft_overrides();
     while (params.tensor_buft_overrides.size() < ntbo) {
         params.tensor_buft_overrides.push_back({nullptr, nullptr});
     }
@@ -441,7 +441,7 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
         throw std::runtime_error(string_format(
             "error: the supplied chat template is not supported: %s%s\n",
             params.chat_template.c_str(),
-            params.use_jinja ? "" : "\nnote: llama.cpp was started without --jinja, we only support commonly used templates"
+            params.use_jinja ? "" : "\nnote: Nano Inference was started without --jinja, we only support commonly used templates"
         ));
     }
 
@@ -465,7 +465,7 @@ static void common_params_print_usage(common_params_context & ctx_arg) {
     std::vector<common_arg *> spec_options;
     std::vector<common_arg *> specific_options;
     for (auto & opt : ctx_arg.options) {
-        // in case multiple LLAMA_EXAMPLE_* are set, we prioritize the LLAMA_EXAMPLE_* matching current example
+        // in case multiple NANO_EXAMPLE_* are set, we prioritize the NANO_EXAMPLE_* matching current example
         if (opt.is_sampling) {
             sampling_options.push_back(&opt);
         } else if (opt.is_spec) {
@@ -509,7 +509,7 @@ static void common_params_print_completion(common_params_context & ctx_arg) {
         }
     }
 
-    printf("_llama_completions() {\n");
+    printf("_nano_completions() {\n");
     printf("    local cur prev opts\n");
     printf("    COMPREPLY=()\n");
     printf("    cur=\"${COMP_WORDS[COMP_CWORD]}\"\n");
@@ -551,55 +551,55 @@ static void common_params_print_completion(common_params_context & ctx_arg) {
     printf("}\n\n");
 
     std::set<std::string> executables = {
-        "llama-batched",
-        "llama-batched-bench",
-        "llama-bench",
-        "llama-cli",
-        "llama-completion",
-        "llama-convert-llama2c-to-ggml",
-        "llama-cvector-generator",
-        "llama-debug",
-        "llama-diffusion-cli",
-        "llama-embedding",
-        "llama-eval-callback",
-        "llama-export-lora",
-        "llama-finetune",
-        "llama-fit-params",
-        "llama-gemma3-cli",
-        "llama-gen-docs",
-        "llama-gguf",
-        "llama-gguf-hash",
-        "llama-gguf-split",
-        "llama-idle",
-        "llama-imatrix",
-        "llama-llava-cli",
-        "llama-lookahead",
-        "llama-lookup",
-        "llama-lookup-create",
-        "llama-lookup-merge",
-        "llama-lookup-stats",
-        "llama-minicpmv-cli",
-        "llama-mtmd-cli",
-        "llama-parallel",
-        "llama-passkey",
-        "llama-perplexity",
-        "llama-q8dot",
-        "llama-quantize",
-        "llama-qwen2vl-cli",
-        "llama-retrieval",
-        "llama-save-load-state",
-        "llama-server",
-        "llama-simple",
-        "llama-simple-chat",
-        "llama-speculative",
-        "llama-speculative-simple",
-        "llama-tokenize",
-        "llama-tts",
-        "llama-vdot"
+        "nano-batched",
+        "nano-batched-bench",
+        "nano-bench",
+        "nano-cli",
+        "nano-completion",
+        "nano-convert-nano2c-to-ggml",
+        "nano-cvector-generator",
+        "nano-debug",
+        "nano-diffusion-cli",
+        "nano-embedding",
+        "nano-eval-callback",
+        "nano-export-lora",
+        "nano-finetune",
+        "nano-fit-params",
+        "nano-gemma3-cli",
+        "nano-gen-docs",
+        "nano-gguf",
+        "nano-gguf-hash",
+        "nano-gguf-split",
+        "nano-idle",
+        "nano-imatrix",
+        "nano-llava-cli",
+        "nano-lookahead",
+        "nano-lookup",
+        "nano-lookup-create",
+        "nano-lookup-merge",
+        "nano-lookup-stats",
+        "nano-minicpmv-cli",
+        "nano-mtmd-cli",
+        "nano-parallel",
+        "nano-passkey",
+        "nano-perplexity",
+        "nano-q8dot",
+        "nano-quantize",
+        "nano-qwen2vl-cli",
+        "nano-retrieval",
+        "nano-save-load-state",
+        "nano-server",
+        "nano-simple",
+        "nano-simple-chat",
+        "nano-speculative",
+        "nano-speculative-simple",
+        "nano-tokenize",
+        "nano-tts",
+        "nano-vdot"
     };
 
     for (const auto& exe : executables) {
-        printf("complete -F _llama_completions %s\n", exe.c_str());
+        printf("complete -F _nano_completions %s\n", exe.c_str());
     }
 }
 
@@ -650,7 +650,7 @@ void common_print_available_devices() {
     }
 }
 
-bool common_params_parse(int argc, char ** argv, common_params & params, llama_example ex, void(*print_usage)(int, char **)) {
+bool common_params_parse(int argc, char ** argv, common_params & params, nano_example ex, void(*print_usage)(int, char **)) {
     auto ctx_arg = common_params_parser_init(params, ex, print_usage);
     const common_params params_org = ctx_arg.params; // the example can modify the default params
 
@@ -685,9 +685,9 @@ bool common_params_parse(int argc, char ** argv, common_params & params, llama_e
 
 static std::string list_builtin_chat_templates() {
     std::vector<const char *> supported_tmpl;
-    int32_t res = llama_chat_builtin_templates(nullptr, 0);
+    int32_t res = nano_chat_builtin_templates(nullptr, 0);
     supported_tmpl.resize(res);
-    res = llama_chat_builtin_templates(supported_tmpl.data(), supported_tmpl.size());
+    res = nano_chat_builtin_templates(supported_tmpl.data(), supported_tmpl.size());
     std::ostringstream msg;
     for (auto & tmpl : supported_tmpl) {
         msg << tmpl << (&tmpl == &supported_tmpl.back() ? "" : ", ");
@@ -761,10 +761,10 @@ __attribute__((optnone))
 #elif defined(__GNUC__)
 __attribute__((optimize("O0")))
 #endif
-common_params_context common_params_parser_init(common_params & params, llama_example ex, void(*print_usage)(int, char **)) {
+common_params_context common_params_parser_init(common_params & params, nano_example ex, void(*print_usage)(int, char **)) {
     // per-example default params
-    // we define here to make sure it's included in llama-gen-docs
-    if (ex == LLAMA_EXAMPLE_SERVER) {
+    // we define here to make sure it's included in nano-gen-docs
+    if (ex == NANO_EXAMPLE_SERVER) {
         params.n_parallel = -1; // auto by default
     }
 
@@ -785,12 +785,12 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     /**
      * filter options by example
      * rules:
-     * - all examples inherit options from LLAMA_EXAMPLE_COMMON
-     * - if LLAMA_EXAMPLE_* is set (other than COMMON), we only show the option in the corresponding example
-     * - if both {LLAMA_EXAMPLE_COMMON, LLAMA_EXAMPLE_*,} are set, we will prioritize the LLAMA_EXAMPLE_* matching current example
+     * - all examples inherit options from NANO_EXAMPLE_COMMON
+     * - if NANO_EXAMPLE_* is set (other than COMMON), we only show the option in the corresponding example
+     * - if both {NANO_EXAMPLE_COMMON, NANO_EXAMPLE_*,} are set, we will prioritize the NANO_EXAMPLE_* matching current example
      */
     auto add_opt = [&](common_arg arg) {
-        if (arg.in_example(ex) || arg.in_example(LLAMA_EXAMPLE_COMMON)) {
+        if (arg.in_example(ex) || arg.in_example(NANO_EXAMPLE_COMMON)) {
             ctx_arg.options.push_back(std::move(arg));
         }
     };
@@ -807,14 +807,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"--version"},
         "show version and build info",
         [](common_params &) {
-            llama_print_build_info(llama_version());
+            nano_print_build_info(nano_version());
             exit(0);
         }
     ));
 
     add_opt(common_arg(
         {"--completion-bash"},
-        "print source-able bash completion script for llama.cpp",
+        "print source-able bash completion script for Nano Inference",
         [](common_params & params) {
             params.completion = true;
         }
@@ -829,7 +829,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.cpuparams.n_threads = std::thread::hardware_concurrency();
             }
         }
-    ).set_env("LLAMA_ARG_THREADS"));
+    ).set_env("NANO_ARG_THREADS"));
 
     add_opt(common_arg(
         {"-tb", "--threads-batch"}, "N",
@@ -946,7 +946,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.n_ctx = value;
         }
-    ).set_env("LLAMA_ARG_CTX_SIZE"));
+    ).set_env("NANO_ARG_CTX_SIZE"));
 
     add_opt(common_arg(
         { "--kv-unified-per-slot" }, "N",
@@ -955,7 +955,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.kv_unified_per_slot = value;
         }
-    ).set_env("LLAMA_ARG_KV_UNIFIED_PER_SLOT").set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_env("NANO_ARG_KV_UNIFIED_PER_SLOT").set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"-n", "--predict", "--n-predict"}, "N",
@@ -963,7 +963,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.n_predict = value;
         }
-    ).set_env("LLAMA_ARG_N_PREDICT"));
+    ).set_env("NANO_ARG_N_PREDICT"));
 
     add_opt(common_arg(
         {"-b", "--batch-size"}, "N",
@@ -971,7 +971,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.n_batch = value;
         }
-    ).set_env("LLAMA_ARG_BATCH"));
+    ).set_env("NANO_ARG_BATCH"));
 
     add_opt(common_arg(
         {"-ub", "--ubatch-size"}, "N",
@@ -979,7 +979,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.n_ubatch = value;
         }
-    ).set_env("LLAMA_ARG_UBATCH"));
+    ).set_env("NANO_ARG_UBATCH"));
 
     add_opt(common_arg(
         {"--keep"}, "N",
@@ -992,20 +992,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     add_opt(common_arg(
         {"--swa-full"},
         string_format("use full-size SWA cache (default: %s)\n"
-            "[(more info)](https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)", params.swa_full ? "true" : "false"),
+            "(more info) (upstream PR #13194)", params.swa_full ? "true" : "false"),
         [](common_params & params) {
             params.swa_full = true;
         }
-    ).set_env("LLAMA_ARG_SWA_FULL"));
+    ).set_env("NANO_ARG_SWA_FULL"));
 
     add_opt(common_arg(
         {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"}, "N",
         string_format("max number of context checkpoints to create per slot (default: %d)"
-            "[(more info)](https://github.com/ggml-org/llama.cpp/pull/15293)", params.n_ctx_checkpoints),
+            "(more info) (upstream PR #15293)", params.n_ctx_checkpoints),
         [](common_params & params, int value) {
             params.n_ctx_checkpoints = value;
         }
-    ).set_env("LLAMA_ARG_CTX_CHECKPOINTS").set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_env("NANO_ARG_CTX_CHECKPOINTS").set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"-cms", "--checkpoint-min-step"}, "N",
@@ -1016,16 +1016,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.checkpoint_min_step = value;
         }
-    ).set_env("LLAMA_ARG_CHECKPOINT_MIN_SPACING_NT").set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_env("NANO_ARG_CHECKPOINT_MIN_SPACING_NT").set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"-cram", "--cache-ram"}, "N",
         string_format("set the maximum cache size in MiB (default: %d, 0 for decision models, -1 - no limit, 0 - disable)"
-            "[(more info)](https://github.com/ggml-org/llama.cpp/pull/16391)", params.cache_ram_mib),
+            "(more info) (upstream PR #16391)", params.cache_ram_mib),
         [](common_params & params, int value) {
             params.cache_ram_mib = value;
         }
-    ).set_env("LLAMA_ARG_CACHE_RAM").set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_env("NANO_ARG_CACHE_RAM").set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"-kvu", "--kv-unified"},
@@ -1034,7 +1034,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.kv_unified = value;
         }
-    ).set_env("LLAMA_ARG_KV_UNIFIED").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_env("NANO_ARG_KV_UNIFIED").set_examples({NANO_EXAMPLE_SERVER, NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--kv-offload-dir"}, "DIR",
@@ -1042,7 +1042,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.kv_offload_dir = value;
         }
-    ).set_env("LLAMA_ARG_KV_OFFLOAD_DIR"));
+    ).set_env("NANO_ARG_KV_OFFLOAD_DIR"));
 
     add_opt(common_arg(
         {"--cache-idle-slots"},
@@ -1051,7 +1051,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.cache_idle_slots = value;
         }
-    ).set_env("LLAMA_ARG_CACHE_IDLE_SLOTS").set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_env("NANO_ARG_CACHE_IDLE_SLOTS").set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--kv-unified-preempt"},
@@ -1060,7 +1060,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.kv_unified_preempt = value;
         }
-    ).set_env("LLAMA_ARG_KV_UNIFIED_PREEMPT").set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_env("NANO_ARG_KV_UNIFIED_PREEMPT").set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--context-shift"},
@@ -1069,7 +1069,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.ctx_shift = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY}).set_env("LLAMA_ARG_CONTEXT_SHIFT"));
+    ).set_examples({NANO_EXAMPLE_SERVER, NANO_EXAMPLE_PERPLEXITY}).set_env("NANO_ARG_CONTEXT_SHIFT"));
 
     add_opt(common_arg(
         {"--chunks"}, "N",
@@ -1077,23 +1077,23 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.n_chunks = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg({ "-fa", "--flash-attn" }, "[on|off|auto]",
                        string_format("set Flash Attention use ('on', 'off', or 'auto', default: '%s')",
-                                     llama_flash_attn_type_name(params.flash_attn_type)),
+                                     nano_flash_attn_type_name(params.flash_attn_type)),
                        [](common_params & params, const std::string & value) {
                            if (is_truthy(value)) {
-                               params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+                               params.flash_attn_type = NANO_FLASH_ATTN_TYPE_ENABLED;
                            } else if (is_falsey(value)) {
-                               params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+                               params.flash_attn_type = NANO_FLASH_ATTN_TYPE_DISABLED;
                            } else if (is_autoy(value)) {
-                               params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+                               params.flash_attn_type = NANO_FLASH_ATTN_TYPE_AUTO;
                            } else {
                                throw std::runtime_error(
                                    string_format("error: unknown value for --flash-attn: '%s'\n", value.c_str()));
                            }
-                       }).set_env("LLAMA_ARG_FLASH_ATTN"));
+                       }).set_env("NANO_ARG_FLASH_ATTN"));
 
     add_opt(common_arg(
         {"-p", "--prompt"}, "PROMPT",
@@ -1106,12 +1106,12 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
     add_opt(common_arg(
         {"--perf"},
         {"--no-perf"},
-        string_format("whether to enable internal libllama performance timings (default: %s)", params.no_perf ? "true" : "false"),
+        string_format("whether to enable internal libnano performance timings (default: %s)", params.no_perf ? "true" : "false"),
         [](common_params & params, bool value) {
             params.no_perf = !value;
             params.sampling.no_perf = !value;
         }
-    ).set_env("LLAMA_ARG_PERF"));
+    ).set_env("NANO_ARG_PERF"));
 
     add_opt(common_arg(
         {"-f", "--file"}, "FNAME",
@@ -1154,7 +1154,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.antiprompt.emplace_back(value);
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"-sp", "--special"},
@@ -1162,7 +1162,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.special = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--warmup"},
@@ -1171,7 +1171,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.warmup = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_SERVER, NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--samplers"}, "SAMPLERS",
@@ -1185,7 +1185,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
 
     add_opt(common_arg(
         {"-s", "--seed"}, "SEED",
-        string_format("RNG seed (default: %d, use random seed for %d)", params.sampling.seed, LLAMA_DEFAULT_SEED),
+        string_format("RNG seed (default: %d, use random seed for %d)", params.sampling.seed, NANO_DEFAULT_SEED),
         [](common_params & params, const std::string & value) {
             params.sampling.seed = std::stoul(value);
         }
@@ -1215,7 +1215,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.sampling.temp = std::max(params.sampling.temp, 0.0f);
             params.sampling.user_sampling_config |= common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TEMP;
         }
-    ).set_sampling().set_env("LLAMA_ARG_TEMPERATURE"));
+    ).set_sampling().set_env("NANO_ARG_TEMPERATURE"));
 
     add_opt(common_arg(
         {"--top-k"}, "N",
@@ -1224,7 +1224,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.sampling.top_k = value;
             params.sampling.user_sampling_config |= common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_K;
         }
-    ).set_sampling().set_env("LLAMA_ARG_TOP_K"));
+    ).set_sampling().set_env("NANO_ARG_TOP_K"));
 
     add_opt(common_arg(
         {"--top-p"}, "N",
@@ -1233,7 +1233,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.sampling.top_p = std::stof(value);
             params.sampling.user_sampling_config |= common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_P;
         }
-    ).set_sampling().set_env("LLAMA_ARG_TOP_P"));
+    ).set_sampling().set_env("NANO_ARG_TOP_P"));
 
     add_opt(common_arg(
         {"--min-p"}, "N",
@@ -1242,7 +1242,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.sampling.min_p = std::stof(value);
             params.sampling.user_sampling_config |= common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIN_P;
         }
-    ).set_sampling().set_env("LLAMA_ARG_MIN_P"));
+    ).set_sampling().set_env("NANO_ARG_MIN_P"));
 
     add_opt(common_arg(
         {"--top-nsigma", "--top-n-sigma"}, "N",
@@ -1304,7 +1304,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.sampling.penalty_repeat = penalty_repeat;
             params.sampling.user_sampling_config |= common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_REPEAT;
         }
-    ).set_sampling().set_env("LLAMA_ARG_REPEAT_PENALTY"));
+    ).set_sampling().set_env("NANO_ARG_REPEAT_PENALTY"));
 
     add_opt(common_arg(
         {"--presence-penalty"}, "N",
@@ -1316,7 +1316,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.sampling.penalty_present = penalty_present;
         }
-    ).set_sampling().set_env("LLAMA_ARG_PRESENCE_PENALTY"));
+    ).set_sampling().set_env("NANO_ARG_PRESENCE_PENALTY"));
 
     add_opt(common_arg(
         {"--frequency-penalty"}, "N",
@@ -1328,7 +1328,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.sampling.penalty_freq = penalty_freq;
         }
-    ).set_sampling().set_env("LLAMA_ARG_FREQUENCY_PENALTY"));
+    ).set_sampling().set_env("NANO_ARG_FREQUENCY_PENALTY"));
 
     add_opt(common_arg(
         {"--dry-multiplier"}, "N",
@@ -1400,7 +1400,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         {"--adaptive-target"}, "N",
         string_format("adaptive-p: select tokens near this probability (valid range 0.0 "
                       "to 1.0; negative = disabled) (default: %.2f)\n"
-                      "[(more info)](https://github.com/ggml-org/llama.cpp/pull/17927)",
+                      "(more info) (upstream PR #17927)",
                       (double)params.sampling.adaptive_target),
         [](common_params & params, const std::string & value) {
             params.sampling.adaptive_target = std::stof(value);
@@ -1469,7 +1469,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "or `--logit-bias 15043-1` to decrease likelihood of token ' Hello'",
         [](common_params & params, const std::string & value) {
             std::stringstream ss(value);
-            llama_token key;
+            nano_token key;
             char sign;
             std::string value_str;
             try {
@@ -1537,31 +1537,31 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.sampling.backend_sampling = true;
         }
-    ).set_sampling().set_env("LLAMA_ARG_BACKEND_SAMPLING"));
+    ).set_sampling().set_env("NANO_ARG_BACKEND_SAMPLING"));
 
     add_opt(common_arg(
         {"--pooling"}, "{none,mean,cls,last,rank}",
         "pooling type for embeddings, use model default if unspecified",
         [](common_params & params, const std::string & value) {
-            /**/ if (value == "none") { params.pooling_type = LLAMA_POOLING_TYPE_NONE; }
-            else if (value == "mean") { params.pooling_type = LLAMA_POOLING_TYPE_MEAN; }
-            else if (value == "cls")  { params.pooling_type = LLAMA_POOLING_TYPE_CLS;  }
-            else if (value == "last") { params.pooling_type = LLAMA_POOLING_TYPE_LAST; }
-            else if (value == "rank") { params.pooling_type = LLAMA_POOLING_TYPE_RANK; }
+            /**/ if (value == "none") { params.pooling_type = NANO_POOLING_TYPE_NONE; }
+            else if (value == "mean") { params.pooling_type = NANO_POOLING_TYPE_MEAN; }
+            else if (value == "cls")  { params.pooling_type = NANO_POOLING_TYPE_CLS;  }
+            else if (value == "last") { params.pooling_type = NANO_POOLING_TYPE_LAST; }
+            else if (value == "rank") { params.pooling_type = NANO_POOLING_TYPE_RANK; }
             else { throw std::invalid_argument("invalid value"); }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_POOLING"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_POOLING"));
 
     add_opt(common_arg(
         {"--rope-scaling"}, "{none,linear,yarn}",
         "RoPE frequency scaling method, defaults to linear unless specified by the model",
         [](common_params & params, const std::string & value) {
-            /**/ if (value == "none") { params.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_NONE; }
-            else if (value == "linear") { params.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_LINEAR; }
-            else if (value == "yarn") { params.rope_scaling_type = LLAMA_ROPE_SCALING_TYPE_YARN; }
+            /**/ if (value == "none") { params.rope_scaling_type = NANO_ROPE_SCALING_TYPE_NONE; }
+            else if (value == "linear") { params.rope_scaling_type = NANO_ROPE_SCALING_TYPE_LINEAR; }
+            else if (value == "yarn") { params.rope_scaling_type = NANO_ROPE_SCALING_TYPE_YARN; }
             else { throw std::invalid_argument("invalid value"); }
         }
-    ).set_env("LLAMA_ARG_ROPE_SCALING_TYPE"));
+    ).set_env("NANO_ARG_ROPE_SCALING_TYPE"));
 
     add_opt(common_arg(
         {"--rope-scale"}, "N",
@@ -1569,7 +1569,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.rope_freq_scale = 1.0f / std::stof(value);
         }
-    ).set_env("LLAMA_ARG_ROPE_SCALE"));
+    ).set_env("NANO_ARG_ROPE_SCALE"));
 
     add_opt(common_arg(
         {"--rope-freq-base"}, "N",
@@ -1577,7 +1577,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.rope_freq_base = std::stof(value);
         }
-    ).set_env("LLAMA_ARG_ROPE_FREQ_BASE"));
+    ).set_env("NANO_ARG_ROPE_FREQ_BASE"));
 
     add_opt(common_arg(
         {"--rope-freq-scale"}, "N",
@@ -1585,7 +1585,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.rope_freq_scale = std::stof(value);
         }
-    ).set_env("LLAMA_ARG_ROPE_FREQ_SCALE"));
+    ).set_env("NANO_ARG_ROPE_FREQ_SCALE"));
 
     add_opt(common_arg(
         {"--yarn-orig-ctx"}, "N",
@@ -1593,7 +1593,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.yarn_orig_ctx = value;
         }
-    ).set_env("LLAMA_ARG_YARN_ORIG_CTX"));
+    ).set_env("NANO_ARG_YARN_ORIG_CTX"));
 
     add_opt(common_arg(
         {"--yarn-ext-factor"}, "N",
@@ -1601,7 +1601,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.yarn_ext_factor = std::stof(value);
         }
-    ).set_env("LLAMA_ARG_YARN_EXT_FACTOR"));
+    ).set_env("NANO_ARG_YARN_EXT_FACTOR"));
 
     add_opt(common_arg(
         {"--yarn-attn-factor"}, "N",
@@ -1609,7 +1609,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.yarn_attn_factor = std::stof(value);
         }
-    ).set_env("LLAMA_ARG_YARN_ATTN_FACTOR"));
+    ).set_env("NANO_ARG_YARN_ATTN_FACTOR"));
 
     add_opt(common_arg(
         {"--yarn-beta-slow"}, "N",
@@ -1617,7 +1617,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.yarn_beta_slow = std::stof(value);
         }
-    ).set_env("LLAMA_ARG_YARN_BETA_SLOW"));
+    ).set_env("NANO_ARG_YARN_BETA_SLOW"));
 
     add_opt(common_arg(
         {"--yarn-beta-fast"}, "N",
@@ -1625,7 +1625,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.yarn_beta_fast = std::stof(value);
         }
-    ).set_env("LLAMA_ARG_YARN_BETA_FAST"));
+    ).set_env("NANO_ARG_YARN_BETA_FAST"));
 
     add_opt(common_arg(
         {"-kvo", "--kv-offload"},
@@ -1634,7 +1634,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.no_kv_offload = !value;
         }
-    ).set_env("LLAMA_ARG_KV_OFFLOAD"));
+    ).set_env("NANO_ARG_KV_OFFLOAD"));
 
     add_opt(common_arg(
         {"--repack"},
@@ -1643,7 +1643,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.no_extra_bufts = !value;
         }
-    ).set_env("LLAMA_ARG_REPACK"));
+    ).set_env("NANO_ARG_REPACK"));
 
     add_opt(common_arg(
         {"--no-host"},
@@ -1651,7 +1651,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.no_host = true;
         }
-    ).set_env("LLAMA_ARG_NO_HOST"));
+    ).set_env("NANO_ARG_NO_HOST"));
 
     add_opt(common_arg(
         {"-ctk", "--cache-type-k"}, "TYPE",
@@ -1665,7 +1665,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.cache_type_k = kv_cache_type_from_str(value);
         }
-    ).set_env("LLAMA_ARG_CACHE_TYPE_K"));
+    ).set_env("NANO_ARG_CACHE_TYPE_K"));
 
     add_opt(common_arg(
         {"-ctv", "--cache-type-v"}, "TYPE",
@@ -1679,7 +1679,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.cache_type_v = kv_cache_type_from_str(value);
         }
-    ).set_env("LLAMA_ARG_CACHE_TYPE_V"));
+    ).set_env("NANO_ARG_CACHE_TYPE_V"));
 
     add_opt(common_arg(
         {"--act-type"}, "TYPE",
@@ -1698,7 +1698,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid value: " + value);
             }
         }
-    ).set_env("LLAMA_ARG_ACT_TYPE"));
+    ).set_env("NANO_ARG_ACT_TYPE"));
 
     add_opt(common_arg(
         {"--hellaswag"},
@@ -1706,7 +1706,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.hellaswag = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--hellaswag-tasks"}, "N",
@@ -1714,7 +1714,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.hellaswag_tasks = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--winogrande"},
@@ -1722,7 +1722,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.winogrande = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--winogrande-tasks"}, "N",
@@ -1730,7 +1730,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.winogrande_tasks = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--multiple-choice"},
@@ -1738,7 +1738,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.multiple_choice = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--multiple-choice-tasks"}, "N",
@@ -1746,7 +1746,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.multiple_choice_tasks = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--kl-divergence"},
@@ -1754,7 +1754,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.kl_divergence = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--save-all-logits", "--kl-divergence-base"}, "FNAME",
@@ -1762,7 +1762,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.logits_file = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--ppl-stride"}, "N",
@@ -1770,7 +1770,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.ppl_stride = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--ppl-output-type"}, "<0|1>",
@@ -1778,8 +1778,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.ppl_output_type = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_PERPLEXITY}));
-    if (ex == LLAMA_EXAMPLE_SERVER) {
+    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
+    if (ex == NANO_EXAMPLE_SERVER) {
         // this is to make sure this option appears in the server-specific section of the help message
         add_opt(common_arg(
             {"-np", "--parallel"}, "N",
@@ -1790,7 +1790,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 }
                 params.n_parallel = value;
             }
-        ).set_env("LLAMA_ARG_N_PARALLEL").set_examples({LLAMA_EXAMPLE_SERVER}));
+        ).set_env("NANO_ARG_N_PARALLEL").set_examples({NANO_EXAMPLE_SERVER}));
     } else {
         add_opt(common_arg(
             {"-np", "--parallel"}, "N",
@@ -1798,7 +1798,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             [](common_params & params, int value) {
                 params.n_parallel = value;
             }
-        ).set_env("LLAMA_ARG_N_PARALLEL"));
+        ).set_env("NANO_ARG_N_PARALLEL"));
     }
     add_opt(common_arg(
         {"-cb", "--cont-batching"},
@@ -1807,7 +1807,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.cont_batching = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CONT_BATCHING"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CONT_BATCHING"));
 
     add_opt(common_arg(
         {"-lm", "--load-mode"}, "MODE",
@@ -1819,15 +1819,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "- mmap+mlock: mmap + force system to keep model in RAM rather than swapping or compressing\n"
         "- dio: use DirectIO if available\n",
         [](common_params & params, const std::string & value) {
-            /**/ if (value == "auto")       { params.load_mode = LLAMA_LOAD_MODE_AUTO;       }
-            else if (value == "none")       { params.load_mode = LLAMA_LOAD_MODE_NONE;       }
-            else if (value == "mmap")       { params.load_mode = LLAMA_LOAD_MODE_MMAP;       }
-            else if (value == "mlock")      { params.load_mode = LLAMA_LOAD_MODE_MLOCK;      }
-            else if (value == "mmap+mlock") { params.load_mode = LLAMA_LOAD_MODE_MMAP_MLOCK; }
-            else if (value == "dio")        { params.load_mode = LLAMA_LOAD_MODE_DIRECT_IO;  }
+            /**/ if (value == "auto")       { params.load_mode = NANO_LOAD_MODE_AUTO;       }
+            else if (value == "none")       { params.load_mode = NANO_LOAD_MODE_NONE;       }
+            else if (value == "mmap")       { params.load_mode = NANO_LOAD_MODE_MMAP;       }
+            else if (value == "mlock")      { params.load_mode = NANO_LOAD_MODE_MLOCK;      }
+            else if (value == "mmap+mlock") { params.load_mode = NANO_LOAD_MODE_MMAP_MLOCK; }
+            else if (value == "dio")        { params.load_mode = NANO_LOAD_MODE_DIRECT_IO;  }
             else { throw std::invalid_argument("invalid value"); }
         }
-    ).set_env("LLAMA_ARG_LOAD_MODE"));
+    ).set_env("NANO_ARG_LOAD_MODE"));
 
     add_opt(common_arg(
         {"-lzm", "--lazy-mode"}, "MODE",
@@ -1836,12 +1836,12 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "- auto: on, but only for tensors larger than 4 GiB\n"
         "- off: always keep them resident",
         [](common_params & params, const std::string & value) {
-            /**/ if (value == "on")   { params.lazy_mode = LLAMA_LAZY_MODE_ON;   }
-            else if (value == "auto") { params.lazy_mode = LLAMA_LAZY_MODE_AUTO; }
-            else if (value == "off")  { params.lazy_mode = LLAMA_LAZY_MODE_OFF;  }
+            /**/ if (value == "on")   { params.lazy_mode = NANO_LAZY_MODE_ON;   }
+            else if (value == "auto") { params.lazy_mode = NANO_LAZY_MODE_AUTO; }
+            else if (value == "off")  { params.lazy_mode = NANO_LAZY_MODE_OFF;  }
             else { throw std::invalid_argument("invalid value"); }
         }
-    ).set_env("LLAMA_ARG_LAZY_MODE"));
+    ).set_env("NANO_ARG_LAZY_MODE"));
 
     add_opt(common_arg(
         {"--numa"}, "TYPE",
@@ -1850,14 +1850,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "- isolate: only spawn threads on CPUs on the node that execution started on\n"
         "- numactl: use the CPU map provided by numactl\n"
         "if run without this previously, it is recommended to drop the system page cache before using this\n"
-        "see https://github.com/ggml-org/llama.cpp/issues/1437",
+        "see upstream issue #1437",
         [](common_params & params, const std::string & value) {
             /**/ if (value == "distribute" || value == "") { params.numa = GGML_NUMA_STRATEGY_DISTRIBUTE; }
             else if (value == "isolate") { params.numa = GGML_NUMA_STRATEGY_ISOLATE; }
             else if (value == "numactl") { params.numa = GGML_NUMA_STRATEGY_NUMACTL; }
             else { throw std::invalid_argument("invalid value"); }
         }
-    ).set_env("LLAMA_ARG_NUMA"));
+    ).set_env("NANO_ARG_NUMA"));
 
     add_opt(common_arg(
         {"-dev", "--device"}, "<dev1,dev2,..>",
@@ -1866,7 +1866,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.devices = parse_device_list(value);
         }
-    ).set_env("LLAMA_ARG_DEVICE"));
+    ).set_env("NANO_ARG_DEVICE"));
 
     add_opt(common_arg(
         {"--list-devices"},
@@ -1882,7 +1882,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         "override tensor buffer type", [](common_params & params, const std::string & value) {
             parse_tensor_buffer_overrides(value, params.tensor_buft_overrides);
         }
-    ).set_env("LLAMA_ARG_OVERRIDE_TENSOR"));
+    ).set_env("NANO_ARG_OVERRIDE_TENSOR"));
 
     add_opt(common_arg(
         {"-cmoe", "--cpu-moe"},
@@ -1890,7 +1890,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.tensor_buft_overrides.push_back(llm_ffn_exps_cpu_override());
         }
-    ).set_env("LLAMA_ARG_CPU_MOE"));
+    ).set_env("NANO_ARG_CPU_MOE"));
 
     add_opt(common_arg(
         {"-ncmoe", "--n-cpu-moe"}, "N",
@@ -1901,7 +1901,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             llm_add_n_cpu_ffn_overrides(value, LLM_FFN_EXPS_REGEX, params.tensor_buft_overrides);
         }
-    ).set_env("LLAMA_ARG_N_CPU_MOE"));
+    ).set_env("NANO_ARG_N_CPU_MOE"));
 
     add_opt(common_arg(
         {"--moe-cache-mib"}, "N",
@@ -1912,7 +1912,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.moe_cache_size = (size_t) value*1024*1024;
         }
-    ).set_env("LLAMA_ARG_MOE_CACHE_MIB"));
+    ).set_env("NANO_ARG_MOE_CACHE_MIB"));
 
     add_opt(common_arg(
         {"--moe-cache-cpu-share"}, "F",
@@ -1924,7 +1924,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.moe_cache_cpu_share = share;
         }
-    ).set_env("LLAMA_ARG_MOE_CACHE_CPU_SHARE"));
+    ).set_env("NANO_ARG_MOE_CACHE_CPU_SHARE"));
 
     add_opt(common_arg(
         {"-ncffn", "--n-cpu-ffn"}, "N",
@@ -1936,7 +1936,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             llm_add_n_cpu_ffn_overrides(value, LLM_FFN_DENSE_REGEX, params.tensor_buft_overrides);
         }
-    ).set_env("LLAMA_ARG_N_CPU_FFN"));
+    ).set_env("NANO_ARG_N_CPU_FFN"));
     GGML_ASSERT(params.n_gpu_layers < 0); // string_format would need to be extended for a default >= 0
     add_opt(common_arg(
         {"-ngl", "--gpu-layers", "--n-gpu-layers"}, "N",
@@ -1949,13 +1949,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             } else {
                 params.n_gpu_layers = std::stoi(value);
             }
-            if (!llama_supports_gpu_offload()) {
+            if (!nano_supports_gpu_offload()) {
                 fprintf(stderr, "warning: no usable GPU found, --gpu-layers option will be ignored\n");
-                fprintf(stderr, "warning: one possible reason is that llama.cpp was compiled without GPU support\n");
+                fprintf(stderr, "warning: one possible reason is that Nano Inference was compiled without GPU support\n");
                 fprintf(stderr, "warning: consult docs/build.md for compilation instructions\n");
             }
         }
-    ).set_env("LLAMA_ARG_N_GPU_LAYERS"));
+    ).set_env("NANO_ARG_N_GPU_LAYERS"));
 
     add_opt(common_arg(
         {"--check-tensors"},
@@ -1998,7 +1998,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 }
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_ALIAS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_ALIAS"));
 
     add_opt(common_arg(
         {"--tags"}, "STRING",
@@ -2011,7 +2011,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 }
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_TAGS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_TAGS"));
 
     add_opt(common_arg(
         {"-m", "--model"}, "FNAME",
@@ -2019,7 +2019,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.model.path = value;
         }
-    ).set_env("LLAMA_ARG_MODEL"));
+    ).set_env("NANO_ARG_MODEL"));
 
     add_opt(common_arg(
         {"--ple", "--shard"}, "FNAME,...",
@@ -2030,7 +2030,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.model.shards.push_back(item);
             }
         }
-    ).set_env("LLAMA_ARG_SHARD"));
+    ).set_env("NANO_ARG_SHARD"));
 
     add_opt(common_arg(
         {"--host"}, "HOST",
@@ -2047,7 +2047,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("--host requires at least one address");
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_HOST"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_HOST"));
 
     add_opt(common_arg(
         {"--port"}, "PORT",
@@ -2055,7 +2055,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.port = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_PORT"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_PORT"));
 
     add_opt(common_arg(
         {"--reuse-port"},
@@ -2063,7 +2063,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.reuse_port = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_REUSE_PORT"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_REUSE_PORT"));
 
     add_opt(common_arg(
         {"--cors-origins"}, "ORIGINS",
@@ -2074,7 +2074,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.cors_origins = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CORS_ORIGINS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CORS_ORIGINS"));
 
     add_opt(common_arg(
         {"--cors-methods"}, "METHODS",
@@ -2082,7 +2082,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.cors_methods = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CORS_METHODS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CORS_METHODS"));
 
     add_opt(common_arg(
         {"--cors-headers"}, "HEADERS",
@@ -2090,7 +2090,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.cors_headers = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CORS_HEADERS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CORS_HEADERS"));
 
     add_opt(common_arg(
         {"--cors-credentials"},
@@ -2102,7 +2102,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.cors_credentials = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CORS_CREDENTIALS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CORS_CREDENTIALS"));
 
     add_opt(common_arg(
         {"--api-prefix"}, "PREFIX",
@@ -2110,7 +2110,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.api_prefix = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_API_PREFIX"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_API_PREFIX"));
 
     add_opt(common_arg(
         {"--embedding", "--embeddings"},
@@ -2118,16 +2118,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.embedding = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_EMBEDDINGS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_EMBEDDINGS"));
 
     add_opt(common_arg(
         {"--rerank", "--reranking"},
         string_format("enable reranking endpoint on server (default: %s)", "disabled"),
         [](common_params & params) {
             params.embedding = true;
-            params.pooling_type = LLAMA_POOLING_TYPE_RANK;
+            params.pooling_type = NANO_POOLING_TYPE_RANK;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_RERANKING"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_RERANKING"));
 
     add_opt(common_arg(
         {"--api-key"}, "KEY",
@@ -2139,7 +2139,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 }
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_API_KEY"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_API_KEY"));
 
     add_opt(common_arg(
         {"--api-key-file"}, "FNAME",
@@ -2157,7 +2157,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             key_file.close();
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_API_KEY_FILE"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_API_KEY_FILE"));
 
     add_opt(common_arg(
         {"--ssl-key-file"}, "FNAME",
@@ -2165,7 +2165,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.ssl_file_key = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SSL_KEY_FILE"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SSL_KEY_FILE"));
 
     add_opt(common_arg(
         {"--ssl-cert-file"}, "FNAME",
@@ -2173,7 +2173,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.ssl_file_cert = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SSL_CERT_FILE"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SSL_CERT_FILE"));
 
     add_opt(common_arg(
         {"--chat-template-kwargs"}, "STRING",
@@ -2192,7 +2192,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.default_template_kwargs[item.key()] = item.value().dump();
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CHAT_TEMPLATE_KWARGS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CHAT_TEMPLATE_KWARGS"));
 
     add_opt(common_arg(
         {"-to", "--timeout"}, "N",
@@ -2201,7 +2201,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.timeout_read  = value;
             params.timeout_write = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_TIMEOUT"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_TIMEOUT"));
 
     add_opt(common_arg(
         {"--sse-ping-interval"}, "N",
@@ -2209,7 +2209,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.sse_ping_interval = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SSE_PING_INTERVAL"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SSE_PING_INTERVAL"));
 
     add_opt(common_arg(
         {"--threads-http"}, "N",
@@ -2217,7 +2217,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.n_threads_http = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_THREADS_HTTP"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_THREADS_HTTP"));
 
     add_opt(common_arg(
         {"--cache-prompt"},
@@ -2226,7 +2226,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.cache_prompt = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CACHE_PROMPT"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CACHE_PROMPT"));
 
     add_opt(common_arg(
         {"--cache-reuse"}, "N",
@@ -2237,7 +2237,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.n_cache_reuse = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CACHE_REUSE"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CACHE_REUSE"));
 
     add_opt(common_arg(
         {"--metrics"},
@@ -2245,7 +2245,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.endpoint_metrics = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_ENDPOINT_METRICS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_ENDPOINT_METRICS"));
 
     add_opt(common_arg(
         {"--props"},
@@ -2253,7 +2253,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.endpoint_props = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_ENDPOINT_PROPS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_ENDPOINT_PROPS"));
 
     add_opt(common_arg(
         {"--slots"},
@@ -2262,7 +2262,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.endpoint_slots = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_ENDPOINT_SLOTS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_ENDPOINT_SLOTS"));
 
     add_opt(common_arg(
         {"--slot-save-path"}, "PATH",
@@ -2277,7 +2277,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.slot_save_path += DIRECTORY_SEPARATOR;
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SLOT_SAVE_PATH"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SLOT_SAVE_PATH"));
 
     add_opt(common_arg(
         {"--jinja"},
@@ -2286,7 +2286,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.use_jinja = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_JINJA"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_JINJA"));
 
     add_opt(common_arg(
         {"--prompt-hints"}, "[on|off]",
@@ -2300,7 +2300,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("error: expected 'on' or 'off'");
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_PROMPT_HINTS"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_PROMPT_HINTS"));
 
     add_opt(common_arg(
         {"--reasoning-format"}, "FORMAT",
@@ -2312,7 +2312,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.reasoning_format = common_reasoning_format_from_name(value);
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_THINK"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_THINK"));
 
     add_opt(common_arg(
         {"-rea", "--reasoning"}, "[on|off|auto]",
@@ -2331,7 +2331,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                     string_format("error: unknown value for --reasoning: '%s'\n", value.c_str()));
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_REASONING"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_REASONING"));
 
     add_opt(common_arg(
         {"--reasoning-effort"}, "LEVEL",
@@ -2344,7 +2344,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.default_template_kwargs["reasoning_effort"] = json(value).dump();
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_REASONING_EFFORT"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_REASONING_EFFORT"));
 
     add_opt(common_arg(
         {"--reasoning-budget"}, "N",
@@ -2353,7 +2353,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             if (value < -1) { throw std::invalid_argument("invalid value"); }
             params.sampling.reasoning_budget_tokens = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_THINK_BUDGET"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_THINK_BUDGET"));
 
     add_opt(common_arg(
         {"--reasoning-budget-message"}, "MESSAGE",
@@ -2361,7 +2361,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.sampling.reasoning_budget_message = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_THINK_BUDGET_MESSAGE"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_THINK_BUDGET_MESSAGE"));
 
     add_opt(common_arg(
         {"--reasoning-preserve"},
@@ -2377,7 +2377,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.preserve_reasoning_specified = true;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_REASONING_PRESERVE"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_REASONING_PRESERVE"));
 
     add_opt(common_arg(
         {"--chat-template"}, "JINJA_TEMPLATE",
@@ -2390,7 +2390,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.chat_template = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CHAT_TEMPLATE"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CHAT_TEMPLATE"));
 
     add_opt(common_arg(
         {"--chat-template-file"}, "JINJA_TEMPLATE_FILE",
@@ -2403,7 +2403,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.chat_template = read_file(value);
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CHAT_TEMPLATE_FILE"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CHAT_TEMPLATE_FILE"));
 
     add_opt(common_arg(
         {"--skip-chat-parsing"},
@@ -2415,7 +2415,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.force_pure_content_parser = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SKIP_CHAT_PARSING"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SKIP_CHAT_PARSING"));
 
     add_opt(common_arg(
         {"--prefill-assistant"},
@@ -2427,7 +2427,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.prefill_assistant = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_PREFILL_ASSISTANT"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_PREFILL_ASSISTANT"));
 
     add_opt(common_arg(
         {"--chat-input-special"},
@@ -2437,7 +2437,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.chat_input_special = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_CHAT_INPUT_SPECIAL"));
+    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CHAT_INPUT_SPECIAL"));
 
     add_opt(common_arg(
         {"-sps", "--slot-prompt-similarity"}, "SIMILARITY",
@@ -2445,7 +2445,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.slot_prompt_similarity = std::stof(value);
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--sleep-idle-seconds"}, "SECONDS",
@@ -2456,7 +2456,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.sleep_idle_seconds = value;
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--log-disable"},
@@ -2472,7 +2472,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params &, const std::string & value) {
             common_log_set_file(common_log_main(), value.c_str());
         }
-    ).set_env("LLAMA_ARG_LOG_FILE"));
+    ).set_env("NANO_ARG_LOG_FILE"));
 
     add_opt(common_arg(
         {"--log-jsonl"},
@@ -2481,7 +2481,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params &, bool value) {
             common_log_set_jsonl(value);
         }
-    ).set_env("LLAMA_ARG_LOG_JSONL"));
+    ).set_env("NANO_ARG_LOG_JSONL"));
 
     add_opt(common_arg(
         {"--log-prompts-dir"}, "PATH",
@@ -2494,7 +2494,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 fprintf(stderr, "warning: failed to create prompts-log-dir '%s': %s\n", value.c_str(), ec.message().c_str());
             }
         }
-    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--log-colors"}, "[on|off|auto]",
@@ -2512,7 +2512,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                     string_format("error: unknown value for --log-colors: '%s'\n", value.c_str()));
             }
         }
-    ).set_env("LLAMA_ARG_LOG_COLORS"));
+    ).set_env("NANO_ARG_LOG_COLORS"));
 
     add_opt(common_arg(
         {"-v", "--verbose", "--log-verbose"},
@@ -2537,7 +2537,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.verbosity = value;
             common_log_set_verbosity_thold(value);
         }
-    ).set_env("LLAMA_ARG_LOG_VERBOSITY"));
+    ).set_env("NANO_ARG_LOG_VERBOSITY"));
 
     add_opt(common_arg(
         {"--log-prefix"},
@@ -2546,7 +2546,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params &, bool value) {
             common_log_set_prefix(common_log_main(), value);
         }
-    ).set_env("LLAMA_ARG_LOG_PREFIX"));
+    ).set_env("NANO_ARG_LOG_PREFIX"));
 
     add_opt(common_arg(
         {"--log-timestamps"},
@@ -2555,7 +2555,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params &, bool value) {
             common_log_set_timestamps(common_log_main(), value);
         }
-    ).set_env("LLAMA_ARG_LOG_TIMESTAMPS"));
+    ).set_env("NANO_ARG_LOG_TIMESTAMPS"));
 
     //
     // speculative parameters
@@ -2570,7 +2570,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.speculative.draft.cpuparams.n_threads = std::thread::hardware_concurrency();
             }
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-threads-batch", "-tbd", "--threads-batch-draft"}, "N",
@@ -2581,7 +2581,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 params.speculative.draft.cpuparams_batch.n_threads = std::thread::hardware_concurrency();
             }
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-cpu-mask", "-Cd", "--cpu-mask-draft"}, "M",
@@ -2592,7 +2592,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid cpumask");
             }
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-cpu-range", "-Crd", "--cpu-range-draft"}, "lo-hi",
@@ -2603,7 +2603,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid range");
             }
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-cpu-strict", "--cpu-strict-draft"}, "<0|1>",
@@ -2611,7 +2611,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.speculative.draft.cpuparams.strict_cpu = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-prio", "--prio-draft"}, "N",
@@ -2622,7 +2622,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.speculative.draft.cpuparams.priority = (enum ggml_sched_priority) prio;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-poll", "--poll-draft"}, "<0|1>",
@@ -2630,7 +2630,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.speculative.draft.cpuparams.poll = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-cpu-mask-batch", "-Cbd", "--cpu-mask-batch-draft"}, "M",
@@ -2641,7 +2641,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid cpumask");
             }
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-cpu-strict-batch", "--cpu-strict-batch-draft"}, "<0|1>",
@@ -2649,7 +2649,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.speculative.draft.cpuparams_batch.strict_cpu = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-prio-batch", "--prio-batch-draft"}, "N",
@@ -2660,7 +2660,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.speculative.draft.cpuparams_batch.priority = (enum ggml_sched_priority) prio;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-poll-batch", "--poll-batch-draft"}, "<0|1>",
@@ -2668,7 +2668,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.speculative.draft.cpuparams_batch.poll = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-type-k", "-ctkd", "--cache-type-k-draft"}, "TYPE",
@@ -2682,7 +2682,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.speculative.draft.cache_type_k = kv_cache_type_from_str(value);
         }
-    ).set_env("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K"));
+    ).set_env("NANO_ARG_SPEC_DRAFT_CACHE_TYPE_K"));
 
     add_opt(common_arg(
         {"--spec-draft-type-v", "-ctvd", "--cache-type-v-draft"}, "TYPE",
@@ -2696,14 +2696,14 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.speculative.draft.cache_type_v = kv_cache_type_from_str(value);
         }
-    ).set_env("LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V"));
+    ).set_env("NANO_ARG_SPEC_DRAFT_CACHE_TYPE_V"));
 
     add_opt(common_arg(
         {"--spec-draft-override-tensor", "-otd", "--override-tensor-draft"}, "<tensor name pattern>=<buffer type>,...",
         "override tensor buffer type for draft model", [](common_params & params, const std::string & value) {
             parse_tensor_buffer_overrides(value, params.speculative.draft.tensor_buft_overrides);
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--spec-draft-cpu-moe", "-cmoed", "--cpu-moe-draft"},
@@ -2711,7 +2711,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params) {
             params.speculative.draft.tensor_buft_overrides.push_back(llm_ffn_exps_cpu_override());
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_CPU_MOE"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_CPU_MOE"));
 
     add_opt(common_arg(
         {"--spec-draft-n-cpu-moe", "--spec-draft-ncmoe", "-ncmoed", "--n-cpu-moe-draft"}, "N",
@@ -2722,7 +2722,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             llm_add_n_cpu_ffn_overrides(value, LLM_FFN_EXPS_REGEX, params.speculative.draft.tensor_buft_overrides);
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_N_CPU_MOE"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_N_CPU_MOE"));
 
     add_opt(common_arg(
         {"--spec-draft-n-max"}, "N",
@@ -2733,7 +2733,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.speculative.draft.n_max = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_N_MAX"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_N_MAX"));
 
     add_opt(common_arg(
         {"--spec-draft-n-min"}, "N",
@@ -2741,7 +2741,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, int value) {
             params.speculative.draft.n_min = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_N_MIN"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_N_MIN"));
 
     add_opt(common_arg(
         {"--spec-draft-n-ubatch"}, "N",
@@ -2752,7 +2752,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.speculative.draft.n_ubatch = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_N_UBATCH"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_N_UBATCH"));
 
     add_opt(common_arg(
         {"--spec-synth-len"}, "L",
@@ -2766,7 +2766,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.speculative.synth_len = length;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_SYNTH_LEN"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_SYNTH_LEN"));
 
     add_opt(common_arg(
         {"--spec-synth-rates"}, "P0,P1,...",
@@ -2786,7 +2786,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             }
             params.speculative.synth_rates = std::move(rates);
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_SYNTH_RATES"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_SYNTH_RATES"));
 
     add_opt(common_arg(
         {"--spec-draft-p-split", "--draft-p-split"}, "P",
@@ -2794,7 +2794,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.speculative.draft.p_split = std::stof(value);
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_P_SPLIT"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_P_SPLIT"));
 
     add_opt(common_arg(
         {"--spec-draft-p-min", "--draft-p-min"}, "P",
@@ -2802,7 +2802,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.speculative.draft.p_min = std::stof(value);
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_P_MIN"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_P_MIN"));
 
     add_opt(common_arg(
         {"--spec-draft-p-path"}, "P",
@@ -2810,7 +2810,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.speculative.draft.p_path = std::stof(value);
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_P_PATH"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_P_PATH"));
 
     add_opt(common_arg(
         {"--spec-draft-backend-sampling"},
@@ -2820,7 +2820,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, bool value) {
             params.speculative.draft.backend_sampling = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_BACKEND_SAMPLING"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_BACKEND_SAMPLING"));
 
     add_opt(common_arg(
         {"--spec-draft-sampling"}, "{greedy,probabilistic}",
@@ -2836,7 +2836,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                 throw std::invalid_argument("invalid value, must be one of: greedy, probabilistic");
             }
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_SAMPLING"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_SAMPLING"));
 
     add_opt(common_arg(
         {"--spec-draft-device", "-devd", "--device-draft"}, "<dev1,dev2,..>",
@@ -2845,7 +2845,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.speculative.draft.devices = parse_device_list(value);
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
     GGML_ASSERT(params.speculative.draft.n_gpu_layers < 0); // string_format would need to be extended for a default >= 0
     add_opt(common_arg(
         {"--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft"}, "N",
@@ -2859,13 +2859,13 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             } else {
                 params.speculative.draft.n_gpu_layers = std::stoi(value);
             }
-            if (!llama_supports_gpu_offload()) {
+            if (!nano_supports_gpu_offload()) {
                 fprintf(stderr, "warning: no usable GPU found, --gpu-layers-draft option will be ignored\n");
-                fprintf(stderr, "warning: one possible reason is that llama.cpp was compiled without GPU support\n");
+                fprintf(stderr, "warning: one possible reason is that Nano Inference was compiled without GPU support\n");
                 fprintf(stderr, "warning: consult docs/build.md for compilation instructions\n");
             }
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_N_GPU_LAYERS_DRAFT"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_N_GPU_LAYERS_DRAFT"));
 
     add_opt(common_arg(
         {"--spec-draft-model", "-md", "--model-draft"}, "FNAME",
@@ -2873,7 +2873,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         [](common_params & params, const std::string & value) {
             params.speculative.draft.mparams.path = value;
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_DRAFT_MODEL"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_MODEL"));
 
     add_opt(common_arg(
         {"--spec-type"}, common_speculative_all_types_str(),
@@ -2884,7 +2884,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             auto types = common_speculative_types_from_names(types_str);
             params.speculative.types.insert(params.speculative.types.end(), types.begin(), types.end());
         }
-    ).set_spec().set_examples({LLAMA_EXAMPLE_SERVER}).set_env("LLAMA_ARG_SPEC_TYPE"));
+    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_TYPE"));
 
     return ctx_arg;
 }

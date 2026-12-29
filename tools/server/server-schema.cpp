@@ -7,10 +7,10 @@
 namespace server_schema {
 
 //
-// llama.cpp-specific completion schema
+// Nano Inference-specific completion schema
 //
 
-std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params & params_base, task_params & params) {
+std::vector<std::unique_ptr<field>> make_nano_cmpl_schema(const common_params & params_base, task_params & params) {
     std::vector<std::unique_ptr<field>> fields;
     auto add = [&](field * f) {
         fields.emplace_back(f);
@@ -187,7 +187,7 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
         ->set_desc("If greater than 0, force samplers to return at least N possible tokens"));
 
     add((new field_bool("backend_sampling", params.sampling.backend_sampling))
-        ->set_desc("Use backend sampling instead of llama.cpp sampling"));
+        ->set_desc("Use backend sampling instead of Nano Inference sampling"));
 
     add((new field_bool("post_sampling_probs", params.post_sampling_probs))
         ->set_desc("Return probabilities of top n_probs tokens after applying the sampling chain"));
@@ -219,9 +219,9 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
                 }
             }
 
-            if (unique_breakers.size() > LLAMA_DRY_MAX_SEQ_BREAKERS) {
+            if (unique_breakers.size() > NANO_DRY_MAX_SEQ_BREAKERS) {
                 throw std::runtime_error(string_format(
-                    "Error: dry_sequence_breakers must contain at most %d distinct entries", LLAMA_DRY_MAX_SEQ_BREAKERS));
+                    "Error: dry_sequence_breakers must contain at most %d distinct entries", NANO_DRY_MAX_SEQ_BREAKERS));
             }
 
             ctx.params.sampling.dry_sequence_breakers = std::move(unique_breakers);
@@ -348,10 +348,10 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
         ->set_handler([&](field_eval_context & ctx, const json & data) {
             GGML_ASSERT(ctx.vocab != nullptr);
             if (!ctx.params.sampling.reasoning_budget_end.empty()) {
-                llama_tokens end_tag = ctx.params.sampling.reasoning_budget_end.front();
+                nano_tokens end_tag = ctx.params.sampling.reasoning_budget_end.front();
                 std::string message = json_value(data, "reasoning_budget_message", std::string());
                 if (!message.empty()) {
-                    llama_tokens message_tokens = common_tokenize(ctx.vocab, message, false, true);
+                    nano_tokens message_tokens = common_tokenize(ctx.vocab, message, false, true);
                     end_tag.insert(end_tag.begin(), message_tokens.begin(), message_tokens.end());
                 }
                 ctx.params.sampling.reasoning_budget_forced = std::move(end_tag);
@@ -364,7 +364,7 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
             GGML_ASSERT(ctx.vocab != nullptr);
             ctx.params.sampling.logit_bias.clear();
             const auto & logit_bias = data.at("logit_bias");
-            const int n_vocab = llama_vocab_n_tokens(ctx.vocab);
+            const int n_vocab = nano_vocab_n_tokens(ctx.vocab);
             auto parse_bias = [](const json & v, float & bias) -> bool {
                 if (v.is_number())                        { bias = v.get<float>(); return true; }
                 if (v.is_boolean() && !v.get<bool>())     { bias = -INFINITY;      return true; }
@@ -376,7 +376,7 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
                     float bias;
                     if (!parse_bias(el[1], bias)) continue;
                     if (el[0].is_number_integer()) {
-                        llama_token tok = el[0].get<llama_token>();
+                        nano_token tok = el[0].get<nano_token>();
                         if (tok >= 0 && tok < n_vocab) ctx.params.sampling.logit_bias.push_back({tok, bias});
                     } else if (el[0].is_string()) {
                         for (auto tok : common_tokenize(ctx.vocab, el[0].get<std::string>(), false))
@@ -388,7 +388,7 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
                     float bias;
                     if (!parse_bias(el.value(), bias)) continue;
                     char * end;
-                    llama_token tok = strtol(el.key().c_str(), &end, 10);
+                    nano_token tok = strtol(el.key().c_str(), &end, 10);
                     if (*end == 0) {
                         if (tok >= 0 && tok < n_vocab) ctx.params.sampling.logit_bias.push_back({tok, bias});
                     } else {
@@ -443,10 +443,10 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
     return fields;
 }
 
-task_params eval_llama_cmpl_schema(
-                const llama_vocab * vocab,
+task_params eval_nano_cmpl_schema(
+                const nano_vocab * vocab,
                 const common_params & params_base,
-                const std::vector<llama_logit_bias> & logit_bias_eog,
+                const std::vector<nano_logit_bias> & logit_bias_eog,
                 const json & data) {
     task_params params;
 
@@ -470,7 +470,7 @@ task_params eval_llama_cmpl_schema(
     ctx.vocab          = vocab;
     ctx.logit_bias_eog = &logit_bias_eog;
 
-    auto schema = make_llama_cmpl_schema(params_base, params);
+    auto schema = make_nano_cmpl_schema(params_base, params);
 
     // eval all fields in the schema
     for (const auto & f : schema) {

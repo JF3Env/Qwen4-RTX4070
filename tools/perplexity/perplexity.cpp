@@ -1,7 +1,7 @@
 #include "arg.h"
 #include "common.h"
 #include "log.h"
-#include "llama.h"
+#include "nano.h"
 
 #include <algorithm>
 #include <array>
@@ -24,7 +24,7 @@
 #endif
 
 struct results_perplexity {
-    std::vector<llama_token> tokens;
+    std::vector<nano_token> tokens;
     double                   ppl_value;
     std::vector<float>       logits;
     std::vector<float>       probs;
@@ -292,23 +292,23 @@ static void process_logits(int n_vocab, const float * logits, const int * tokens
     }
 }
 
-static results_perplexity perplexity_v2(llama_context * ctx, const common_params & params) {
+static results_perplexity perplexity_v2(nano_context * ctx, const common_params & params) {
     // Download: https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip
     // Run `./perplexity -m models/7B/ggml-model-q4_0.bin -f wiki.test.raw`
     // Output: `perplexity: 13.5106 [114/114]`
     // BOS tokens will be added for each chunk before eval
 
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
 
-    const bool add_bos = llama_vocab_get_add_bos(vocab);
-    GGML_ASSERT(!llama_vocab_get_add_eos(vocab));
+    const bool add_bos = nano_vocab_get_add_bos(vocab);
+    GGML_ASSERT(!nano_vocab_get_add_eos(vocab));
 
     LOG_INF("%s: tokenizing the input ..\n", __func__);
 
-    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, true);
+    std::vector<nano_token> tokens = common_tokenize(ctx, params.prompt, true);
 
-    const int n_ctx = llama_n_ctx(ctx);
+    const int n_ctx = nano_n_ctx(ctx);
 
     if (int(tokens.size()) < 2*n_ctx) {
         LOG_ERR("%s: you need at least %d tokens to evaluate perplexity with a context of %d\n",__func__,2*n_ctx,
@@ -343,7 +343,7 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params
     const int n_chunk = params.n_chunks < 0 ? n_chunk_max : std::min(params.n_chunks, n_chunk_max);
     const int n_batch = params.n_batch;
 
-    const int n_vocab = llama_vocab_n_tokens(vocab);
+    const int n_vocab = nano_vocab_n_tokens(vocab);
 
     int count = 0;
     double nll = 0.0;
@@ -363,7 +363,7 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params
         const auto t_start = std::chrono::high_resolution_clock::now();
 
         // clear the KV cache
-        llama_memory_clear(llama_get_memory(ctx), true);
+        nano_memory_clear(nano_get_memory(ctx), true);
 
         common_batch batch(ctx);
 
@@ -377,7 +377,7 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params
             }
 
             //LOG_DBG("    Batch %d: starts at %d, size is %d, n_past is %d\n",j,batch_start,batch_size,j * n_batch);
-            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+            if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get())) {
                 //LOG_ERR("%s : failed to eval\n", __func__);
                 return {tokens, -1, logit_history, prob_history};
             }
@@ -387,10 +387,10 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params
 
             // add BOS token for the first batch of each chunk
             if (add_bos && j == 0) {
-                tokens[batch_start] = llama_vocab_bos(vocab);
+                tokens[batch_start] = nano_vocab_bos(vocab);
             }
 
-            const auto * batch_logits = llama_get_logits(ctx);
+            const auto * batch_logits = nano_get_logits(ctx);
             logits.insert(logits.end(), batch_logits, batch_logits + size_t(batch_size) * n_vocab);
 
             if (j == 0) {
@@ -438,21 +438,21 @@ static results_perplexity perplexity_v2(llama_context * ctx, const common_params
     return {tokens, std::exp(nll / count), logit_history, prob_history};
 }
 
-static results_perplexity perplexity(llama_context * ctx, const common_params & params, const int32_t n_ctx) {
+static results_perplexity perplexity(nano_context * ctx, const common_params & params, const int32_t n_ctx) {
     if (params.ppl_stride > 0) {
         return perplexity_v2(ctx, params);
     }
 
     // Download: https://huggingface.co/datasets/ggml-org/ci/resolve/main/wikitext-2-raw-v1.zip
-    // Run `./llama-perplexity -m models/7B/ggml-model-q4_0.bin -f wiki.test.raw`
+    // Run `./nano-perplexity -m models/7B/ggml-model-q4_0.bin -f wiki.test.raw`
     // Output: `perplexity: 13.5106 [114/114]`
     // BOS tokens will be added for each chunk before eval
 
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
 
-    const bool add_bos = llama_vocab_get_add_bos(vocab);
-    GGML_ASSERT(!llama_vocab_get_add_eos(vocab));
+    const bool add_bos = nano_vocab_get_add_bos(vocab);
+    GGML_ASSERT(!nano_vocab_get_add_eos(vocab));
 
     std::ofstream logits_stream;
     if (!params.logits_file.empty()) {
@@ -469,7 +469,7 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
     auto tim1 = std::chrono::high_resolution_clock::now();
     LOG_INF("%s: tokenizing the input ..\n", __func__);
 
-    std::vector<llama_token> tokens = common_tokenize(ctx, params.prompt, true);
+    std::vector<nano_token> tokens = common_tokenize(ctx, params.prompt, true);
 
     auto tim2 = std::chrono::high_resolution_clock::now();
     LOG_INF("%s: tokenization took %g ms\n",__func__,1e-3*std::chrono::duration_cast<std::chrono::microseconds>(tim2-tim1).count());
@@ -492,7 +492,7 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
     const int n_chunk = params.n_chunks < 0 ? n_chunk_max : std::min(params.n_chunks, n_chunk_max);
     const int n_batch = params.n_batch;
 
-    const int n_vocab = llama_vocab_n_tokens(vocab);
+    const int n_vocab = nano_vocab_n_tokens(vocab);
 
     int count = 0;
     double nll = 0.0;
@@ -525,7 +525,7 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
     }
 
     // We get the logits for all the tokens in the context window (params.n_ctx)
-    // from llama_decode below.  Now, based on https://huggingface.co/docs/transformers/perplexity,
+    // from nano_decode below.  Now, based on https://huggingface.co/docs/transformers/perplexity,
     // calculate the perplexity over the last half of the window (so the model always has
     // some context to predict the token).
     //
@@ -547,7 +547,7 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
         const auto t_start = std::chrono::high_resolution_clock::now();
 
         // clear the KV cache
-        llama_memory_clear(llama_get_memory(ctx), true);
+        nano_memory_clear(nano_get_memory(ctx), true);
 
         for (int j = 0; j < num_batches; ++j) {
             const int batch_start = start + j * n_batch;
@@ -564,11 +564,11 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
 
                 // add BOS token for the first batch of each chunk
                 if (add_bos && j == 0) {
-                    tokens[seq_start] = llama_vocab_bos(vocab);
+                    tokens[seq_start] = nano_vocab_bos(vocab);
                 }
 
                 for (int k = 0; k < batch_size; ++k) {
-                    const llama_pos pos = j*n_batch + k;
+                    const nano_pos pos = j*n_batch + k;
                     const bool need_logits = pos >= first;
                     batch.add(tokens[seq_start + k], pos, seq, need_logits);
                     n_outputs += need_logits;
@@ -578,20 +578,20 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
                 tokens[seq_start] = token_org;
             }
 
-            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+            if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get())) {
                 LOG_INF("%s : failed to decode\n", __func__);
                 return {tokens, -1, logit_history, prob_history};
             }
 
             if (num_batches > 1 && n_outputs > 0) {
-                const auto * batch_logits = llama_get_logits(ctx);
+                const auto * batch_logits = nano_get_logits(ctx);
                 logits.insert(logits.end(), batch_logits, batch_logits + size_t(n_outputs) * n_vocab);
             }
         }
 
 
         if (i == 0) {
-            llama_synchronize(ctx);
+            nano_synchronize(ctx);
             const auto t_end = std::chrono::high_resolution_clock::now();
             const float t_total = std::chrono::duration<float>(t_end - t_start).count();
             LOG_INF("%s: %.2f seconds per pass - ETA ", __func__, t_total);
@@ -604,9 +604,9 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
         }
 
         for (int seq = 0; seq < n_seq_batch; seq++) {
-            const float * all_logits = num_batches > 1 ? logits.data() : llama_get_logits_ith(ctx, seq*n_ctx + first);
+            const float * all_logits = num_batches > 1 ? logits.data() : nano_get_logits_ith(ctx, seq*n_ctx + first);
 
-            llama_token * tokens_data = tokens.data() + start + seq*n_ctx + first;
+            nano_token * tokens_data = tokens.data() + start + seq*n_ctx + first;
             if (!params.logits_file.empty()) {
                 process_logits(logits_stream, n_vocab, all_logits,
                         tokens_data, n_ctx - 1 - first,
@@ -652,12 +652,12 @@ static results_perplexity perplexity(llama_context * ctx, const common_params & 
     return {tokens, ppl, logit_history, prob_history};
 }
 
-static bool decode_helper(llama_context * ctx, common_batch & batch, std::vector<float> & batch_logits, int n_batch, int n_vocab) {
+static bool decode_helper(nano_context * ctx, common_batch & batch, std::vector<float> & batch_logits, int n_batch, int n_vocab) {
     int prev_outputs = 0;
     for (int i = 0; i < batch.size(); i += n_batch) {
         const int n_tokens = std::min<int>(n_batch, batch.size() - i);
 
-        const int ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get_sub_batch(i, n_tokens));
+        const int ret = nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get_sub_batch(i, n_tokens));
         if (ret != 0) {
             LOG_ERR("failed to decode the batch, n_batch = %d, ret = %d\n", n_batch, ret);
             return false;
@@ -668,7 +668,7 @@ static bool decode_helper(llama_context * ctx, common_batch & batch, std::vector
             n_outputs += batch.tokens[j].output;
         }
 
-        memcpy(batch_logits.data() + size_t(prev_outputs)*n_vocab, llama_get_logits(ctx), size_t(n_outputs)*n_vocab*sizeof(float));
+        memcpy(batch_logits.data() + size_t(prev_outputs)*n_vocab, nano_get_logits(ctx), size_t(n_outputs)*n_vocab*sizeof(float));
 
         prev_outputs += n_outputs;
     }
@@ -679,7 +679,7 @@ static bool decode_helper(llama_context * ctx, common_batch & batch, std::vector
 #define K_TOKEN_CHUNK 4
 
 static void compute_logprobs(const float * batch_logits, int n_vocab, std::vector<std::thread>& workers,
-        const std::vector<std::pair<size_t, llama_token>>& eval_pairs, std::vector<float>& eval_results) {
+        const std::vector<std::pair<size_t, nano_token>>& eval_pairs, std::vector<float>& eval_results) {
     if (eval_results.size() != eval_pairs.size()) {
         eval_results.resize(eval_pairs.size());
     }
@@ -722,9 +722,9 @@ static void compute_logprobs(const float * batch_logits, int n_vocab, std::vecto
     }
 }
 
-static void hellaswag_score(llama_context * ctx, const common_params & params) {
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+static void hellaswag_score(nano_context * ctx, const common_params & params) {
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
 
     // Calculates hellaswag score (acc_norm) from prompt
     //
@@ -759,7 +759,7 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
     size_t hs_task_count = prompt_lines.size()/6;
     LOG_INF("%s : loaded %zu tasks from prompt.\n", __func__, hs_task_count);
 
-    const bool is_spm = llama_vocab_type(vocab) == LLAMA_VOCAB_TYPE_SPM;
+    const bool is_spm = nano_vocab_type(vocab) == NANO_VOCAB_TYPE_SPM;
     LOG_INF("================================= is_spm = %d\n", is_spm);
 
     // The tasks should be randomized so the score stabilizes quickly.
@@ -781,10 +781,10 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
         size_t ending_logprob_count[4];
         double ending_logprob[4];
 
-        size_t i_logits;        // starting index of logits in the llama_batch
+        size_t i_logits;        // starting index of logits in the nano_batch
         size_t common_prefix;   // max number of initial tokens that are the same in all sentences
         size_t required_tokens; // needed number of tokens to evaluate all 4 endings
-        std::vector<llama_token> seq_tokens[4];
+        std::vector<nano_token> seq_tokens[4];
     };
 
     LOG_INF("%s : selecting %zu %s tasks.\n", __func__, hs_task_count, (randomize_tasks?"randomized":"the first")  );
@@ -825,7 +825,7 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
             hs_cur.seq_tokens[2].size() - hs_cur.common_prefix +
             hs_cur.seq_tokens[3].size() - hs_cur.common_prefix;
 
-        //GGML_ASSERT(hs_cur.common_prefix >= ::llama_tokenize(ctx, hs_cur.context, true).size());
+        //GGML_ASSERT(hs_cur.common_prefix >= ::nano_tokenize(ctx, hs_cur.context, true).size());
 
         // Delete the selected random example from the prompt
         if (randomize_tasks) {
@@ -839,13 +839,13 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
 
     double acc = 0.0f;
 
-    const int n_ctx   = llama_n_ctx(ctx);
+    const int n_ctx   = nano_n_ctx(ctx);
     const int n_batch = params.n_batch;
 
-    const int n_vocab = llama_vocab_n_tokens(vocab);
+    const int n_vocab = nano_vocab_n_tokens(vocab);
 
     const int max_tasks_per_batch = 32;
-    const int max_seq = std::min(4*max_tasks_per_batch, (int) llama_n_seq_max(ctx));
+    const int max_seq = std::min(4*max_tasks_per_batch, (int) nano_n_seq_max(ctx));
 
     common_batch batch(ctx);
 
@@ -853,7 +853,7 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
     // TODO: this could be made smaller; it's currently the worst-case size
     std::vector<float> batch_logits(size_t(n_ctx)*n_vocab);
 
-    std::vector<std::pair<size_t, llama_token>> eval_pairs;
+    std::vector<std::pair<size_t, nano_token>> eval_pairs;
     std::vector<float> eval_results;
     std::vector<std::thread> workers(std::thread::hardware_concurrency());
 
@@ -908,11 +908,11 @@ static void hellaswag_score(llama_context * ctx, const common_params & params) {
             return;
         }
 
-        llama_memory_clear(llama_get_memory(ctx), true);
+        nano_memory_clear(nano_get_memory(ctx), true);
 
         // decode all tasks [i0, i1)
         if (!decode_helper(ctx, batch, batch_logits, n_batch, n_vocab)) {
-            LOG_ERR("%s: llama_decode() failed\n", __func__);
+            LOG_ERR("%s: nano_decode() failed\n", __func__);
             return;
         }
 
@@ -1005,7 +1005,7 @@ struct winogrande_entry {
     size_t required_tokens;
     size_t n_base1; // number of tokens for context + choice 1
     size_t n_base2; // number of tokens for context + choice 2
-    std::vector<llama_token> seq_tokens[2];
+    std::vector<nano_token> seq_tokens[2];
 };
 
 static std::vector<winogrande_entry> load_winogrande_from_csv(const std::string & prompt) {
@@ -1071,16 +1071,15 @@ static std::vector<winogrande_entry> load_winogrande_from_csv(const std::string 
 
 /*
  * Evaluates the Winogrande score.
- * Uses a CSV containing task index, dentence, choice 1, choice 2, answer (1 or 2)
- * You can get one such dataset from e.g. https://huggingface.co/datasets/ikawrakow/winogrande-eval-for-llama.cpp
- * As an example, the 1st row in the above dataset is
+ * Uses a CSV containing task index, sentence, choice 1, choice 2, answer (1 or 2)
+ * As an example, the 1st row in the dataset is
  *
  *    0,Sarah was a much better surgeon than Maria so _ always got the easier cases.,Sarah,Maria,2
  *
  */
-static void winogrande_score(llama_context * ctx, const common_params & params) {
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+static void winogrande_score(nano_context * ctx, const common_params & params) {
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
 
     constexpr int k_min_trailing_ctx = 3;
 
@@ -1136,13 +1135,13 @@ static void winogrande_score(llama_context * ctx, const common_params & params) 
 
     LOG_INF("%s : calculating winogrande score over selected tasks.\n", __func__);
 
-    const int n_ctx   = llama_n_ctx(ctx);
+    const int n_ctx   = nano_n_ctx(ctx);
     const int n_batch = params.n_batch;
 
-    const int n_vocab = llama_vocab_n_tokens(vocab);
+    const int n_vocab = nano_vocab_n_tokens(vocab);
 
     const int max_tasks_per_batch = 128;
-    const int max_seq = std::min(2*max_tasks_per_batch, (int) llama_n_seq_max(ctx));
+    const int max_seq = std::min(2*max_tasks_per_batch, (int) nano_n_seq_max(ctx));
 
     common_batch batch(ctx);
 
@@ -1150,7 +1149,7 @@ static void winogrande_score(llama_context * ctx, const common_params & params) 
     // TODO: this could be made smaller; it's currently the worst-case size
     std::vector<float> batch_logits(size_t(n_ctx)*n_vocab);
 
-    std::vector<std::pair<size_t, llama_token>> eval_pairs;
+    std::vector<std::pair<size_t, nano_token>> eval_pairs;
     std::vector<float> eval_results;
     std::vector<std::thread> workers(std::thread::hardware_concurrency());
 
@@ -1200,11 +1199,11 @@ static void winogrande_score(llama_context * ctx, const common_params & params) 
             return;
         }
 
-        llama_memory_clear(llama_get_memory(ctx), true);
+        nano_memory_clear(nano_get_memory(ctx), true);
 
         // decode all tasks [i0, i1)
         if (!decode_helper(ctx, batch, batch_logits, n_batch, n_vocab)) {
-            LOG_ERR("%s: llama_decode() failed\n", __func__);
+            LOG_ERR("%s: nano_decode() failed\n", __func__);
             return;
         }
 
@@ -1316,14 +1315,14 @@ struct multiple_choice_task {
     }
 
     // For evaluation
-    size_t i_logits;        // starting index of logits in the llama_batch
+    size_t i_logits;        // starting index of logits in the nano_batch
     size_t common_prefix;   // max number of initial tokens that are the same in all sentences
     size_t required_tokens; // needed number of tokens to evaluate all answers
-    std::vector<std::vector<llama_token>> seq_tokens;
+    std::vector<std::vector<nano_token>> seq_tokens;
     std::vector<float> log_probs;
 };
 
-static bool multiple_choice_prepare_one_task(llama_context * ctx, multiple_choice_task& task, bool log_error) {
+static bool multiple_choice_prepare_one_task(nano_context * ctx, multiple_choice_task& task, bool log_error) {
     if (task.question.empty() || task.mc1.answers.empty()) {
         if (log_error) {
             LOG_ERR("%s: found bad task with empty question and/or answers\n", __func__);
@@ -1374,17 +1373,15 @@ static bool multiple_choice_prepare_one_task(llama_context * ctx, multiple_choic
 //   * MMLU
 //   * TruthfulQA
 //
-// Validation datasets for these 4 tests can be found at
-//     https://huggingface.co/datasets/ikawrakow/validation-datasets-for-llama.cpp
-// The data for these datasets was extracted from
+// Validation datasets for these 4 tests are extracted from:
 //     git@hf.co:datasets/allenai/ai2_arc
 //     https://github.com/rowanz/hellaswag/blob/master/data/hellaswag_val.jsonl
 //     git@hf.co:datasets/Stevross/mmlu
 //     https://huggingface.co/datasets/truthful_qa
 //
-static void multiple_choice_score(llama_context * ctx, const common_params & params) {
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+static void multiple_choice_score(nano_context * ctx, const common_params & params) {
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
 
     std::istringstream strstream(params.prompt);
     uint32_t n_task;
@@ -1490,20 +1487,20 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
 
     LOG("\ntask\tacc_norm\n");
 
-    const int n_ctx   = llama_n_ctx(ctx);
+    const int n_ctx   = nano_n_ctx(ctx);
     const int n_batch = params.n_batch;
 
-    const int n_vocab = llama_vocab_n_tokens(vocab);
+    const int n_vocab = nano_vocab_n_tokens(vocab);
 
     const int max_tasks_per_batch = 32;
-    const int max_seq = std::min(4*max_tasks_per_batch, (int) llama_n_seq_max(ctx));
+    const int max_seq = std::min(4*max_tasks_per_batch, (int) nano_n_seq_max(ctx));
 
     common_batch batch(ctx);
 
     std::vector<float> tok_logits(n_vocab);
     std::vector<float> batch_logits(size_t(n_ctx)*n_vocab);
 
-    std::vector<std::pair<size_t, llama_token>> eval_pairs;
+    std::vector<std::pair<size_t, nano_token>> eval_pairs;
     std::vector<float> eval_results;
     std::vector<std::thread> workers(std::thread::hardware_concurrency());
     std::vector<int> batch_indeces;
@@ -1547,7 +1544,7 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
             }
 
             for (size_t i = 0; i < cur_task.common_prefix; ++i) {
-                //llama_batch_add(batch, cur_task.seq_tokens[0][i], i, { s0 + 0, s0 + 1, s0 + 2, s0 + 3}, false);
+                //nano_batch_add(batch, cur_task.seq_tokens[0][i], i, { s0 + 0, s0 + 1, s0 + 2, s0 + 3}, false);
                 batch.add(cur_task.seq_tokens[0][i], i, batch_indeces, false);
             }
             batch.set_output(batch.size() - 1, true); // we need logits for the last token of the common prefix
@@ -1579,11 +1576,11 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
             return;
         }
 
-        llama_memory_clear(llama_get_memory(ctx), true);
+        nano_memory_clear(nano_get_memory(ctx), true);
 
         // decode all tasks [i0, i1)
         if (!decode_helper(ctx, batch, batch_logits, n_batch, n_vocab)) {
-            LOG_ERR("%s: llama_decode() failed\n", __func__);
+            LOG_ERR("%s: nano_decode() failed\n", __func__);
             return;
         }
 
@@ -1671,9 +1668,9 @@ static void multiple_choice_score(llama_context * ctx, const common_params & par
     LOG_INF("\n");
 }
 
-static void kl_divergence(llama_context * ctx, const common_params & params) {
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+static void kl_divergence(nano_context * ctx, const common_params & params) {
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
 
     if (params.logits_file.empty()) {
         LOG_ERR("%s: you must provide a name of a file containing the log probabilities of the base model\n", __func__);
@@ -1695,7 +1692,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
 
     uint32_t n_ctx;
     in.read((char *)&n_ctx, sizeof(n_ctx));
-    if (n_ctx > llama_n_ctx(ctx)) {
+    if (n_ctx > nano_n_ctx(ctx)) {
         LOG_ERR("%s: %s has been computed with %u, while the current context is %d. Increase it with -c and retry\n",
                 __func__, params.logits_file.c_str(), n_ctx, params.n_ctx);
     }
@@ -1708,11 +1705,11 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
         LOG_ERR("%s: failed reading n_vocab, n_chunk from %s\n", __func__, params.logits_file.c_str());
         return;
     }
-    if (n_vocab != llama_vocab_n_tokens(vocab)) {
-        LOG_ERR("%s: inconsistent vocabulary (%d vs %d)\n", __func__, n_vocab, llama_vocab_n_tokens(vocab));
+    if (n_vocab != nano_vocab_n_tokens(vocab)) {
+        LOG_ERR("%s: inconsistent vocabulary (%d vs %d)\n", __func__, n_vocab, nano_vocab_n_tokens(vocab));
     }
 
-    std::vector<llama_token> tokens(size_t(n_ctx) * n_chunk);
+    std::vector<nano_token> tokens(size_t(n_ctx) * n_chunk);
     if (in.read((char *)tokens.data(), tokens.size()*sizeof(tokens[0])).fail()) {
         LOG_ERR("%s: failed reading evaluation tokens from %s\n", __func__, params.logits_file.c_str());
         return;
@@ -1725,7 +1722,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
     const int n_batch = params.n_batch;
     const int num_batches = (static_cast<int>(n_ctx) + n_batch - 1) / n_batch;
     // Calculate n_seq based on the logits file's n_ctx, but cap it at what the context supports
-    const int n_seq_max = llama_n_seq_max(ctx);
+    const int n_seq_max = nano_n_seq_max(ctx);
     int n_seq = std::max(1, n_batch / static_cast<int>(n_ctx));
     if (n_seq > n_seq_max) {
         LOG_WRN("%s: calculated n_seq=%d exceeds context's n_seq_max=%d, capping at %d\n",
@@ -1733,8 +1730,8 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
         n_seq = n_seq_max;
     }
     const int nv = 2*((n_vocab + 1)/2) + 4;
-    const bool add_bos = llama_vocab_get_add_bos(vocab);
-    GGML_ASSERT(!llama_vocab_get_add_eos(vocab));
+    const bool add_bos = nano_vocab_get_add_bos(vocab);
+    GGML_ASSERT(!nano_vocab_get_add_eos(vocab));
 
     common_batch batch(ctx);
 
@@ -1783,7 +1780,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
         const auto t_start = std::chrono::high_resolution_clock::now();
 
         // clear the KV cache
-        llama_memory_clear(llama_get_memory(ctx), true);
+        nano_memory_clear(nano_get_memory(ctx), true);
 
         for (int j = 0; j < num_batches; ++j) {
             const int batch_start = start + j * n_batch;
@@ -1800,7 +1797,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
 
                 // add BOS token for the first batch of each chunk
                 if (add_bos && j == 0) {
-                    tokens[seq_start] = llama_vocab_bos(vocab);
+                    tokens[seq_start] = nano_vocab_bos(vocab);
                 }
 
                 for (int k = 0; k < batch_size; ++k) {
@@ -1814,19 +1811,19 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
                 tokens[seq_start] = token_org;
             }
 
-            if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+            if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get())) {
                 LOG_ERR("%s : failed to decode\n", __func__);
                 return;
             }
 
             if (num_batches > 1 && n_outputs > 0) {
-                const auto * batch_logits = llama_get_logits(ctx);
+                const auto * batch_logits = nano_get_logits(ctx);
                 logits.insert(logits.end(), batch_logits, batch_logits + size_t(n_outputs) * n_vocab);
             }
         }
 
         if (i == 0) {
-            llama_synchronize(ctx);
+            nano_synchronize(ctx);
             const auto t_end = std::chrono::high_resolution_clock::now();
             const float t_total = std::chrono::duration<float>(t_end - t_start).count();
             LOG_INF("%s: %.2f seconds per pass - ETA ", __func__, t_total);
@@ -1847,7 +1844,7 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
                 return;
             }
 
-            const float * all_logits = num_batches > 1 ? logits.data() : llama_get_logits_ith(ctx, seq*n_ctx + first);
+            const float * all_logits = num_batches > 1 ? logits.data() : nano_get_logits_ith(ctx, seq*n_ctx + first);
 
             process_logits(n_vocab, all_logits, tokens.data() + start + seq*n_ctx + first, n_ctx - 1 - first,
                     workers, log_probs_uint16, kld, kld_ptr, p_diff_ptr);
@@ -1986,9 +1983,9 @@ static void kl_divergence(llama_context * ctx, const common_params & params) {
 }
 
 // satisfies -Wmissing-declarations
-int llama_perplexity(int argc, char ** argv);
+int nano_perplexity(int argc, char ** argv);
 
-int llama_perplexity(int argc, char ** argv) {
+int nano_perplexity(int argc, char ** argv) {
     std::setlocale(LC_NUMERIC, "C");
 
     common_params params;
@@ -1998,7 +1995,7 @@ int llama_perplexity(int argc, char ** argv) {
 
     common_init();
 
-    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_PERPLEXITY)) {
+    if (!common_params_parse(argc, argv, params, NANO_EXAMPLE_PERPLEXITY)) {
         return 1;
     }
 
@@ -2023,14 +2020,14 @@ int llama_perplexity(int argc, char ** argv) {
         params.n_ctx += params.ppl_stride/2;
     }
 
-    llama_backend_init();
-    llama_numa_init(params.numa);
+    nano_backend_init();
+    nano_numa_init(params.numa);
 
     // load the model and apply lora adapter, if any
-    auto llama_init = common_init_from_params(params);
+    auto nano_init = common_init_from_params(params);
 
-    auto * model = llama_init->model();
-    auto * ctx   = llama_init->context();
+    auto * model = nano_init->model();
+    auto * ctx   = nano_init->context();
 
     if (model == nullptr) {
         LOG_ERR("%s: unable to load model\n", __func__);
@@ -2042,7 +2039,7 @@ int llama_perplexity(int argc, char ** argv) {
         return 1;
     }
 
-    const int n_ctx_train = llama_model_n_ctx_train(model);
+    const int n_ctx_train = nano_model_n_ctx_train(model);
 
     if (params.n_ctx > n_ctx_train) {
         LOG_WRN("%s: model was trained on only %d context tokens (%d specified)\n",
@@ -2069,9 +2066,9 @@ int llama_perplexity(int argc, char ** argv) {
     }
 
     LOG("\n");
-    llama_perf_context_print(ctx);
+    nano_perf_context_print(ctx);
 
-    llama_backend_free();
+    nano_backend_free();
 
     return 0;
 }

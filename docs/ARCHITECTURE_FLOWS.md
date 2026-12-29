@@ -2,7 +2,7 @@
 
 **Nano Inference** is a minimal, zero-bloat, maximum-cohesion inference engine built specifically for `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` (`DFlash v9 Q4_K`) speculative decoding at 200k context (`-c 204800`, 190k active context, `Q8_0` KV cache, `F32` GDN recurrent state, 8 active routed experts) on a single 12 GiB RTX 4070 (`AD104`, `sm_89`) paired with an Intel Core `i5-12600K` and 64 GiB DDR5-4800 over PCIe 4.0 x8.
 
-Stripped to only the exact architectures (`qwen4exp`, `dflash2`, `delta-net-base`), tools (`llama-server`, `llama-perplexity`), 51 forward-only GGML ops, and execution paths (`CUDA sm_89` + `x86-64 AVX2/AVX-VNNI`), Nano Inference trades general-purpose framework overhead (`-383,459` net LOC, `73 -> 34 MiB` binaries, `0` strict unused warnings in [DEF-057](defects/DEF-057.md)) for full-stack co-design against the physical ceilings of this machine. Every architectural decision, memory budget, latency figure, and throughput milestone in this document is grounded directly in the measured defect and experiment ledger ([DEFECTS.md](DEFECTS.md), `DEF-001` through `DEF-057`).
+Stripped to only the exact architectures (`qwen4exp`, `dflash2`, `delta-net-base`), tools (`nano-server`, `nano-perplexity`), 51 forward-only GGML ops, and execution paths (`CUDA sm_89` + `x86-64 AVX2/AVX-VNNI`), Nano Inference trades general-purpose framework overhead (`-383,459` net LOC, `73 -> 34 MiB` binaries, `0` strict unused warnings in [DEF-057](defects/DEF-057.md)) for full-stack co-design against the physical ceilings of this machine. Every architectural decision, memory budget, latency figure, and throughput milestone in this document is grounded directly in the measured defect and experiment ledger ([DEFECTS.md](DEFECTS.md), `DEF-001` through `DEF-057`).
 
 ## Executive Summary and Hardware Roofline
 
@@ -22,7 +22,7 @@ Across `DEF-031` through `DEF-057`, steady-state 190k-context decode throughput 
 
 ## 1. Cohesive Story-Telling Codebase & Zero-Bloat Footprint (`DEF-057`)
 
-Waves 1-6 ([DEF-057](defects/DEF-057.md), 14 commits on `main`, `8be5294 -> bc2e1c7`) stripped every non-essential subsystem from the inherited `llama.cpp`/`ggml` repository and reorganized all remaining sources into a 4-tier story-telling layout where directory boundaries match runtime execution boundaries one-to-one.
+Waves 1-6 ([DEF-057](defects/DEF-057.md), 14 commits on `main`, `8be5294 -> bc2e1c7`) stripped every non-essential subsystem from the inherited `Nano Inference`/`ggml` repository and reorganized all remaining sources into a 4-tier story-telling layout where directory boundaries match runtime execution boundaries one-to-one.
 
 ### 1.1 Directory-to-Runtime Architecture Map
 
@@ -42,10 +42,10 @@ flowchart LR
     end
 
     subgraph tier_src ["Layer 3: Engine Orchestration (src/, 69,161 LOC / 66 files)"]
-        SR1["src/runtime/: llama.cpp, llama-context.cpp, llama-graph.cpp, llama-batch.cpp, llama-grammar.cpp"]
-        SR2["src/model/: llama-model.cpp, llama-model-loader.cpp, llama-mmap.cpp (O_DIRECT + io_uring PLE), llama-hparams.cpp"]
+        SR1["src/runtime/: nano.cpp, nano-context.cpp, nano-graph.cpp, nano-batch.cpp, nano-grammar.cpp"]
+        SR2["src/model/: nano-model.cpp, nano-model-loader.cpp, nano-mmap.cpp (O_DIRECT + io_uring PLE), nano-hparams.cpp"]
         SR3["src/models/: qwen4exp-model.cpp, qwen4exp-ple.cpp, qwen4exp-qsa.cpp, qwen4exp-graph.cpp, dflash2.cpp, delta-net-base.cpp"]
-        SR4["src/memory/: llama-kv-cache.cpp, llama-kv-cells.h (AVX2), llama-memory-hybrid-idx.cpp, llama-memory-recurrent.cpp"]
+        SR4["src/memory/: nano-kv-cache.cpp, nano-kv-cells.h (AVX2), nano-memory-hybrid-idx.cpp, nano-memory-recurrent.cpp"]
         SR5["src/moe/: moe-cache.cpp, moe-cache-borrow.cpp, moe-cache-copy.cpp, moe-cache-host.cpp, moe-cache-lru.h"]
     end
 
@@ -82,7 +82,7 @@ flowchart LR
 ```mermaid
 xychart-beta
     title "DEF-057 Binary Footprint Reduction: q4-056 (Bar) vs q4-057 (Line) (MiB)"
-    x-axis ["Total", "ggml-cuda", "common", "libllama", "ggml-cpu", "libmtmd", "ggml-base"]
+    x-axis ["Total", "ggml-cuda", "common", "libnano", "ggml-cpu", "libmtmd", "ggml-base"]
     y-axis "Size (MiB)" 0 --> 80
     bar [73.0, 58.0, 6.0, 3.7, 1.5, 0.9, 0.8]
     line [34.0, 24.0, 3.8, 3.2, 0.6, 0.0, 0.5]
@@ -93,7 +93,7 @@ xychart-beta
 ```mermaid
 xychart-beta
     title "Core & Removed Shared Libraries: q4-056 (Bar) vs q4-057 (Line) (MiB)"
-    x-axis ["common", "libllama", "ggml-cpu", "libmtmd", "ggml-base", "bench-impl", "quant-impl"]
+    x-axis ["common", "libnano", "ggml-cpu", "libmtmd", "ggml-base", "bench-impl", "quant-impl"]
     y-axis "Size (MiB)" 0 --> 7
     bar [6.0, 3.7, 1.5, 0.9, 0.8, 0.46, 0.13]
     line [3.8, 3.2, 0.61, 0.0, 0.48, 0.0, 0.0]
@@ -115,9 +115,9 @@ xychart-beta
 | Total build binaries (`libggml-cuda.so` + core libs) | `73 MiB` | **`34 MiB`** | **`-53.4%`** (`libggml-cuda.so` `58 -> 24 MiB`, `libmtmd/bench/quant` deleted) |
 | Tracked files / Git diff (`8be5294 -> bc2e1c7`) | `1,238` files | **`559` files** | **`-54.8%` files**, **`-383,459` net LOC** (`+27,603 / -411,062`) |
 | `GGML_OP_COUNT` / Autodiff / Dead Quants | `101` ops | **`51` ops** | **`-49.5%` ops**, backward engine removed, 19 dead quants pruned |
-| Strict unused warnings (`-Wall -Wextra -Wunused-*`) | Unaudited | **`0` warnings** | 103 dead `hparams`, 174 `LLM_KV`, 329 `LLM_TENSOR`, 243 `llama_layer` fields removed |
+| Strict unused warnings (`-Wall -Wextra -Wunused-*`) | Unaudited | **`0` warnings** | 103 dead `hparams`, 174 `LLM_KV`, 329 `LLM_TENSOR`, 243 `nano_layer` fields removed |
 | `tools/server/server-context.cpp` | `5,244 L` monolith | 6 units | `server-spec.h`, `server-slot.h`, `server-context-impl.h`, `server-loop.cpp`, `server-routes.cpp`, `server-context.cpp` |
-| `src/llama-moe-cache.cpp` | `3,694 L` monolith | 6 units (`src/moe/`) | `moe-cache.cpp`, `moe-cache-borrow.cpp`, `moe-cache-copy.cpp`, `moe-cache-host.cpp`, `moe-cache-internal.h`, `moe-cache-lru.h` |
+| `src/nano-moe-cache.cpp` | `3,694 L` monolith | 6 units (`src/moe/`) | `moe-cache.cpp`, `moe-cache-borrow.cpp`, `moe-cache-copy.cpp`, `moe-cache-host.cpp`, `moe-cache-internal.h`, `moe-cache-lru.h` |
 | `ggml/src/ggml-cuda/internal-ops.cu` | `2,781 L` monolith | 5 units | `runtime/internal-ops.cu`, `moe/cache-ops.cu`, `moe/host-call.cu`, `speculative/dflash2-ops.cu`, `speculative/ple-sync.cu` |
 | `ggml/src/ggml-cpu/moe-fast-x86.h` | `2,149 L` monolith | 6 headers (`moe-fast/`) | `moe-fast-common.h`, `moe-fast-q4k-asm.h`, `moe-fast-q5k-asm.h`, `moe-fast-q6k-asm.h`, `moe-fast-reduce-asm.h`, `moe-fast-x86.h` |
 | `src/models/qwen4exp.cpp` | `2,073 L` monolith | 5 units (`src/models/`) | `qwen4exp-internal.h`, `qwen4exp-model.cpp`, `qwen4exp-ple.cpp`, `qwen4exp-qsa.cpp`, `qwen4exp-graph.cpp` |
@@ -126,7 +126,7 @@ xychart-beta
 
 ## 2. End-to-End 190k-Context Speculative Decode Round
 
-A single speculative verification round evaluates `n_tokens = 2..8` tokens (1 confirmed anchor + 1..7 DFlash2 draft tokens) in one unbroken `CUDA0` captured graph (`<= 16` cached shape-keyed CUDA graphs, `MAX_DECODE_GRAPHS = 12`). Three asynchronous execution engines overlap continuously throughout the round: (1) Linux `io_uring` gathering Per-Layer Embeddings (PLE) behind Layer 0 (`src/model/llama-mmap.cpp` -> `ggml/src/ggml-cuda/speculative/ple-sync.cu`), (2) the 6 P-core CPU AVX2/VNNI pool computing 70% of MoE cache misses concurrently with GPU cached experts and `ffn_shexp` (`src/moe/moe-cache-host.cpp` -> `ggml/src/ggml-cpu/moe-fast/`), and (3) CUDA side streams filling 30% of MoE misses and booking LRU/CRF metadata behind the main graph (`ggml/src/ggml-cuda/moe/cache-ops.cu`).
+A single speculative verification round evaluates `n_tokens = 2..8` tokens (1 confirmed anchor + 1..7 DFlash2 draft tokens) in one unbroken `CUDA0` captured graph (`<= 16` cached shape-keyed CUDA graphs, `MAX_DECODE_GRAPHS = 12`). Three asynchronous execution engines overlap continuously throughout the round: (1) Linux `io_uring` gathering Per-Layer Embeddings (PLE) behind Layer 0 (`src/model/nano-mmap.cpp` -> `ggml/src/ggml-cuda/speculative/ple-sync.cu`), (2) the 6 P-core CPU AVX2/VNNI pool computing 70% of MoE cache misses concurrently with GPU cached experts and `ffn_shexp` (`src/moe/moe-cache-host.cpp` -> `ggml/src/ggml-cpu/moe-fast/`), and (3) CUDA side streams filling 30% of MoE misses and booking LRU/CRF metadata behind the main graph (`ggml/src/ggml-cuda/moe/cache-ops.cu`).
 
 ### 2.1 System Execution Topology
 
@@ -428,7 +428,7 @@ sequenceDiagram
     Note over Driver,State: Step 5 - Verification, Acceptance, and O(1) Rollback
     Driver->>Driver: Compare drafted tokens against target tokens -> accept k tokens + 1 bonus
     alt Rejected draft tail exists (k < n_draft)
-        Driver->>State: O(1) tail rollback on llama_kv_seq_pos & GDN state commit
+        Driver->>State: O(1) tail rollback on nano_kv_seq_pos & GDN state commit
     else All draft tokens accepted
         Driver->>State: Commit all verified cells and advance seq_pos
     end
@@ -467,7 +467,7 @@ flowchart TD
 
 Key low-level techniques validated through Phase 2:
 - **`sm_89` PTX Tensor Core & Warp Primitives (`0` spills):** `mma.sync.aligned.m16n8k32` (INT8 `Q*K^T` in `ggml/src/ggml-cuda/attention/fattn-vec-quant.cuh` `DEF-045` and small-K `Q8_0` in `matmul/mm-small-k.cu` `DEF-047`), `mma.sync.aligned.m16n8k16` (FP16 `P*V` in `DEF-045` and `attention/lightning-indexer.cu` `DEF-046`), in-register `movmatrix.sync.aligned.m8n8.trans.b16` + `ldmatrix.x4.trans` (`DEF-045`), branchless float ordering via `shr.s32` + `lop3.b32 0x1E` (`elementwise/argsort.cu` `DEF-048`, `elementwise/argmax.cu` `DEF-049`), fire-and-forget SMEM histograms `red.shared.add.u32` (`DEF-048`), ballot/popc/bfind/bitonic sort (`moe/cache-ops.cu` `DEF-051`), and strict PCIe coherence via `ld.global.cv` + `fence.sc.sys` + `st.global.wt` (`moe/host-call.cu` `DEF-051`, `speculative/ple-sync.cu` `DEF-056`).
-- **x86-64 `AVX2` + `AVX-VNNI` + `F16C` Inline Assembly (`0` YMM/XMM spills):** Multi-token weight-sharing `{vex} vpdpwssd` and `vcvtph2ps` with pinned accumulator registers (`ggml/src/ggml-cpu/moe-fast/moe-fast-{q4k,q5k,q6k}-asm.h` `DEF-041`), single-pass 4-YMM FMA weighted MoE reduction (`moe-fast/moe-fast-reduce-asm.h` `DEF-053`), 8-superblock batched `vdivps` + `vpdpbusd` `quantize_row_q8_K` (`ggml/src/ggml-cpu/quants/x86-quants.c` `DEF-055`), and runtime-CPUID-guarded AVX2 `vpshufps`/`vpermq` KV cell extraction and `vpcmpgtd`/`vpblendvb` F16 attention mask generation (`src/memory/llama-kv-cells.h`, `llama-kv-cache.cpp` `DEF-050`).
+- **x86-64 `AVX2` + `AVX-VNNI` + `F16C` Inline Assembly (`0` YMM/XMM spills):** Multi-token weight-sharing `{vex} vpdpwssd` and `vcvtph2ps` with pinned accumulator registers (`ggml/src/ggml-cpu/moe-fast/moe-fast-{q4k,q5k,q6k}-asm.h` `DEF-041`), single-pass 4-YMM FMA weighted MoE reduction (`moe-fast/moe-fast-reduce-asm.h` `DEF-053`), 8-superblock batched `vdivps` + `vpdpbusd` `quantize_row_q8_K` (`ggml/src/ggml-cpu/quants/x86-quants.c` `DEF-055`), and runtime-CPUID-guarded AVX2 `vpshufps`/`vpermq` KV cell extraction and `vpcmpgtd`/`vpblendvb` F16 attention mask generation (`src/memory/nano-kv-cells.h`, `nano-kv-cache.cpp` `DEF-050`).
 
 ---
 
@@ -475,7 +475,7 @@ Key low-level techniques validated through Phase 2:
 
 ### 7.1 190k-Context Throughput Progression (tok/s)
 
-Note: `Base` through `DEF-055` plot measured 190k fixed-tape totals (`LLAMA_SPEC_TAPE_TEXT=1`, `res.py`); `DEF-056` plots its 3-block real `--tools` ledger value (`202.2 tok/s` under `1.58` other cores); and `DEF-057` plots the final paired idle-host 3-block real `--tools` total (`205.6 tok/s` vs golden `q4-056` `205.5 tok/s`, `-0.1%` ms/round; paired fixed-tape `203.1 vs 203.1 tok/s`, `-0.0%` ms/round = zero regression).
+Note: `Base` through `DEF-055` plot measured 190k fixed-tape totals (`NANO_SPEC_TAPE_TEXT=1`, `res.py`); `DEF-056` plots its 3-block real `--tools` ledger value (`202.2 tok/s` under `1.58` other cores); and `DEF-057` plots the final paired idle-host 3-block real `--tools` total (`205.6 tok/s` vs golden `q4-056` `205.5 tok/s`, `-0.1%` ms/round; paired fixed-tape `203.1 vs 203.1 tok/s`, `-0.0%` ms/round = zero regression).
 
 ```mermaid
 xychart-beta

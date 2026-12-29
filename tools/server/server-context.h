@@ -31,10 +31,10 @@ struct server_context_meta {
     std::string eos_token_str;
 
     // sampling
-    std::vector<llama_logit_bias> logit_bias_eog;
+    std::vector<nano_logit_bias> logit_bias_eog;
 
     // model meta
-    enum llama_vocab_type model_vocab_type;
+    enum nano_vocab_type model_vocab_type;
     int32_t model_vocab_n_tokens;
     int32_t model_n_ctx_train;
     int32_t model_n_embd_inp;
@@ -49,7 +49,7 @@ struct server_context {
     server_context();
     ~server_context();
 
-    // load the model and initialize llama_context
+    // load the model and initialize nano_context
     // returns true on success
     bool load_model(common_params & params);
 
@@ -59,9 +59,9 @@ struct server_context {
     // terminate main loop (will unblock start_loop), readers waiting for a result get an error
     void terminate();
 
-    // get the underlaying llama_context, can return nullptr if sleeping
+    // get the underlaying nano_context, can return nullptr if sleeping
     // not thread-safe, should only be used from the main thread
-    llama_context * get_llama_context() const;
+    nano_context * get_nano_context() const;
 
     // get server metadata (read-only), can only be called after load_model()
     // not thread-safe, should only be used from the main thread

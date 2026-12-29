@@ -80,7 +80,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             task.id = rd.get_new_id();
 
             task.tokens = std::move(inputs[i]);
-            task.params = server_schema::eval_llama_cmpl_schema(
+            task.params = server_schema::eval_nano_cmpl_schema(
                     ctx_server.vocab,
                     params,
                     meta->logit_bias_eog,
@@ -158,7 +158,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
     } else {
         // in streaming mode, the first error must be treated as non-stream response
         // this is to match the OAI API behavior
-        // ref: https://github.com/ggml-org/llama.cpp/pull/16486#discussion_r2419657309
+        // ref: upstream PR #16486
         auto first_result = rd.next(req.should_stop);
         if (first_result == nullptr) {
             GGML_ASSERT(req.should_stop());
@@ -328,7 +328,7 @@ static json get_res_model_info(const server_context_meta & meta) {
         {"object",   "model"},
         {"architecture", server_model_architecture_json()},
         {"created",  std::time(0)},
-        {"owned_by", "llamacpp"},
+        {"owned_by", "nano"},
         {"meta",     {
             {"vocab_type",  meta.model_vocab_type},
             {"n_vocab",     meta.model_vocab_n_tokens},
@@ -352,7 +352,7 @@ static json get_res_models(const server_context_meta & meta) {
                 {"model", meta.model_name},
                 {"modified_at", ""},
                 {"size", ""},
-                {"digest", ""}, // dummy value, llama.cpp does not support managing model file's hash
+                {"digest", ""}, // dummy value, Nano Inference does not support managing model file's hash
                 {"type", "model"},
                 {"description", ""},
                 {"tags", json::array({""})},
@@ -755,7 +755,7 @@ void server_routes::init_routes() {
             const bool parse_special = json_value(body, "parse_special", true);
             const bool with_pieces = json_value(body, "with_pieces", false);
 
-            llama_tokens tokens = tokenize_mixed(ctx_server.vocab, body.at("content"), add_special, parse_special);
+            nano_tokens tokens = tokenize_mixed(ctx_server.vocab, body.at("content"), add_special, parse_special);
 
             if (with_pieces) {
                 for (const auto& token : tokens) {
@@ -793,7 +793,7 @@ void server_routes::init_routes() {
 
         std::string content;
         if (body.count("tokens") != 0) {
-            const llama_tokens tokens = body.at("tokens").get<llama_tokens>();
+            const nano_tokens tokens = body.at("tokens").get<nano_tokens>();
             content = tokens_to_str(ctx_server.vocab, tokens);
         }
 

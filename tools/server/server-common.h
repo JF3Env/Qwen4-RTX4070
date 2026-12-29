@@ -2,7 +2,7 @@
 
 #include "common.h"
 #include "log.h"
-#include "llama.h"
+#include "nano.h"
 #include "chat.h"
 
 #include "json.h"
@@ -76,7 +76,7 @@ struct server_grammar_trigger {
         value.type = (common_grammar_trigger_type) in.at("type").get<int>();
         value.value = in.at("value").get<std::string>();
         if (value.type == COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN) {
-            value.token = (llama_token) in.at("token").get<int>();
+            value.token = (nano_token) in.at("token").get<int>();
         }
     }
 
@@ -94,7 +94,7 @@ struct server_grammar_trigger {
 
 json format_error_response(const std::string & message, const enum error_type type);
 
-// path of the running llama-server binary, used to spawn siblings. throws on failure
+// path of the running nano-server binary, used to spawn siblings. throws on failure
 std::filesystem::path get_server_exec_path();
 
 //
@@ -116,7 +116,7 @@ json server_model_architecture_json();
  */
 struct server_tokens {
 private:
-    llama_tokens tokens;
+    nano_tokens tokens;
 
 public:
     server_tokens() = default;
@@ -128,37 +128,37 @@ public:
     server_tokens(server_tokens&&) = default;
     server_tokens& operator=(server_tokens&&) = default;
 
-    llama_token operator[](size_t index) { return tokens[index]; }
-    const llama_token& operator[](size_t index) const { return tokens[index]; }
+    nano_token operator[](size_t index) { return tokens[index]; }
+    const nano_token& operator[](size_t index) const { return tokens[index]; }
 
-    explicit server_tokens(const llama_tokens & tokens);
+    explicit server_tokens(const nano_tokens & tokens);
 
     // for debugging
     std::string str() const;
 
     // the next position after n_tokens. if n_tokens < 0, return the next position after all tokens.
-    llama_pos pos_next(int64_t n_tokens = -1) const;
+    nano_pos pos_next(int64_t n_tokens = -1) const;
 
     // number of tokens with position < max_pos
-    size_t size_up_to_pos(llama_pos max_pos) const;
+    size_t size_up_to_pos(nano_pos max_pos) const;
 
-    void push_back(llama_token tok);
+    void push_back(nano_token tok);
 
     void push_back(const server_tokens & other);
 
     // for compatibility with context shift and prompt truncation
-    void insert(const llama_tokens & inp_tokens);
+    void insert(const nano_tokens & inp_tokens);
 
     // for compatibility with speculative decoding, ctx shift
-    const llama_tokens & get_tokens() const;
+    const nano_tokens & get_tokens() const;
 
-    llama_tokens get_text_tokens() const;
+    nano_tokens get_text_tokens() const;
 
     std::vector<char> serialize() const;
-    static server_tokens deserialize(const llama_tokens & packed);
+    static server_tokens deserialize(const nano_tokens & packed);
 
     // for compatibility with speculative decoding
-    void set_token(llama_pos pos, llama_token id);
+    void set_token(nano_pos pos, nano_token id);
 
     size_t size() const { return tokens.size(); }
 
@@ -170,13 +170,13 @@ public:
 
     void keep_first(size_t n);
 
-    std::string detokenize(const llama_context * ctx, bool special) const;
+    std::string detokenize(const nano_context * ctx, bool special) const;
 
     size_t get_common_prefix(const server_tokens & b) const;
 
     common_chat_msg_spans find_message_spans(const common_chat_msg_delimiters & delims) const;
 
-    bool validate(const struct llama_context * ctx) const;
+    bool validate(const struct nano_context * ctx) const;
 
     server_tokens clone() const;
 };
@@ -201,7 +201,7 @@ json json_get_nested_values(const std::vector<std::string> & paths, const json &
  * - only string, example: "string"
  * - mixed string and tokens, example: [12, 34, "string", 56, 78]
  */
-llama_tokens tokenize_mixed(const llama_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special);
+nano_tokens tokenize_mixed(const nano_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special);
 
 // return the last index of character that can form a valid string
 // if the last character is potentially cut in half, return the index before the cut
@@ -210,7 +210,7 @@ size_t validate_utf8(const std::string& text);
 
 // tokenize a rendered chat prompt, user input parts are tokenized without special tokens unless chat_input_special is set
 server_tokens tokenize_chat_prompt(
-        const llama_vocab * vocab,
+        const nano_vocab * vocab,
         const common_chat_session & session,
         bool chat_input_special);
 
@@ -218,14 +218,14 @@ server_tokens tokenize_chat_prompt(
  * break the input "prompt" object into multiple prompts if needed, then tokenize them
  */
 std::vector<server_tokens> tokenize_input_prompts(
-        const llama_vocab * vocab,
+        const nano_vocab * vocab,
         const json & json_prompt,
         bool add_special,
         bool parse_special);
 
 // tokenize a single prompt, see tokenize_input_prompts() for the supported shapes
 server_tokens tokenize_input_subprompt(
-        const llama_vocab * vocab,
+        const nano_vocab * vocab,
         const json & json_prompt,
         bool add_special,
         bool parse_special);
@@ -254,7 +254,7 @@ json oaicompat_completion_params_parse(const json & body);
 
 // used by /chat/completions endpoint
 json oaicompat_chat_params_parse(
-    const llama_vocab * vocab,
+    const nano_vocab * vocab,
     json & body, /* openai api json semantics */
     const server_chat_params & opt,
     common_chat_session & out_session);
@@ -420,15 +420,15 @@ struct server_metrics {
 // other utils
 //
 
-std::vector<llama_token_data> get_token_probabilities(llama_context * ctx, int idx, size_t n_top);
+std::vector<nano_token_data> get_token_probabilities(nano_context * ctx, int idx, size_t n_top);
 
 std::string safe_json_to_str(const json & data);
 
-std::string tokens_to_str(llama_context * ctx, const llama_tokens & tokens);
-std::string tokens_to_str(const llama_vocab * vocab, const llama_tokens & tokens);
+std::string tokens_to_str(nano_context * ctx, const nano_tokens & tokens);
+std::string tokens_to_str(const nano_vocab * vocab, const nano_tokens & tokens);
 
 // format incomplete utf-8 multibyte character for output
-std::string tokens_to_output_formatted_string(const llama_context * ctx, const llama_token token);
+std::string tokens_to_output_formatted_string(const nano_context * ctx, const nano_token token);
 
 // format server-sent event (SSE), return the formatted string to send
 // note: if data is a json array, it will be sent as multiple events, one per item

@@ -17,8 +17,8 @@ namespace server_schema {
 
 struct field_eval_context {
     task_params & params;
-    const llama_vocab * vocab = nullptr;
-    const std::vector<llama_logit_bias> * logit_bias_eog = nullptr;
+    const nano_vocab * vocab = nullptr;
+    const std::vector<nano_logit_bias> * logit_bias_eog = nullptr;
     field_eval_context(task_params & params) : params(params) {}
 };
 
@@ -91,14 +91,14 @@ struct field_nested : public field {
     virtual void eval(field_eval_context & ctx, const json & data) override;
 };
 
-std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(
+std::vector<std::unique_ptr<field>> make_nano_cmpl_schema(
                     const common_params & params_base,
                     task_params & params);
 
-task_params eval_llama_cmpl_schema(
-                    const llama_vocab * vocab,
+task_params eval_nano_cmpl_schema(
+                    const nano_vocab * vocab,
                     const common_params & params_base,
-                    const std::vector<llama_logit_bias> & logit_bias_eog,
+                    const std::vector<nano_logit_bias> & logit_bias_eog,
                     const json & data);
 
 } // namespace server_schema

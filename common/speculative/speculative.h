@@ -1,6 +1,6 @@
 #pragma once
 
-#include "llama.h"
+#include "nano.h"
 #include "common.h"
 
 struct common_speculative;
@@ -47,7 +47,7 @@ common_speculative_output_limits common_speculative_get_output_limits(
         int32_t n_batch, int32_t n_parallel, int32_t n_draft);
 
 // return true if the target and draft models have compatible vocabs
-bool common_speculative_are_compatible(const llama_model * model_tgt, const llama_model * model_dft);
+bool common_speculative_are_compatible(const nano_model * model_tgt, const nano_model * model_dft);
 
 common_speculative * common_speculative_init(common_params_speculative & params, uint32_t n_seq);
 
@@ -64,27 +64,27 @@ struct common_speculative_draft_params {
     // can be used to constraint the max draft based on the remaining context size
     int32_t n_max = -1;
 
-    llama_pos   pos0;
-    llama_token id_last;
+    nano_pos   pos0;
+    nano_token id_last;
 
     // TODO: remove in the future by keeping track of the prompt from the _begin() call and the consecutive accept calls
-    const llama_tokens * prompt;
+    const nano_tokens * prompt;
 
     // the generated draft from the last _draft() call
-    llama_tokens * result;
+    nano_tokens * result;
 
     // candidate distribution per drafted token; set it to make draft-simple, draft-mtp and draft-dflash2 sample
-    std::vector<std::vector<llama_token_data>> * result_q = nullptr;
+    std::vector<std::vector<nano_token_data>> * result_q = nullptr;
 
     // the target's temp and seed, read only when the drafter samples probabilistically
     float    temp = 1.0f;
-    uint32_t seed = LLAMA_DEFAULT_SEED;
+    uint32_t seed = NANO_DEFAULT_SEED;
 };
 
-common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, llama_seq_id seq_id);
+common_speculative_draft_params & common_speculative_get_draft_params(common_speculative * spec, nano_seq_id seq_id);
 
 // optionally call once at the beginning of a new generation
-void common_speculative_begin(common_speculative * spec, llama_seq_id seq_id, const llama_tokens & prompt);
+void common_speculative_begin(common_speculative * spec, nano_seq_id seq_id, const nano_tokens & prompt);
 
 // process the batch and update the internal state of the speculative context
 bool common_speculative_process(common_speculative * spec, const common_batch & batch);
@@ -93,11 +93,11 @@ bool common_speculative_process(common_speculative * spec, const common_batch & 
 void common_speculative_draft(common_speculative * spec);
 
 // informs the speculative context that n_accepted tokens were accepted by the target model
-void common_speculative_accept(common_speculative * spec, llama_seq_id, uint16_t n_accepted);
+void common_speculative_accept(common_speculative * spec, nano_seq_id, uint16_t n_accepted);
 
 // (optional) get/set internal state
-bool common_speculative_get_state(common_speculative * spec, llama_seq_id seq_id, std::vector<uint8_t> & data);
-void common_speculative_set_state(common_speculative * spec, llama_seq_id seq_id, const std::vector<uint8_t> & data);
+bool common_speculative_get_state(common_speculative * spec, nano_seq_id seq_id, std::vector<uint8_t> & data);
+void common_speculative_set_state(common_speculative * spec, nano_seq_id seq_id, const std::vector<uint8_t> & data);
 
 // print statistics about the speculative decoding
 void common_speculative_print_stats(const common_speculative * spec);
@@ -109,11 +109,11 @@ struct common_speculative_deleter {
 typedef std::unique_ptr<common_speculative, common_speculative_deleter> common_speculative_ptr;
 
 struct common_speculative_init_result {
-    common_speculative_init_result(common_params & params, llama_model * model_tgt, llama_context * ctx_tgt);
+    common_speculative_init_result(common_params & params, nano_model * model_tgt, nano_context * ctx_tgt);
     ~common_speculative_init_result();
 
-    llama_model   * model();
-    llama_context * context();
+    nano_model   * model();
+    nano_context * context();
 
 private:
     struct impl;
@@ -122,4 +122,4 @@ private:
 
 using common_speculative_init_result_ptr = std::unique_ptr<common_speculative_init_result>;
 
-common_speculative_init_result_ptr common_speculative_init_from_params(common_params & params, llama_model * model_tgt, llama_context * ctx_tgt);
+common_speculative_init_result_ptr common_speculative_init_from_params(common_params & params, nano_model * model_tgt, nano_context * ctx_tgt);

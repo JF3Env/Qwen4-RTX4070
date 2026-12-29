@@ -1,8 +1,8 @@
-# llama-server Development Documentation
+# nano-server Development Documentation
 
-This document provides an in-depth technical overview of `llama-server`, intended for maintainers and contributors.
+This document provides an in-depth technical overview of `nano-server`, intended for maintainers and contributors.
 
-If you are an end user consuming `llama-server` as a product, please refer to the main [README](./README.md) instead.
+If you are an end user consuming `nano-server` as a product, please refer to the main [README](./README.md) instead.
 
 ## Scope of features
 
@@ -15,7 +15,7 @@ In-scope types of feature:
     - Multimodal input/output
     - Memory management: save/load state, context checkpoints
     - Model management
-    - Features that are required by Llama Chat
+    - Features that are required by Nano Chat
 - Frontend:
     - Chat-oriented features, example: basic chat, image upload, edit messages
     - Agentic features, example: MCP
@@ -27,7 +27,7 @@ Out-of-scope features:
 
 - Backend:
     - Features that require a loop of external API calls, e.g. server-side agentic loop. This is because external API calls in C++ are costly to maintain. Any complex third-party logic should be implemented outside of server code.
-    - Features that expose the internal state of the model to the API, example: getting the intermediate activation from API. This is because llama.cpp doesn't support a stable API for doing this, and relying on `eval_callback` can make it complicated to maintain as this API is not intended to be used in multi-sequence setup.
+    - Features that expose the internal state of the model to the API, example: getting the intermediate activation from API. This is because Nano Inference doesn't support a stable API for doing this, and relying on `eval_callback` can make it complicated to maintain as this API is not intended to be used in multi-sequence setup.
     - Model-specific features. All API calls and features must remain model-agnostic.
 - Frontend:
     - Third-party plugins, it is costly to maintain a public plugin API for such features. Instead, users can make their own MCP server for their needs.
@@ -45,8 +45,8 @@ The server supports two primary operating modes:
 
 The core architecture consists of the following components:
 
-- `server_context`: Holds the primary inference state, including the main `llama_context` and all active slots.
-- `server_slot`: An abstraction over a single “sequence” in llama.cpp, responsible for managing individual parallel inference requests.
+- `server_context`: Holds the primary inference state, including the main `nano_context` and all active slots.
+- `server_slot`: An abstraction over a single “sequence” in Nano Inference, responsible for managing individual parallel inference requests.
 - `server_routes`: Middleware layer between `server_context` and the HTTP interface; handles JSON parsing/formatting and request routing logic.
 - `server_http_context`: Implements the HTTP server using `cpp-httplib`.
 - `server_queue`: Thread-safe queue used by HTTP workers to submit new tasks to `server_context`.
@@ -79,7 +79,7 @@ The server context maintains a single batch shared across all slots. When `updat
 
 Batching constraints apply: slots can only be batched together if they share compatible configurations. For instance, slots using a specific LoRA adapter can be batched with each other, but not with slots using a different LoRA adapter or no adapter at all.
 
-Once the batch reaches capacity or all slots have been processed, `llama_decode` is called to execute the inference. This operation represents the primary computational bottleneck in `update_slots()`.
+Once the batch reaches capacity or all slots have been processed, `nano_decode` is called to execute the inference. This operation represents the primary computational bottleneck in `update_slots()`.
 
 Following decoding, the system either retrieves embeddings or samples the next token using `common_sampler_sample`. If a slot has remaining prompt tokens to process, it yields until the next `update_slots()` iteration.
 
@@ -174,15 +174,15 @@ The diagram shows the buffer touch points. The live wire (chunks streamed to the
 
 ### Testing
 
-`llama-server` includes an automated test suite based on `pytest`.
+`nano-server` includes an automated test suite based on `pytest`.
 
-The framework automatically starts a `llama-server` instance, sends requests, and validates responses.
+The framework automatically starts a `nano-server` instance, sends requests, and validates responses.
 
 For detailed instructions, see the [test documentation](./tests/README.md).
 
 ### API for tools
 
-This endpoint is intended to be used internally by Llama Chat and subject to change or to be removed in the future.
+This endpoint is intended to be used internally by Nano Chat and subject to change or to be removed in the future.
 
 **GET /tools**
 
@@ -240,7 +240,7 @@ That requires `JSON.stringify` when formatted to message content:
 }
 ```
 
-When the client disconnects during an MCP tool call, or the call exceeds `timeout_ms`, `llama-server` sends `notifications/cancelled` with the request id to the MCP server and returns an error.
+When the client disconnects during an MCP tool call, or the call exceeds `timeout_ms`, `nano-server` sends `notifications/cancelled` with the request id to the MCP server and returns an error.
 
 Set `stream: true` in the request body to stream a tool's output as it runs, instead of waiting for it to finish. Only certain tools accept this (for ex. `exec_shell_command`);
 returns 404 if tool doesn't support it.
@@ -295,9 +295,9 @@ For the direction from router to child:
 
 ### Model management API (router mode)
 
-Model management API was added via PR [#23976](https://github.com/ggml-org/llama.cpp/pull/23976)
+Model management API was added via PR #23976 (upstream PR #23976)
 
-The main goal of this API is to allow downloading models and/or removing models from Llama Chat. It relies on the model cache infrastructure under the hood to manage the list of models dynamically.
+The main goal of this API is to allow downloading models and/or removing models from Nano Chat. It relies on the model cache infrastructure under the hood to manage the list of models dynamically.
 
 Instead of building everything from the ground up (like what most AI agents will do when you ask them to implement a similar feature), we built on top of existing, already well-engineered components inside the codebase:
 - Model cache infrastructure as mentioned above (`common/download.h`)
@@ -306,14 +306,14 @@ Instead of building everything from the ground up (like what most AI agents will
 
 The flow for downloading a new model:
 - POST request comes in --> `post_router_models` --> validation
-- A new `llama-server` subprocess will be spawned with the `SERVER_ROLE_DOWNLOAD` role (see `server_role_type` in `server-common.h`)
+- A new `nano-server` subprocess will be spawned with the `SERVER_ROLE_DOWNLOAD` role (see `server_role_type` in `server-common.h`)
 - Child process runs the download and report status back to router via stdin/out
 - If a stop request comes in, the router asks the child process to stop (same mechanism as running a model in child process)
 - Otherwise, upon completion, we call `load_models()` to refresh the list of models
 
-### Service socket (`llama service`)
+### Service socket (`nano service`)
 
-The service is the router with a second `server_http_context` bound to a UNIX socket (`--service-sock`, see `server-service.{h,cpp}`). The socket gets the same routes as the TCP port, minus the API key, plus `/service/*`. Only the socket serves those, so "spawn a process with these arguments" is reachable by the local user alone: the socket file lives in the data directory (`~/.llama` or `$LLAMA_HOME`, created with `0700` permissions on POSIX).
+The service is the router with a second `server_http_context` bound to a UNIX socket (`--service-sock`, see `server-service.{h,cpp}`). The socket gets the same routes as the TCP port, minus the API key, plus `/service/*`. Only the socket serves those, so "spawn a process with these arguments" is reachable by the local user alone: the socket file lives in the data directory (`~/.nano` or `$NANO_HOME`, created with `0700` permissions on POSIX).
 
 `POST /service/spawn` goes to `server_models::spawn()`:
 - the args are parsed with `common_preset_context::load_from_args()`, the router-reserved options are dropped (`ROUTER_RESERVED_ARGS`), and the result is merged over the router's own args, so the request wins
@@ -323,20 +323,20 @@ The service is the router with a second `server_http_context` bound to a UNIX so
 
 Each child's stderr lines go through `server_models::on_child_log()` into a `server_log_ring` (one per instance, 2000 lines), which `GET /service/logs` drains.
 
-`llama serve` (`llama_serve()` in `app/service.cpp`) runs `llama_server()` when it has no model, when `-hf` names a preset repo, or for an option that prints something and exits (`--help`, ...). A router started by the `llama` binary starts its children with the hidden `llama serve-child`, which always runs `llama_server()`, so a child never goes through the service. With a model, `llama serve` starts the service if needed, posts the args, the cwd and `server_models_spawn_env()` to `/service/spawn`, and follows `/service/logs` until the model exits.
+`nano serve` (`nano_serve()` in `app/service.cpp`) runs `nano_server()` when it has no model, when `-hf` names a preset repo, or for an option that prints something and exits (`--help`, ...). A router started by the `nano` binary starts its children with the hidden `nano serve-child`, which always runs `nano_server()`, so a child never goes through the service. With a model, `nano serve` starts the service if needed, posts the args, the cwd and `server_models_spawn_env()` to `/service/spawn`, and follows `/service/logs` until the model exits.
 
 That stream is opened with `lease=1` and counted per model in `server_service_leases`. Ctrl+C only exits the process: the service sees the stream end, whatever the reason (Ctrl+C, closed terminal, crash), and unloads the model when no other stream holds it.
 
-`llama serve` passes router options to the service it starts. It sets `check_router_options` on `/service/spawn` so the router compares the requested options with its effective settings, including defaults and environment variables. `/service/status` reports support for this check without exposing the settings.
+`nano serve` passes router options to the service it starts. It sets `check_router_options` on `/service/spawn` so the router compares the requested options with its effective settings, including defaults and environment variables. `/service/status` reports support for this check without exposing the settings.
 
-`llama service start` spawns `llama service run --detached` with `common_subproc` and waits until `/service/status` answers with the pid of the lock file. The detached process calls `setsid()` (POSIX) and redirects its stdio to `service.log` before running `llama_server()`; on Windows `subprocess_option_no_window` keeps it off the console. `service.lock` is held with `common_file_lock` for the life of the process: it decides which process is the service before anything binds, and the OS releases it when the process dies, so a crash or a reused pid never blocks the next start. `server_service_running()` probes it by taking it for an instant, hence the retries before telling that it is held. The lock file `service.json` (pid, port, url, sock, build, args) only describes the running service: it is written once the listeners are up and removed by `clean_up()`; `llama service stop` posts `/service/stop`, waits for `service.lock` to be released and kills the pid after 30 s.
+`nano service start` spawns `nano service run --detached` with `common_subproc` and waits until `/service/status` answers with the pid of the lock file. The detached process calls `setsid()` (POSIX) and redirects its stdio to `service.log` before running `nano_server()`; on Windows `subprocess_option_no_window` keeps it off the console. `service.lock` is held with `common_file_lock` for the life of the process: it decides which process is the service before anything binds, and the OS releases it when the process dies, so a crash or a reused pid never blocks the next start. `server_service_running()` probes it by taking it for an instant, hence the retries before telling that it is held. The lock file `service.json` (pid, port, url, sock, build, args) only describes the running service: it is written once the listeners are up and removed by `clean_up()`; `nano service stop` posts `/service/stop`, waits for `service.lock` to be released and kills the pid after 30 s.
 
 ### Sleep mode
 
-Sleep mode was initially introduced in PR [#18228](https://github.com/ggml-org/llama.cpp/pull/18228). The main idea is to have:
+Sleep mode was initially introduced in PR #18228 (upstream PR #18228). The main idea is to have:
 - `server_queue` keeping track of the idle timeout
 - When the timeout is detected, `server_queue` signals to `server_context_impl` that it should go into sleep
-- `server_context_impl` frees all `llama_context` and `mtmd_context`
+- `server_context_impl` frees all `nano_context` and `mtmd_context`
 
 Compared to simply exiting the whole process, this approach allows accessing some read-only endpoints during sleep, while also handling wakeup-on-request. Any inference request will wake the server up.
 
@@ -346,7 +346,7 @@ Call stack on entering sleeping:
     - snapshots `/props`, `/models` and metrics; the model is still alive here
 - `cb1(true)` --> `server_context_impl::handle_sleeping_state`
     - `callback_state(SERVER_STATE_SLEEPING)` --> reported to router in child mode
-    - `destroy()` --> frees `llama_context` and `mtmd_context`
+    - `destroy()` --> frees `nano_context` and `mtmd_context`
 - `condition_tasks.wait` until `req_stop_sleeping`
 
 Call stack on waking up:
@@ -365,28 +365,28 @@ IMPORTANT: any handler that touches the model or contexts (`ctx_server.mctx`, `c
 
 ### Notable Related PRs
 
-- Initial server implementation: https://github.com/ggml-org/llama.cpp/pull/1443
-- Parallel decoding support: https://github.com/ggml-org/llama.cpp/pull/3228
-- Refactor introducing `server_queue` and `server_response`: https://github.com/ggml-org/llama.cpp/pull/5065
-- Reranking endpoint: https://github.com/ggml-org/llama.cpp/pull/9510
-- Multimodal model support (`libmtmd`): https://github.com/ggml-org/llama.cpp/pull/12898
-- Unified KV cache handling: https://github.com/ggml-org/llama.cpp/pull/16736
-- Separation of HTTP logic into dedicated files: https://github.com/ggml-org/llama.cpp/pull/17216
-- Large-scale code base split into smaller files: https://github.com/ggml-org/llama.cpp/pull/17362
-- Introduction of router mode: https://github.com/ggml-org/llama.cpp/pull/17470
-- Speculative decoding: https://github.com/ggml-org/llama.cpp/pull/17808 and rework in https://github.com/ggml-org/llama.cpp/pull/17808
-- INI presets: https://github.com/ggml-org/llama.cpp/pull/17859 (+ refactoring: https://github.com/ggml-org/llama.cpp/pull/18169)
-- Sleeping mode: https://github.com/ggml-org/llama.cpp/pull/18228
-- Resumable streaming (SSE replay buffer): https://github.com/ggml-org/llama.cpp/pull/23226
+- Initial server implementation: upstream PR #1443
+- Parallel decoding support: upstream PR #3228
+- Refactor introducing `server_queue` and `server_response`: upstream PR #5065
+- Reranking endpoint: upstream PR #9510
+- Multimodal model support (`libmtmd`): upstream PR #12898
+- Unified KV cache handling: upstream PR #16736
+- Separation of HTTP logic into dedicated files: upstream PR #17216
+- Large-scale code base split into smaller files: upstream PR #17362
+- Introduction of router mode: upstream PR #17470
+- Speculative decoding: upstream PR #17808 and rework in upstream PR #17808
+- INI presets: upstream PR #17859 (+ refactoring: upstream PR #18169)
+- Sleeping mode: upstream PR #18228
+- Resumable streaming (SSE replay buffer): upstream PR #23226
 
 
 
 
-## Llama Chat
+## Nano Chat
 
-The project includes Llama Chat, a web-based chat app for interacting with `llama-server`. It supports both single-model (`MODEL` mode) and multi-model (`ROUTER` mode) operation.
+The project includes Nano Chat, a web-based chat app for interacting with `nano-server`. It supports both single-model (`MODEL` mode) and multi-model (`ROUTER` mode) operation.
 
-The SvelteKit-based app is introduced in this PR: https://github.com/ggml-org/llama.cpp/pull/14839
+The SvelteKit-based app is introduced in this PR: upstream PR #14839
 
 ### Features
 
@@ -443,6 +443,6 @@ npm run test
 npm run build
 ```
 
-After `public/index.html` has been generated, rebuild `llama-server` as described in the [build](#build) section to include the updated UI.
+After `public/index.html` has been generated, rebuild `nano-server` as described in the [build](#build) section to include the updated UI.
 
-**Note:** The Vite dev server automatically proxies API requests to `http://localhost:9931`. Make sure `llama-server` is running on that port during development.
+**Note:** The Vite dev server automatically proxies API requests to `http://localhost:9931`. Make sure `nano-server` is running on that port during development.

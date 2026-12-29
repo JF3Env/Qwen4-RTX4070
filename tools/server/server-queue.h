@@ -104,7 +104,7 @@ public:
     // returns once work() is done (may throw exceptions)
     // must be called from start_loop() thread (ideally inside callback_update_slots)
     // use case: return metrics while encode/decode is running
-    // ref: https://github.com/ggml-org/llama.cpp/pull/27041
+    // ref: upstream PR #27041
     //
     // tasks declined by callback_new_task are put back in the queue once this returns
     void yield_to_queue(std::function<void()> && work);

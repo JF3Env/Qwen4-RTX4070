@@ -5,10 +5,10 @@
 #include "build-info.h"
 #include "common.h"
 
-#include "../../src/runtime/llama-ext.h"
+#include "../../src/runtime/nano-ext.h"
 
 #include "log.h"
-#include "llama.h"
+#include "nano.h"
 #include "sampling.h"
 #include "speculative.h"
 #include "unicode.h"
@@ -356,7 +356,7 @@ void common_init() {
     common_log_set_prefix(common_log_main(), true);
     common_log_set_timestamps(common_log_main(), true);
 
-    llama_log_set(common_log_default_callback, NULL);
+    nano_log_set(common_log_default_callback, NULL);
 }
 
 void common_params_print_info(const common_params & params, bool print_devices) {
@@ -365,7 +365,7 @@ void common_params_print_info(const common_params & params, bool print_devices) 
 #else
     const char * build_type = " (debug)";
 #endif
-    COM_TRC("%s: build %d (%s) with %s for %s%s\n", __func__, llama_build_number(), llama_commit(), llama_compiler(), llama_build_target(), build_type);
+    COM_TRC("%s: build %d (%s) with %s for %s%s\n", __func__, nano_build_number(), nano_commit(), nano_compiler(), nano_build_target(), build_type);
 
     const int verbosity = common_log_get_verbosity_thold();
     COM_INF("%s: verbosity = %d (adjust with the `-lv N` CLI arg)\n", __func__, verbosity);
@@ -393,9 +393,9 @@ std::string common_params_get_system_info(const common_params & params) {
 #if defined(_WIN32) && (_WIN32_WINNT >= 0x0601) && !defined(__MINGW64__) // windows 7 and later
     // TODO: windows + arm64 + mingw64
     DWORD logicalProcessorCount = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-    os << " / " << logicalProcessorCount << " | " << llama_print_system_info();
+    os << " / " << logicalProcessorCount << " | " << nano_print_system_info();
 #else
-    os << " / " << std::thread::hardware_concurrency() << " | " << llama_print_system_info();
+    os << " / " << std::thread::hardware_concurrency() << " | " << nano_print_system_info();
 #endif
 
     return os.str();
@@ -555,7 +555,7 @@ std::string string_from(const std::vector<int> & values) {
     return buf.str();
 }
 
-std::string string_from(const struct llama_context * ctx, const std::vector<llama_token> & tokens) {
+std::string string_from(const struct nano_context * ctx, const std::vector<nano_token> & tokens) {
     std::stringstream buf;
 
     buf << "[ ";
@@ -616,27 +616,27 @@ void string_process_escapes(std::string & input) {
     input.resize(output_idx);
 }
 
-bool string_parse_kv_override(const char * data, std::vector<llama_model_kv_override> & overrides) {
+bool string_parse_kv_override(const char * data, std::vector<nano_model_kv_override> & overrides) {
     const char * sep = strchr(data, '=');
     if (sep == nullptr || sep - data >= 128) {
         COM_ERR("%s: malformed KV override '%s'\n", __func__, data);
         return false;
     }
-    llama_model_kv_override kvo;
+    nano_model_kv_override kvo;
     std::strncpy(kvo.key, data, sep - data);
     kvo.key[sep - data] = 0;
     sep++;
     if (strncmp(sep, "int:", 4) == 0) {
         sep += 4;
-        kvo.tag = LLAMA_KV_OVERRIDE_TYPE_INT;
+        kvo.tag = NANO_KV_OVERRIDE_TYPE_INT;
         kvo.val_i64 = std::atol(sep);
     } else if (strncmp(sep, "float:", 6) == 0) {
         sep += 6;
-        kvo.tag = LLAMA_KV_OVERRIDE_TYPE_FLOAT;
+        kvo.tag = NANO_KV_OVERRIDE_TYPE_FLOAT;
         kvo.val_f64 = std::atof(sep);
     } else if (strncmp(sep, "bool:", 5) == 0) {
         sep += 5;
-        kvo.tag = LLAMA_KV_OVERRIDE_TYPE_BOOL;
+        kvo.tag = NANO_KV_OVERRIDE_TYPE_BOOL;
         if (std::strcmp(sep, "true") == 0) {
             kvo.val_bool = true;
         } else if (std::strcmp(sep, "false") == 0) {
@@ -647,7 +647,7 @@ bool string_parse_kv_override(const char * data, std::vector<llama_model_kv_over
         }
     } else if (strncmp(sep, "str:", 4) == 0) {
         sep += 4;
-        kvo.tag = LLAMA_KV_OVERRIDE_TYPE_STR;
+        kvo.tag = NANO_KV_OVERRIDE_TYPE_STR;
         if (strlen(sep) > 127) {
             COM_ERR("%s: malformed KV override '%s', value cannot exceed 127 chars\n", __func__, data);
             return false;
@@ -933,7 +933,7 @@ static std::filesystem::path get_home_directory() {
 #endif
 
 std::filesystem::path fs_get_cache_directory() {
-    std::filesystem::path cache_directory = common_get_env("LLAMA_CACHE");
+    std::filesystem::path cache_directory = common_get_env("NANO_CACHE");
     if (!cache_directory.empty()) {
         return cache_directory;
     }
@@ -948,7 +948,7 @@ std::filesystem::path fs_get_cache_directory() {
         cache_directory = get_home_directory() / ".cache";
     }
 #endif
-    return cache_directory / "llama.cpp";
+    return cache_directory / "nano";
 }
 
 static std::filesystem::path fs_get_config_root() {
@@ -968,15 +968,15 @@ static std::filesystem::path fs_get_config_root() {
 }
 
 std::filesystem::path fs_get_legacy_config_directory() {
-    return fs_get_config_root() / "llama.cpp";
+    return fs_get_config_root() / "nano";
 }
 
 std::filesystem::path fs_get_config_directory() {
-    return fs_get_config_root() / "llama";
+    return fs_get_config_root() / "nano";
 }
 
 std::filesystem::path fs_get_data_directory() {
-    std::filesystem::path data_directory = common_get_env("LLAMA_HOME");
+    std::filesystem::path data_directory = common_get_env("NANO_HOME");
     if (!data_directory.empty()) {
         return data_directory;
     }
@@ -985,9 +985,9 @@ std::filesystem::path fs_get_data_directory() {
     if (data_directory.empty()) {
         throw std::runtime_error("Failed to find %LOCALAPPDATA% directory");
     }
-    return data_directory / "llama";
+    return data_directory / "nano";
 #else
-    return get_home_directory() / ".llama";
+    return get_home_directory() / ".nano";
 #endif
 }
 
@@ -1054,7 +1054,7 @@ bool tty_enable_ansi() {
 
 // TODO: move to common/sampling
 static void common_init_sampler_from_model(
-    const llama_model * model,
+    const nano_model * model,
     common_params_sampling & sparams) {
 
     const uint64_t config = sparams.user_sampling_config;
@@ -1065,7 +1065,7 @@ static void common_init_sampler_from_model(
         }
 
         char buf[64] = {0};
-        if (llama_model_meta_val_str(model, key, buf, sizeof(buf)) > 0) {
+        if (nano_model_meta_val_str(model, key, buf, sizeof(buf)) > 0) {
             char * end = nullptr;
             int32_t v = strtol(buf, &end, 10);
             if (end && end != buf) {
@@ -1080,7 +1080,7 @@ static void common_init_sampler_from_model(
         }
 
         char buf[128] = {0};
-        if (llama_model_meta_val_str(model, key, buf, sizeof(buf)) > 0) {
+        if (nano_model_meta_val_str(model, key, buf, sizeof(buf)) > 0) {
             char * end = nullptr;
             float v = strtof(buf, &end);
             if (end && end != buf) {
@@ -1092,7 +1092,7 @@ static void common_init_sampler_from_model(
     // Sampling sequence
     if (!(config & common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_SAMPLERS)) {
         char buf[512] = {0};
-        if (llama_model_meta_val_str(model, llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_SEQUENCE), buf, sizeof(buf)) > 0) {
+        if (nano_model_meta_val_str(model, nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_SEQUENCE), buf, sizeof(buf)) > 0) {
             const std::vector<std::string> sampler_names = string_split<std::string>(std::string(buf), ';');
             if (!sampler_names.empty()) {
                 sparams.samplers = common_sampler_types_from_names(sampler_names);
@@ -1100,17 +1100,17 @@ static void common_init_sampler_from_model(
         }
     }
 
-    get_int32(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_TOP_K),           sparams.top_k,           common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_K);
-    get_float(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_TOP_P),           sparams.top_p,           common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_P);
-    get_float(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_MIN_P),           sparams.min_p,           common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIN_P);
-    get_float(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_XTC_PROBABILITY), sparams.xtc_probability, common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_XTC_PROBABILITY);
-    get_float(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_XTC_THRESHOLD),   sparams.xtc_threshold,   common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_XTC_THRESHOLD);
-    get_float(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_TEMP),            sparams.temp,            common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TEMP);
-    get_int32(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_PENALTY_LAST_N),  sparams.penalty_last_n,  common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_LAST_N);
-    get_float(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_PENALTY_REPEAT),  sparams.penalty_repeat,  common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_REPEAT);
-    get_int32(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT),        sparams.mirostat,        common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT);
-    get_float(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT_TAU),    sparams.mirostat_tau,    common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU);
-    get_float(llama_model_meta_key_str(LLAMA_MODEL_META_KEY_SAMPLING_MIROSTAT_ETA),    sparams.mirostat_eta,    common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA);
+    get_int32(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_TOP_K),           sparams.top_k,           common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_K);
+    get_float(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_TOP_P),           sparams.top_p,           common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TOP_P);
+    get_float(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_MIN_P),           sparams.min_p,           common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIN_P);
+    get_float(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_XTC_PROBABILITY), sparams.xtc_probability, common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_XTC_PROBABILITY);
+    get_float(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_XTC_THRESHOLD),   sparams.xtc_threshold,   common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_XTC_THRESHOLD);
+    get_float(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_TEMP),            sparams.temp,            common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_TEMP);
+    get_int32(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_PENALTY_LAST_N),  sparams.penalty_last_n,  common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_LAST_N);
+    get_float(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_PENALTY_REPEAT),  sparams.penalty_repeat,  common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_PENALTY_REPEAT);
+    get_int32(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_MIROSTAT),        sparams.mirostat,        common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT);
+    get_float(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_MIROSTAT_TAU),    sparams.mirostat_tau,    common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_TAU);
+    get_float(nano_model_meta_key_str(NANO_MODEL_META_KEY_SAMPLING_MIROSTAT_ETA),    sparams.mirostat_eta,    common_params_sampling_config::COMMON_PARAMS_SAMPLING_CONFIG_MIROSTAT_ETA);
 }
 
 struct common_init_result::impl {
@@ -1121,19 +1121,19 @@ struct common_init_result::impl {
 
     common_threadpools threadpools;
 
-    llama_model_ptr   model;
-    llama_context_ptr context;
+    nano_model_ptr   model;
+    nano_context_ptr context;
 
     std::vector<common_sampler_ptr> samplers;
-    std::vector<llama_sampler_seq_config> samplers_seq_config;
+    std::vector<nano_sampler_seq_config> samplers_seq_config;
 };
 
 common_init_result::common_init_result(common_params & params, bool model_only) :
     pimpl(new impl{}) {
-    auto mparams = common_model_params_to_llama(params);
-    auto cparams = common_context_params_to_llama(params);
+    auto mparams = common_model_params_to_nano(params);
+    auto cparams = common_context_params_to_nano(params);
 
-    llama_model * model = common_model_load(params.model.get_paths(), mparams);
+    nano_model * model = common_model_load(params.model.get_paths(), mparams);
     if (model == NULL) {
         return;
     }
@@ -1144,7 +1144,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         return;
     }
 
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
 
     // embeddings need the whole batch in one ubatch, so n_batch must not be larger than n_ubatch
     // (server.cpp does this check for --embedding, but before the model is loaded)
@@ -1158,14 +1158,14 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     // TODO: fix naming
     common_init_sampler_from_model(model, params.sampling);
 
-    if (params.sampling.ignore_eos && llama_vocab_eos(vocab) == LLAMA_TOKEN_NULL) {
+    if (params.sampling.ignore_eos && nano_vocab_eos(vocab) == NANO_TOKEN_NULL) {
         COM_WRN("%s", "vocab does not have an EOS token, ignoring --ignore-eos\n");
         params.sampling.ignore_eos = false;
     }
 
     // initialize once
-    for (llama_token i = 0; i < llama_vocab_n_tokens(vocab); i++) {
-        if (llama_vocab_is_eog(vocab, i)) {
+    for (nano_token i = 0; i < nano_vocab_n_tokens(vocab); i++) {
+        if (nano_vocab_is_eog(vocab, i)) {
             COM_TRC("added %s logit bias = %f\n", common_token_to_piece(vocab, i).c_str(), -INFINITY);
             params.sampling.logit_bias_eog.push_back({i, -INFINITY});
         }
@@ -1192,7 +1192,7 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
         cparams.n_samplers = pimpl->samplers_seq_config.size();
     }
 
-    llama_context * lctx = llama_init_from_model(model, cparams);
+    nano_context * lctx = nano_init_from_model(model, cparams);
     if (lctx == NULL) {
         COM_ERR("failed to create context with model '%s'\n", params.model.path.c_str());
         return;
@@ -1205,15 +1205,15 @@ common_init_result::common_init_result(common_params & params, bool model_only) 
     pimpl->threadpools.init(lctx, params);
 }
 
-llama_model * common_init_result::model() {
+nano_model * common_init_result::model() {
     return pimpl->model.get();
 }
 
-llama_context * common_init_result::context() {
+nano_context * common_init_result::context() {
     return pimpl->context.get();
 }
 
-common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
+common_sampler * common_init_result::sampler(nano_seq_id seq_id) {
     if (seq_id < 0 || seq_id >= (int) pimpl->samplers.size()) {
         return nullptr;
     }
@@ -1222,13 +1222,13 @@ common_sampler * common_init_result::sampler(llama_seq_id seq_id) {
 
 void common_init_result::reset_samplers() {
     for (int i = 0; i < (int) pimpl->samplers.size(); ++i) {
-        llama_sampler_reset(common_sampler_get(pimpl->samplers[i].get()));
+        nano_sampler_reset(common_sampler_get(pimpl->samplers[i].get()));
     }
 }
 
 // only for warmup and probe decodes, fill zeros as dummy input
-static void common_batch_set_zero_state(common_batch & batch, const llama_model * model, std::vector<float> & zeros) {
-    zeros.assign(llama_model_n_embd_nextn(model), 0.0f);
+static void common_batch_set_zero_state(common_batch & batch, const nano_model * model, std::vector<float> & zeros) {
+    zeros.assign(nano_model_n_embd_nextn(model), 0.0f);
     for (int32_t i = 0; i < batch.size(); ++i) {
         batch.set_embd_state(i, { zeros.data(), 1, zeros.size() });
     }
@@ -1237,7 +1237,7 @@ static void common_batch_set_zero_state(common_batch & batch, const llama_model 
 common_init_result_ptr common_init_from_params(common_params & params, bool model_only) {
     common_init_result_ptr res(new common_init_result(params, model_only));
 
-    llama_model * model = res->model();
+    nano_model * model = res->model();
     if (model == NULL) {
         COM_ERR("failed to load model '%s'\n", params.model.path.c_str());
         return res;
@@ -1247,15 +1247,15 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         return res;
     }
 
-    llama_context * lctx = res->context();
+    nano_context * lctx = res->context();
     if (lctx == NULL) {
         COM_ERR("failed to create context with model '%s'\n", params.model.path.c_str());
         return res;
     }
 
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
 
-    if (params.ctx_shift && !llama_memory_can_shift(llama_get_memory(lctx))) {
+    if (params.ctx_shift && !nano_memory_can_shift(nano_get_memory(lctx))) {
         COM_WRN("%s", "KV cache shifting is not supported for this context, disabling KV cache shifting\n");
         params.ctx_shift = false;
     }
@@ -1263,41 +1263,41 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
     if (params.warmup) {
         COM_TRC("%s", "warming up the model with an empty run - please wait ... (--no-warmup to disable)\n");
 
-        std::vector<llama_token> tmp;
-        llama_token bos = llama_vocab_bos(vocab);
-        llama_token eos = llama_vocab_eos(vocab);
+        std::vector<nano_token> tmp;
+        nano_token bos = nano_vocab_bos(vocab);
+        nano_token eos = nano_vocab_eos(vocab);
 
         // some models (e.g. T5) don't have a BOS token
-        if (bos != LLAMA_TOKEN_NULL) {
+        if (bos != NANO_TOKEN_NULL) {
             tmp.push_back(bos);
         }
-        if (eos != LLAMA_TOKEN_NULL) {
+        if (eos != NANO_TOKEN_NULL) {
             tmp.push_back(eos);
         }
         if (tmp.empty()) {
             tmp.push_back(0);
         }
 
-        if (llama_model_has_encoder(model)) {
+        if (nano_model_has_encoder(model)) {
             common_batch batch = common_batch_get_one(lctx, tmp);
-            llama_process(lctx, LLAMA_PROCESS_TYPE_ENCODE, batch.get());
-            llama_token decoder_start_token_id = llama_model_decoder_start_token(model);
-            if (decoder_start_token_id == LLAMA_TOKEN_NULL) {
+            nano_process(lctx, NANO_PROCESS_TYPE_ENCODE, batch.get());
+            nano_token decoder_start_token_id = nano_model_decoder_start_token(model);
+            if (decoder_start_token_id == NANO_TOKEN_NULL) {
                 decoder_start_token_id = bos;
             }
             tmp.clear();
             tmp.push_back(decoder_start_token_id);
         }
-        if (llama_model_has_decoder(model)) {
+        if (nano_model_has_decoder(model)) {
             tmp.resize(std::min(tmp.size(), (size_t) params.n_batch));
             common_batch batch = common_batch_get_one(lctx, tmp);
             std::vector<float> zeros;
             common_batch_set_zero_state(batch, model, zeros);
-            llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+            nano_process(lctx, NANO_PROCESS_TYPE_DECODE, batch.get());
         }
-        llama_memory_clear(llama_get_memory(lctx), true);
-        llama_synchronize(lctx);
-        llama_perf_context_reset(lctx);
+        nano_memory_clear(nano_get_memory(lctx), true);
+        nano_synchronize(lctx);
+        nano_perf_context_reset(lctx);
 
         // reset samplers to reset RNG state after warmup to the seeded state
         res->reset_samplers();
@@ -1328,32 +1328,32 @@ char * common_get_model_or_exit(int argc, char * argv[]) {
         return argv[1];
     }
 
-    char * path = getenv("LLAMACPP_TEST_MODELFILE");
+    char * path = getenv("NANO_TEST_MODELFILE");
     if (!path || strlen(path) == 0) {
-        fprintf(stderr, "\033[33mWARNING: No model file provided. Skipping this test. Set LLAMACPP_TEST_MODELFILE=<gguf_model_path> to silence this warning and run this test.\n\033[0m");
+        fprintf(stderr, "\033[33mWARNING: No model file provided. Skipping this test. Set NANO_TEST_MODELFILE=<gguf_model_path> to silence this warning and run this test.\n\033[0m");
         exit(EXIT_SUCCESS);
     }
 
     return path;
 }
 
-common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx) {
-    auto * mem = llama_get_memory(ctx);
+common_context_seq_rm_type common_context_can_seq_rm(nano_context * ctx) {
+    auto * mem = nano_get_memory(ctx);
     if (mem == nullptr) {
         return COMMON_CONTEXT_SEQ_RM_TYPE_NO;
     }
 
-    if (llama_n_rs_seq(ctx) > 0) {
+    if (nano_n_rs_seq(ctx) > 0) {
         COM_TRC("%s", "the context supports bounded partial sequence removal\n");
         return COMMON_CONTEXT_SEQ_RM_TYPE_RS;
     }
 
     common_context_seq_rm_type res = COMMON_CONTEXT_SEQ_RM_TYPE_PART;
 
-    llama_memory_clear(mem, true);
+    nano_memory_clear(mem, true);
 
     // eval 2 tokens to check if the context is compatible
-    std::vector<llama_token> tmp;
+    std::vector<nano_token> tmp;
     tmp.push_back(0);
     tmp.push_back(0);
 
@@ -1361,66 +1361,66 @@ common_context_seq_rm_type common_context_can_seq_rm(llama_context * ctx) {
     {
         common_batch batch = common_batch_get_one(ctx, tmp);
         std::vector<float> zeros;
-        common_batch_set_zero_state(batch, llama_get_model(ctx), zeros);
-        ret = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        common_batch_set_zero_state(batch, nano_get_model(ctx), zeros);
+        ret = nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get());
     }
     if (ret != 0) {
-        COM_ERR("llama_process() failed: %d\n", ret);
+        COM_ERR("nano_process() failed: %d\n", ret);
         res = COMMON_CONTEXT_SEQ_RM_TYPE_NO;
         goto done;
     }
 
     // try to remove the last tokens
-    if (!llama_memory_seq_rm(mem, 0, 1, -1)) {
+    if (!nano_memory_seq_rm(mem, 0, 1, -1)) {
         COM_TRC("%s", "the context does not support partial sequence removal\n");
         res = COMMON_CONTEXT_SEQ_RM_TYPE_FULL;
         goto done;
     }
 
 done:
-    llama_memory_clear(mem, true);
-    llama_synchronize(ctx);
+    nano_memory_clear(mem, true);
+    nano_synchronize(ctx);
 
     return res;
 }
 
-static void common_context_seq_rm(llama_context * ctx, llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
-    auto * mem = llama_get_memory(ctx);
-    if (!llama_memory_seq_rm(mem, seq_id, p0, p1)) {
+static void common_context_seq_rm(nano_context * ctx, nano_seq_id seq_id, nano_pos p0, nano_pos p1) {
+    auto * mem = nano_get_memory(ctx);
+    if (!nano_memory_seq_rm(mem, seq_id, p0, p1)) {
         GGML_ABORT("%s", string_format("failed to remove sequence %d with p0=%d, p1=%d\n", seq_id, p0, p1).c_str());
     }
 }
 
-static void common_context_seq_cp(llama_context * ctx, llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) {
-    auto * mem = llama_get_memory(ctx);
-    llama_memory_seq_cp(mem, seq_id_src, seq_id_dst, p0, p1);
+static void common_context_seq_cp(nano_context * ctx, nano_seq_id seq_id_src, nano_seq_id seq_id_dst, nano_pos p0, nano_pos p1) {
+    auto * mem = nano_get_memory(ctx);
+    nano_memory_seq_cp(mem, seq_id_src, seq_id_dst, p0, p1);
 }
 
-static void common_context_seq_add(llama_context * ctx, llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos delta) {
-    auto * mem = llama_get_memory(ctx);
-    llama_memory_seq_add(mem, seq_id, p0, p1, delta);
+static void common_context_seq_add(nano_context * ctx, nano_seq_id seq_id, nano_pos p0, nano_pos p1, nano_pos delta) {
+    auto * mem = nano_get_memory(ctx);
+    nano_memory_seq_add(mem, seq_id, p0, p1, delta);
 }
 
-void common_memory::init(llama_context * ctx_tgt, llama_context * ctx_dft) {
+void common_memory::init(nano_context * ctx_tgt, nano_context * ctx_dft) {
     this->ctx_tgt = ctx_tgt;
     this->ctx_dft = ctx_dft;
 }
 
-void common_memory::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) const {
+void common_memory::seq_rm(nano_seq_id seq_id, nano_pos p0, nano_pos p1) const {
     common_context_seq_rm(ctx_tgt, seq_id, p0, p1);
     if (ctx_dft) {
         common_context_seq_rm(ctx_dft, seq_id, p0, p1);
     }
 }
 
-void common_memory::seq_cp(llama_seq_id seq_id_src, llama_seq_id seq_id_dst, llama_pos p0, llama_pos p1) const {
+void common_memory::seq_cp(nano_seq_id seq_id_src, nano_seq_id seq_id_dst, nano_pos p0, nano_pos p1) const {
     common_context_seq_cp(ctx_tgt, seq_id_src, seq_id_dst, p0, p1);
     if (ctx_dft) {
         common_context_seq_cp(ctx_dft, seq_id_src, seq_id_dst, p0, p1);
     }
 }
 
-void common_memory::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, llama_pos delta) const {
+void common_memory::seq_add(nano_seq_id seq_id, nano_pos p0, nano_pos p1, nano_pos delta) const {
     common_context_seq_add(ctx_tgt, seq_id, p0, p1, delta);
     if (ctx_dft) {
         common_context_seq_add(ctx_dft, seq_id, p0, p1, delta);
@@ -1443,7 +1443,7 @@ static uint64_t common_model_experts_size(const std::string & path) {
         std::string file = path;
         if (is_split) {
             file.resize(path.size() + 1);
-            file.resize(llama_split_path(&file[0], file.size(), prefix.c_str(), i, n_split));
+            file.resize(nano_split_path(&file[0], file.size(), prefix.c_str(), i, n_split));
         }
         gguf_context_ptr ctx { gguf_init_from_file(file.c_str(), { /*.no_alloc =*/ true, /*.ctx =*/ nullptr }) };
         if (!ctx) {
@@ -1461,7 +1461,7 @@ static uint64_t common_model_experts_size(const std::string & path) {
 // cudaHostRegister fails on read-only mmap memory on Linux, and the MoE cache needs pinned experts.
 // With the MoE cache and enough RAM, the --cpu-moe experts go to the pinned host buffer of a GPU; other CPU tensors stay mmap'd.
 static void common_pin_cpu_moe_experts(common_params & params) {
-    if (params.moe_cache_size <= 0 || params.load_mode != LLAMA_LOAD_MODE_AUTO || params.no_host) {
+    if (params.moe_cache_size <= 0 || params.load_mode != NANO_LOAD_MODE_AUTO || params.no_host) {
         return;
     }
 
@@ -1489,7 +1489,7 @@ static void common_pin_cpu_moe_experts(common_params & params) {
     size_t ram_total = 0;
     ggml_backend_dev_memory(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), &ram_free, &ram_total);
     const size_t margin    = 4ull << 30;
-    const size_t ram_avail = llama_get_memory_available();
+    const size_t ram_avail = nano_get_memory_available();
     if (ram_total / 2 <= margin || ram_avail <= margin) {
         return;
     }
@@ -1511,8 +1511,8 @@ static void common_pin_cpu_moe_experts(common_params & params) {
 }
 #endif
 
-struct llama_model_params common_model_params_to_llama(common_params & params) {
-    auto mparams = llama_model_default_params();
+struct nano_model_params common_model_params_to_nano(common_params & params) {
+    auto mparams = nano_model_default_params();
 
     if (!params.devices.empty()) {
         mparams.devices = params.devices.data();
@@ -1528,16 +1528,16 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     mparams.use_extra_bufts = !params.no_extra_bufts;
     mparams.no_host         = params.no_host;
 
-    thread_local std::vector<llama_model_kv_override> kv_overrides_with_draft;
+    thread_local std::vector<nano_model_kv_override> kv_overrides_with_draft;
     if (params.speculative.draft.draft_vocab > 0) {
         kv_overrides_with_draft.clear();
         if (!params.kv_overrides.empty()) {
             GGML_ASSERT(params.kv_overrides.back().key[0] == 0 && "KV overrides not terminated with empty key");
             kv_overrides_with_draft.assign(params.kv_overrides.begin(), params.kv_overrides.end() - 1);
         }
-        llama_model_kv_override ov = {};
+        nano_model_kv_override ov = {};
         std::snprintf(ov.key, sizeof(ov.key), "__spec_draft_vocab");
-        ov.tag     = LLAMA_KV_OVERRIDE_TYPE_INT;
+        ov.tag     = NANO_KV_OVERRIDE_TYPE_INT;
         ov.val_i64 = params.speculative.draft.draft_vocab;
         kv_overrides_with_draft.push_back(ov);
         kv_overrides_with_draft.push_back({});
@@ -1567,9 +1567,9 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
     return mparams;
 }
 
-struct llama_model * common_model_load(const std::vector<std::string> & paths, const struct llama_model_params & mparams) {
+struct nano_model * common_model_load(const std::vector<std::string> & paths, const struct nano_model_params & mparams) {
     if (paths.size() == 1) {
-        return llama_model_load_from_file(paths[0].c_str(), mparams);
+        return nano_model_load_from_file(paths[0].c_str(), mparams);
     }
 
     std::vector<const char *> c_paths;
@@ -1577,11 +1577,11 @@ struct llama_model * common_model_load(const std::vector<std::string> & paths, c
     for (const auto & path : paths) {
         c_paths.push_back(path.c_str());
     }
-    return llama_model_load_from_splits(c_paths.data(), c_paths.size(), mparams);
+    return nano_model_load_from_splits(c_paths.data(), c_paths.size(), mparams);
 }
 
-struct llama_context_params common_context_params_to_llama(const common_params & params) {
-    auto cparams = llama_context_default_params();
+struct nano_context_params common_context_params_to_nano(const common_params & params) {
+    auto cparams = nano_context_default_params();
 
     cparams.n_ctx             = params.n_ctx;
     cparams.n_seq_max         = params.n_parallel;
@@ -1653,11 +1653,11 @@ common_threadpools::~common_threadpools() {
     free_fn(threadpool_batch);
 }
 
-void common_threadpools::init(llama_context * ctx, const common_params & params) {
+void common_threadpools::init(nano_context * ctx, const common_params & params) {
     GGML_ASSERT(!threadpool);
     GGML_ASSERT(!threadpool_batch);
 
-    COM_INF("llama threadpool init, n_threads = %d\n", (int) params.cpuparams.n_threads);
+    COM_INF("nano threadpool init, n_threads = %d\n", (int) params.cpuparams.n_threads);
 
     auto * cpu_dev = ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU);
     if (!cpu_dev) {
@@ -1674,7 +1674,7 @@ void common_threadpools::init(llama_context * ctx, const common_params & params)
             ggml_threadpool_params_from_cpu_params(params.cpuparams);
 
     // each pool needs to match the respective n_threads exactly
-    // see: https://github.com/ggml-org/llama.cpp/pull/27138#issuecomment-5332307332
+    // see: upstream PR #27138
     if (!ggml_threadpool_params_match(&tpp, &tpp_batch)) {
         threadpool_batch = ggml_threadpool_new_fn(&tpp_batch);
         if (!threadpool_batch) {
@@ -1694,38 +1694,38 @@ void common_threadpools::init(llama_context * ctx, const common_params & params)
         return;
     }
 
-    llama_attach_threadpool(ctx, threadpool, threadpool_batch);
+    nano_attach_threadpool(ctx, threadpool, threadpool_batch);
 }
 
 //
 // Vocab utils
 //
 
-std::vector<llama_token> common_tokenize(
-  const struct llama_context * ctx,
+std::vector<nano_token> common_tokenize(
+  const struct nano_context * ctx,
            const std::string & text,
                         bool   add_special,
                         bool   parse_special) {
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
     return common_tokenize(vocab, text, add_special, parse_special);
 }
 
-std::vector<llama_token> common_tokenize(
-    const struct llama_vocab * vocab,
+std::vector<nano_token> common_tokenize(
+    const struct nano_vocab * vocab,
            const std::string & text,
                         bool   add_special,
                         bool   parse_special) {
     // upper limit for the number of tokens
     int n_tokens = text.length() + 2 * add_special;
-    std::vector<llama_token> result(n_tokens);
-    n_tokens = llama_tokenize(vocab, text.data(), text.length(), result.data(), result.size(), add_special, parse_special);
+    std::vector<nano_token> result(n_tokens);
+    n_tokens = nano_tokenize(vocab, text.data(), text.length(), result.data(), result.size(), add_special, parse_special);
     if (n_tokens == std::numeric_limits<int32_t>::min()) {
         throw std::runtime_error("Tokenization failed: input text too large, tokenization result exceeds int32_t limit");
     }
     if (n_tokens < 0) {
         result.resize(-n_tokens);
-        int check = llama_tokenize(vocab, text.data(), text.length(), result.data(), result.size(), add_special, parse_special);
+        int check = nano_tokenize(vocab, text.data(), text.length(), result.data(), result.size(), add_special, parse_special);
         GGML_ASSERT(check == -n_tokens);
     } else {
         result.resize(n_tokens);
@@ -1733,19 +1733,19 @@ std::vector<llama_token> common_tokenize(
     return result;
 }
 
-std::string common_token_to_piece(const struct llama_context * ctx, llama_token token, bool special) {
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+std::string common_token_to_piece(const struct nano_context * ctx, nano_token token, bool special) {
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
     return common_token_to_piece(vocab, token, special);
 }
 
-std::string common_token_to_piece(const struct llama_vocab * vocab, llama_token token, bool special) {
+std::string common_token_to_piece(const struct nano_vocab * vocab, nano_token token, bool special) {
     std::string piece;
     piece.resize(piece.capacity());  // using string internal cache, 15 bytes + '\n'
-    const int n_chars = llama_token_to_piece(vocab, token, &piece[0], piece.size(), 0, special);
+    const int n_chars = nano_token_to_piece(vocab, token, &piece[0], piece.size(), 0, special);
     if (n_chars < 0) {
         piece.resize(-n_chars);
-        int check = llama_token_to_piece(vocab, token, &piece[0], piece.size(), 0, special);
+        int check = nano_token_to_piece(vocab, token, &piece[0], piece.size(), 0, special);
         GGML_ASSERT(check == -n_chars);
     }
     else {
@@ -1755,22 +1755,22 @@ std::string common_token_to_piece(const struct llama_vocab * vocab, llama_token 
     return piece;
 }
 
-std::string common_detokenize(const struct llama_context * ctx, const std::vector<llama_token> & tokens, bool special) {
-    const llama_model * model = llama_get_model(ctx);
-    const llama_vocab * vocab = llama_model_get_vocab(model);
+std::string common_detokenize(const struct nano_context * ctx, const std::vector<nano_token> & tokens, bool special) {
+    const nano_model * model = nano_get_model(ctx);
+    const nano_vocab * vocab = nano_model_get_vocab(model);
     return common_detokenize(vocab, tokens, special);
 }
 
-std::string common_detokenize(const struct llama_vocab * vocab, const std::vector<llama_token> & tokens, bool special) {
+std::string common_detokenize(const struct nano_vocab * vocab, const std::vector<nano_token> & tokens, bool special) {
     std::string text;
     text.resize(std::max(text.capacity(), tokens.size()));
-    int32_t n_chars = llama_detokenize(vocab, tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
+    int32_t n_chars = nano_detokenize(vocab, tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
     if (n_chars == std::numeric_limits<int32_t>::min()) {
         throw std::runtime_error("Detokenization failed: output text too large, detokenization result exceeds int32_t limit");
     }
     if (n_chars < 0) {
         text.resize(-n_chars);
-        n_chars = llama_detokenize(vocab, tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
+        n_chars = nano_detokenize(vocab, tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
         GGML_ASSERT(n_chars <= (int32_t)text.size());  // whitespace trimming is performed after per-token detokenization
     }
 
@@ -1806,32 +1806,32 @@ float common_embd_similarity_cos(const float * embd1, const float * embd2, int n
     return sum / (sqrt(sum1) * sqrt(sum2));
 }
 
-bool common_replay_last_token(struct llama_context * ctx, llama_token last_token, int32_t pos) {
+bool common_replay_last_token(struct nano_context * ctx, nano_token last_token, int32_t pos) {
     common_batch batch(ctx);
     batch.add(last_token, pos, 0, true);
 
-    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+    if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get())) {
         LOG_ERR("%s: failed to replay last token\n", __func__);
         return false;
     }
     return true;
 }
 
-common_batch::common_batch(llama_context * ctx) : batch(llama_batch_ext_init(ctx)) {
-    const auto rope_type = llama_model_rope_type(llama_get_model(ctx));
-    n_pos = rope_type == LLAMA_ROPE_TYPE_MROPE || rope_type == LLAMA_ROPE_TYPE_IMROPE ? GGML_MROPE_SECTIONS : 1;
+common_batch::common_batch(nano_context * ctx) : batch(nano_batch_ext_init(ctx)) {
+    const auto rope_type = nano_model_rope_type(nano_get_model(ctx));
+    n_pos = rope_type == NANO_ROPE_TYPE_MROPE || rope_type == NANO_ROPE_TYPE_IMROPE ? GGML_MROPE_SECTIONS : 1;
 }
 
 void common_batch::clear() {
     tokens.clear();
 }
 
-int32_t common_batch::add(llama_token id, llama_pos pos, llama_seq_id seq_id, bool output) {
+int32_t common_batch::add(nano_token id, nano_pos pos, nano_seq_id seq_id, bool output) {
     tokens.push_back({ id, { pos, 0, 0, 0 }, seq_id, output, { nullptr, 0, 0 }, { nullptr, 0, 0 }, {} });
     return size() - 1;
 }
 
-int32_t common_batch::add(llama_token id, llama_pos pos, const std::vector<llama_seq_id> & seq_ids, bool output) {
+int32_t common_batch::add(nano_token id, nano_pos pos, const std::vector<nano_seq_id> & seq_ids, bool output) {
     GGML_ASSERT(!seq_ids.empty());
 
     const int32_t idx = add(id, pos, seq_ids[0], output);
@@ -1841,7 +1841,7 @@ int32_t common_batch::add(llama_token id, llama_pos pos, const std::vector<llama
     return idx;
 }
 
-bool common_batch::add_seq(int32_t idx, llama_seq_id seq_id) {
+bool common_batch::add_seq(int32_t idx, nano_seq_id seq_id) {
     if (idx < 0 || idx >= size()) {
         return false;
     }
@@ -1857,7 +1857,7 @@ bool common_batch::set_output(int32_t idx, bool value) {
     return true;
 }
 
-bool common_batch::set_embd(int32_t idx, llama_embd embd) {
+bool common_batch::set_embd(int32_t idx, nano_embd embd) {
     if (idx < 0 || idx >= size() || tokens[idx].embd.data != nullptr || tokens[idx].source) {
         return false;
     }
@@ -1865,7 +1865,7 @@ bool common_batch::set_embd(int32_t idx, llama_embd embd) {
     return true;
 }
 
-bool common_batch::set_embd_state(int32_t idx, llama_embd state) {
+bool common_batch::set_embd_state(int32_t idx, nano_embd state) {
     if (idx < 0 || idx >= size() || tokens[idx].state.data != nullptr) {
         return false;
     }
@@ -1881,8 +1881,8 @@ bool common_batch::set_embd_state_row(int32_t idx, int32_t row) {
     return true;
 }
 
-int32_t common_batch::add_embd(llama_embd embd, const llama_pos * pos, llama_seq_id seq_id, bool output) {
-    token t = { LLAMA_TOKEN_NULL, { 0, 0, 0, 0 }, seq_id, output, embd, { nullptr, 0, 0 }, {} };
+int32_t common_batch::add_embd(nano_embd embd, const nano_pos * pos, nano_seq_id seq_id, bool output) {
+    token t = { NANO_TOKEN_NULL, { 0, 0, 0, 0 }, seq_id, output, embd, { nullptr, 0, 0 }, {} };
     for (int32_t j = 0; j < n_pos; ++j) {
         t.pos[j] = pos[j];
     }
@@ -1890,15 +1890,15 @@ int32_t common_batch::add_embd(llama_embd embd, const llama_pos * pos, llama_seq
     return size() - 1;
 }
 
-int32_t common_batch::add_embd(const embd_source & source, int32_t row, size_t width, const llama_pos * pos, llama_seq_id seq_id, bool output) {
+int32_t common_batch::add_embd(const embd_source & source, int32_t row, size_t width, const nano_pos * pos, nano_seq_id seq_id, bool output) {
     const int32_t idx = add_embd({ nullptr, 1, width }, pos, seq_id, output);
     tokens[idx].source = &source;
     tokens[idx].source_row = row;
     return idx;
 }
 
-int32_t common_batch::add_embd_row(int32_t row, const llama_pos * pos, llama_seq_id seq_id, bool output) {
-    token t = { LLAMA_TOKEN_NULL, { 0, 0, 0, 0 }, seq_id, output, { nullptr, 0, 0 }, { nullptr, 0, 0 }, {} };
+int32_t common_batch::add_embd_row(int32_t row, const nano_pos * pos, nano_seq_id seq_id, bool output) {
+    token t = { NANO_TOKEN_NULL, { 0, 0, 0, 0 }, seq_id, output, { nullptr, 0, 0 }, { nullptr, 0, 0 }, {} };
     t.embd_row = row;
     for (int32_t j = 0; j < n_pos; ++j) {
         t.pos[j] = pos[j];
@@ -1907,25 +1907,25 @@ int32_t common_batch::add_embd_row(int32_t row, const llama_pos * pos, llama_seq
     return size() - 1;
 }
 
-llama_batch_ext * common_batch::get_sub_batch(int32_t off, int32_t n) {
+nano_batch_ext * common_batch::get_sub_batch(int32_t off, int32_t n) {
     GGML_ASSERT(batch && "common_batch was not initialized with a context");
     GGML_ASSERT(off >= 0 && n >= 0 && off + n <= size());
 
-    llama_batch_ext * res = batch.get();
-    llama_batch_ext_clear(res);
+    nano_batch_ext * res = batch.get();
+    nano_batch_ext_clear(res);
 
     int32_t transferred = off;
     for (int32_t i = off; i < off + n; ++i) {
         const token & t = tokens[i];
 
         int32_t idx;
-        if (t.id != LLAMA_TOKEN_NULL) {
-            idx = llama_batch_ext_add_token(res, t.seq_id, t.id);
+        if (t.id != NANO_TOKEN_NULL) {
+            idx = nano_batch_ext_add_token(res, t.seq_id, t.id);
             if (idx < 0) {
                 GGML_ABORT("%s: failed to add token %d at index %d (error %d, n = %d)\n", __func__, t.id, i, idx, n);
             }
-            llama_batch_ext_set_pos(res, idx, t.pos.data());
-            if (t.embd.data && !llama_batch_ext_set_embd_token(res, idx, t.embd)) {
+            nano_batch_ext_set_pos(res, idx, t.pos.data());
+            if (t.embd.data && !nano_batch_ext_set_embd_token(res, idx, t.embd)) {
                 GGML_ABORT("%s: failed to set the embedding of token %d at index %d\n", __func__, t.id, i);
             }
         } else if (t.source) {
@@ -1941,38 +1941,38 @@ llama_batch_ext * common_batch::get_sub_batch(int32_t off, int32_t n) {
                 }
             }
         } else if (t.embd_row >= 0) {
-            idx = llama_batch_ext_add_embd_row(res, t.seq_id, t.embd_row);
+            idx = nano_batch_ext_add_embd_row(res, t.seq_id, t.embd_row);
             if (idx < 0) {
                 GGML_ABORT("%s: failed to add embd row %d at index %d (error %d, n = %d)\n", __func__, t.embd_row, i, idx, n);
             }
-            llama_batch_ext_set_pos(res, idx, t.pos.data());
+            nano_batch_ext_set_pos(res, idx, t.pos.data());
         } else {
-            idx = llama_batch_ext_add_embd(res, t.seq_id, t.embd);
+            idx = nano_batch_ext_add_embd(res, t.seq_id, t.embd);
             if (idx < 0) {
                 GGML_ABORT("%s: failed to add embedding at index %d (error %d, n = %d)\n", __func__, i, idx, n);
             }
-            llama_batch_ext_set_pos(res, idx, t.pos.data());
+            nano_batch_ext_set_pos(res, idx, t.pos.data());
         }
         GGML_ASSERT(idx == i - off);
 
-        for (const llama_seq_id seq_id : t.seq_ids_extra) {
-            if (!llama_batch_ext_add_seq(res, idx, seq_id)) {
+        for (const nano_seq_id seq_id : t.seq_ids_extra) {
+            if (!nano_batch_ext_add_seq(res, idx, seq_id)) {
                 GGML_ABORT("%s: failed to add seq %d to the entry at index %d\n", __func__, seq_id, i);
             }
         }
         if (t.output) {
-            llama_batch_ext_set_output_logits(res, idx, true);
+            nano_batch_ext_set_output_logits(res, idx, true);
         }
         if (t.state.data) {
-            llama_batch_ext_set_embd_state(res, idx, t.state); // contexts without a state input ignore it
+            nano_batch_ext_set_embd_state(res, idx, t.state); // contexts without a state input ignore it
         }
-        if (t.state_row >= 0 && !llama_batch_ext_set_embd_state_row(res, idx, t.state_row)) {
+        if (t.state_row >= 0 && !nano_batch_ext_set_embd_state_row(res, idx, t.state_row)) {
             GGML_ABORT("%s: failed to set the state row of the entry at index %d\n", __func__, i);
         }
-        if (t.span != 0 && !(llama_batch_ext_set_pool_span(res, idx, t.span) && llama_batch_ext_set_pool_span_type(res, t.span, (llama_pool_span_type) t.span_type))) {
+        if (t.span != 0 && !(nano_batch_ext_set_pool_span(res, idx, t.span) && nano_batch_ext_set_pool_span_type(res, t.span, (nano_pool_span_type) t.span_type))) {
             GGML_ABORT("%s: failed to set the span of the entry at index %d\n", __func__, i);
         }
-        if (t.attn_scope != 0 && !llama_batch_ext_set_attn_scope(res, idx, t.attn_scope)) {
+        if (t.attn_scope != 0 && !nano_batch_ext_set_attn_scope(res, idx, t.attn_scope)) {
             GGML_ABORT("%s: failed to set the attention scope of the entry at index %d\n", __func__, i);
         }
     }
@@ -1980,11 +1980,11 @@ llama_batch_ext * common_batch::get_sub_batch(int32_t off, int32_t n) {
     return res;
 }
 
-common_batch common_batch_get_one(llama_context * ctx, const llama_token * tokens, int32_t n_tokens) {
+common_batch common_batch_get_one(nano_context * ctx, const nano_token * tokens, int32_t n_tokens) {
     common_batch batch(ctx);
 
-    auto mem = llama_get_memory(ctx);
-    llama_pos pos = llama_memory_seq_pos_max(mem, 0) + 1; // -1 + 1 == 0 when the memory is empty
+    auto mem = nano_get_memory(ctx);
+    nano_pos pos = nano_memory_seq_pos_max(mem, 0) + 1; // -1 + 1 == 0 when the memory is empty
 
     for (int32_t i = 0; i < n_tokens; ++i) {
         const bool output = i == n_tokens - 1;
@@ -1995,13 +1995,13 @@ common_batch common_batch_get_one(llama_context * ctx, const llama_token * token
     return batch;
 }
 
-common_batch common_batch_get_one(llama_context * ctx, const llama_tokens & tokens) {
+common_batch common_batch_get_one(nano_context * ctx, const nano_tokens & tokens) {
     return common_batch_get_one(ctx, tokens.data(), (int32_t) tokens.size());
 }
 
 bool common_prompt_batch_decode(
-              struct llama_context * ctx,
-                const llama_tokens & all_tokens,
+              struct nano_context * ctx,
+                const nano_tokens & all_tokens,
                                int   n_new,
                                int & n_past,
                                int   n_batch,
@@ -2022,29 +2022,29 @@ bool common_prompt_batch_decode(
         // Memory implementations in recurrent/hybrid models don't support removing tokens from their
         // memory, so we can't just remove the last token from the memory and replay the last token which
         // is the reason for this logic.
-        llama_tokens prefix_tokens(all_tokens.begin() + offset, all_tokens.begin() + offset + n_tokens_before_last);
+        nano_tokens prefix_tokens(all_tokens.begin() + offset, all_tokens.begin() + offset + n_tokens_before_last);
         common_batch batch_prefix = common_batch_get_one(ctx, prefix_tokens);
-        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch_prefix.get())) {
+        if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch_prefix.get())) {
             COM_ERR("%s", "failed to eval\n");
             return false;
         }
         n_past += n_tokens_before_last;
 
-        llama_state_save_file(ctx, state_path.data(), all_tokens.data(), all_tokens.size());
+        nano_state_save_file(ctx, state_path.data(), all_tokens.data(), all_tokens.size());
         COM_INF("saved session before last token to %s, n_new = %zu\n", state_path.data(), all_tokens.size());
 
         common_batch batch_last(ctx);
         batch_last.add(all_tokens.back(), n_past, 0, true);
 
-        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch_last.get())) {
+        if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch_last.get())) {
             COM_ERR("%s", "failed to eval last token\n");
             return false;
         }
         n_past++;
     } else {
-        llama_tokens new_tokens(all_tokens.begin() + offset, all_tokens.begin() + offset + n_new);
+        nano_tokens new_tokens(all_tokens.begin() + offset, all_tokens.begin() + offset + n_new);
         common_batch batch = common_batch_get_one(ctx, new_tokens);
-        if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch.get())) {
+        if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get())) {
             COM_ERR("%s", "failed to eval\n");
             return false;
         }
@@ -2075,53 +2075,53 @@ void common_prompt_checkpoint::clear() {
 
 void common_prompt_checkpoint::update_pos(
         int64_t n_tokens,
-        llama_pos pos_min,
-        llama_pos pos_max) {
+        nano_pos pos_min,
+        nano_pos pos_max) {
     this->n_tokens = n_tokens;
     this->pos_min  = pos_min;
     this->pos_max  = pos_max;
 }
 
 void common_prompt_checkpoint::update_tgt(
-        llama_context * ctx,
-        llama_seq_id seq_id,
-        llama_state_seq_flags flags) {
+        nano_context * ctx,
+        nano_seq_id seq_id,
+        nano_state_seq_flags flags) {
     if (ctx == nullptr) {
         return;
     }
 
-    const size_t ckpt_size = llama_state_seq_get_size_ext(ctx, seq_id, flags);
+    const size_t ckpt_size = nano_state_seq_get_size_ext(ctx, seq_id, flags);
 
     data_tgt.resize(ckpt_size);
 
-    const size_t n = llama_state_seq_get_data_ext(ctx, data_tgt.data(), ckpt_size, seq_id, flags);
+    const size_t n = nano_state_seq_get_data_ext(ctx, data_tgt.data(), ckpt_size, seq_id, flags);
     if (n != ckpt_size) {
         GGML_ABORT("checkpoint size mismatch: expected %zu, got %zu\n", ckpt_size, n);
     }
 }
 
 void common_prompt_checkpoint::update_dft(
-        llama_context * ctx,
-        llama_seq_id seq_id,
-        llama_state_seq_flags flags) {
+        nano_context * ctx,
+        nano_seq_id seq_id,
+        nano_state_seq_flags flags) {
     if (ctx == nullptr) {
         return;
     }
 
-    const size_t ckpt_size = llama_state_seq_get_size_ext(ctx, seq_id, flags);
+    const size_t ckpt_size = nano_state_seq_get_size_ext(ctx, seq_id, flags);
 
     data_dft.resize(ckpt_size);
 
-    const size_t n = llama_state_seq_get_data_ext(ctx, data_dft.data(), ckpt_size, seq_id, flags);
+    const size_t n = nano_state_seq_get_data_ext(ctx, data_dft.data(), ckpt_size, seq_id, flags);
     if (n != ckpt_size) {
         GGML_ABORT("checkpoint size mismatch: expected %zu, got %zu\n", ckpt_size, n);
     }
 }
 
 bool common_prompt_checkpoint::load_tgt(
-        llama_context * ctx,
-        llama_seq_id seq_id,
-        llama_state_seq_flags flags) const {
+        nano_context * ctx,
+        nano_seq_id seq_id,
+        nano_state_seq_flags flags) const {
     if (ctx == nullptr) {
         return true;
     }
@@ -2130,14 +2130,14 @@ bool common_prompt_checkpoint::load_tgt(
         return true;
     }
 
-    const size_t n = llama_state_seq_set_data_ext(ctx, data_tgt.data(), data_tgt.size(), seq_id, flags);
+    const size_t n = nano_state_seq_set_data_ext(ctx, data_tgt.data(), data_tgt.size(), seq_id, flags);
     return n == data_tgt.size();
 }
 
 bool common_prompt_checkpoint::load_dft(
-        llama_context * ctx,
-        llama_seq_id seq_id,
-        llama_state_seq_flags flags) const {
+        nano_context * ctx,
+        nano_seq_id seq_id,
+        nano_state_seq_flags flags) const {
     if (ctx == nullptr) {
         return true;
     }
@@ -2146,7 +2146,7 @@ bool common_prompt_checkpoint::load_dft(
         return true;
     }
 
-    const size_t n = llama_state_seq_set_data_ext(ctx, data_dft.data(), data_dft.size(), seq_id, flags);
+    const size_t n = nano_state_seq_set_data_ext(ctx, data_dft.data(), data_dft.size(), seq_id, flags);
     return n == data_dft.size();
 }
 

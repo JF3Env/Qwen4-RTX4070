@@ -5,7 +5,7 @@
 #include "chat.h"
 #include "common.h"
 #include "json-schema-to-grammar.h"
-#include "llama.h"
+#include "nano.h"
 #include "sampling.h"
 #include "speculative.h"
 #include "server-common.h"
@@ -17,7 +17,7 @@
 // task_params
 //
 
-json task_params::format_logit_bias(const std::vector<llama_logit_bias> & logit_bias) const {
+json task_params::format_logit_bias(const std::vector<nano_logit_bias> & logit_bias) const {
     json data = json::array();
     for (const auto & lb : logit_bias) {
         data.push_back(json{
@@ -382,7 +382,7 @@ json server_task_result_cmpl_final::to_json_oaicompat() {
         })},
         {"created",            t},
         {"model",              oaicompat_model},
-        {"system_fingerprint", std::string(llama_build_info())},
+        {"system_fingerprint", std::string(nano_build_info())},
         {"object",             "text_completion"},
         {"usage",              usage_json_oaicompat()},
         {"id", oaicompat_cmpl_id}
@@ -430,7 +430,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat() {
         {"choices",            json::array({choice})},
         {"created",            t},
         {"model",              oaicompat_model},
-        {"system_fingerprint", std::string(llama_build_info())},
+        {"system_fingerprint", std::string(nano_build_info())},
         {"object",             "chat.completion"},
         {"usage",              usage_json_oaicompat()},
         {"id", oaicompat_cmpl_id}
@@ -467,7 +467,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
             {"created", t},
             {"id", oaicompat_cmpl_id},
             {"model", oaicompat_model},
-            {"system_fingerprint", std::string(llama_build_info())},
+            {"system_fingerprint", std::string(nano_build_info())},
             {"object", "chat.completion.chunk"},
         });
     }
@@ -483,7 +483,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
         {"created",            t},
         {"id",                 oaicompat_cmpl_id},
         {"model",              oaicompat_model},
-        {"system_fingerprint", std::string(llama_build_info())},
+        {"system_fingerprint", std::string(nano_build_info())},
         {"object",             "chat.completion.chunk"},
     });
 
@@ -495,7 +495,7 @@ json server_task_result_cmpl_final::to_json_oaicompat_chat_stream() {
             {"created",            t},
             {"id",                 oaicompat_cmpl_id},
             {"model",              oaicompat_model},
-            {"system_fingerprint", std::string(llama_build_info())},
+            {"system_fingerprint", std::string(nano_build_info())},
             {"object",             "chat.completion.chunk"},
             {"usage",              usage_json_oaicompat()},
         });
@@ -1142,7 +1142,7 @@ json server_task_result_cmpl_partial::to_json_oaicompat() {
         })},
         {"created",            t},
         {"model",              oaicompat_model},
-        {"system_fingerprint", std::string(llama_build_info())},
+        {"system_fingerprint", std::string(nano_build_info())},
         {"object",             "text_completion"},
         {"id",                 oaicompat_cmpl_id}
     };
@@ -1179,7 +1179,7 @@ json server_task_result_cmpl_partial::to_json_oaicompat_chat() {
             {"created", t},
             {"id", oaicompat_cmpl_id},
             {"model", oaicompat_model},
-            {"system_fingerprint", std::string(llama_build_info())},
+            {"system_fingerprint", std::string(nano_build_info())},
             {"object", "chat.completion.chunk"},
         });
     };
@@ -1575,7 +1575,7 @@ std::string server_task_result_metrics::to_metrics() {
             metrics.predict.time / 1.e6
         }, {
             "n_decode_total",
-            "Total number of llama_decode() calls, excluding speculative decoding and multimodal decoding",
+            "Total number of nano_decode() calls, excluding speculative decoding and multimodal decoding",
             (double) metrics.n_decode
         }, {
             "n_tokens_max",
@@ -1623,7 +1623,7 @@ std::string server_task_result_metrics::to_metrics() {
             (double) n_tasks_deferred
         }, {
             "n_busy_slots_per_decode",
-            "Average number of busy slots per llama_decode() call",
+            "Average number of busy slots per nano_decode() call",
             (double) metrics.n_busy_slots / std::max((double) metrics.n_decode, 1.0)
         },
     };
@@ -1632,9 +1632,9 @@ std::string server_task_result_metrics::to_metrics() {
 
     auto add_items = [&prometheus](const char * type, const std::vector<metric_item> & items) {
         for (const auto & item : items) {
-            prometheus << "# HELP llamacpp:" << item.name << " " << item.description << "\n"
-                       << "# TYPE llamacpp:" << item.name << " " << type             << "\n"
-                       << "llamacpp:"        << item.name << " " << metric_value_str(item.value) << "\n";
+            prometheus << "# HELP nano:" << item.name << " " << item.description << "\n"
+                       << "# TYPE nano:" << item.name << " " << type             << "\n"
+                       << "nano:"        << item.name << " " << metric_value_str(item.value) << "\n";
         }
     };
 
@@ -1643,11 +1643,11 @@ std::string server_task_result_metrics::to_metrics() {
 
     // labeled counter: one time series per draft position
     if (!metrics.n_accepted_per_pos.empty()) {
-        prometheus << "# HELP llamacpp:spec_decode_num_accepted_tokens_per_pos_total"
+        prometheus << "# HELP nano:spec_decode_num_accepted_tokens_per_pos_total"
                       " Accepted tokens per draft position\n"
-                   << "# TYPE llamacpp:spec_decode_num_accepted_tokens_per_pos_total counter\n";
+                   << "# TYPE nano:spec_decode_num_accepted_tokens_per_pos_total counter\n";
         for (size_t i = 0; i < metrics.n_accepted_per_pos.size(); i++) {
-            prometheus << "llamacpp:spec_decode_num_accepted_tokens_per_pos_total{position=\""
+            prometheus << "nano:spec_decode_num_accepted_tokens_per_pos_total{position=\""
                        << i << "\"} " << metrics.n_accepted_per_pos[i] << "\n";
         }
     }

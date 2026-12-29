@@ -68,7 +68,7 @@
 #define GGML_EXIT_SUCCESS 0
 #define GGML_EXIT_ABORTED 1
 
-// TODO: convert to enum https://github.com/ggml-org/llama.cpp/pull/16187#discussion_r2388538726
+// TODO: convert to enum upstream PR #16187
 #define GGML_ROPE_TYPE_NORMAL 0
 #define GGML_ROPE_TYPE_NEOX   2
 #define GGML_ROPE_TYPE_MROPE  8
@@ -2002,7 +2002,7 @@ extern "C" {
     */
 
     // TODO: add ggml_gated_delta_net_set_bcast() to be able to configure Q, K broadcast type: tiled vs interleaved [TAG_GGML_GDN_BCAST]
-    // ref: https://github.com/ggml-org/llama.cpp/pull/19468#discussion_r2786394306
+    // ref: upstream PR #19468
     //
     // tensor shapes (S_k == S_v, H_v % H_k == 0):
     //   q, k  : [S_k, H_k, n_tokens, n_seqs]
@@ -2200,7 +2200,7 @@ extern "C" {
 
     // build forward multiple tensors and select one of them for computing
     // this is useful for creating graphs that have constant topology but compute different things based on the input
-    // ref: https://github.com/ggml-org/llama.cpp/pull/18550
+    // ref: upstream PR #18550
     //
     // nodes:
     //   | - build forward into the graph but do not compute

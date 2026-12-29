@@ -284,7 +284,7 @@ static void cumsum_cuda(
         use_cub = true;
         const int64_t nrows = ne01 * ne02 * ne03;
         // TODO: Compare with DeviceSegmentedScan::InclusiveSegmentedSum for nrows > 1 once InclusiveSegmentedSum is released
-        // Heuristics were determined as part of https://github.com/ggml-org/llama.cpp/pull/17004
+        // Heuristics were determined as part of upstream PR #17004
         if (((nrows == 1) && (ne00 > 1024)) || (ne00 / nrows > 4096)) {
             for (int64_t i = 0; i < nrows; i++) {
                 const int64_t i3 = i / (ne02 * ne01);

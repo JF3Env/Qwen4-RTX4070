@@ -1,6 +1,6 @@
 #pragma once
 
-#include "llama.h"
+#include "nano.h"
 
 #include "common.h"
 
@@ -33,20 +33,20 @@ enum common_reasoning_budget_state {
 //   budget         - max tokens allowed in the reasoning block
 //   initial_state  - initial state
 //
-struct llama_sampler * common_reasoning_budget_init(
-        const struct llama_vocab        * vocab,
-        const std::vector<llama_tokens> & start_seqs,
-        const std::vector<llama_tokens> & end_seqs,
-        const llama_tokens              & forced_tokens,
+struct nano_sampler * common_reasoning_budget_init(
+        const struct nano_vocab        * vocab,
+        const std::vector<nano_tokens> & start_seqs,
+        const std::vector<nano_tokens> & end_seqs,
+        const nano_tokens              & forced_tokens,
         int32_t                           budget,
         common_reasoning_budget_state     initial_state = REASONING_BUDGET_IDLE);
 
-common_reasoning_budget_state common_reasoning_budget_get_state(const struct llama_sampler * smpl);
+common_reasoning_budget_state common_reasoning_budget_get_state(const struct nano_sampler * smpl);
 
 // The end sequence that transitioned the sampler to DONE, or nullptr if none
 // was recorded. Cleared when a new start sequence re-arms the sampler.
-const llama_tokens * common_reasoning_budget_get_end_match(const struct llama_sampler * smpl);
+const nano_tokens * common_reasoning_budget_get_end_match(const struct nano_sampler * smpl);
 
 // Manually transition the reasoning budget sampler into the FORCING state.
 // Returns true if the transition occurred.
-bool common_reasoning_budget_force(struct llama_sampler * smpl);
+bool common_reasoning_budget_force(struct nano_sampler * smpl);

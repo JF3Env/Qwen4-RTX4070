@@ -1,7 +1,7 @@
 #include "models.h"
 
-#include "llama-impl.h"
-#include "llama-memory-recurrent.h"
+#include "nano-impl.h"
+#include "nano-memory-recurrent.h"
 
 llm_build_delta_net_base::llm_build_delta_net_base(const llm_graph_params & params) : llm_graph_context(params) {}
 
@@ -88,10 +88,10 @@ ggml_tensor * llm_build_delta_net_base::build_conv_state(
 // [TAG_RECURRENT_REPLAY]
 // rs_replay keeps one committed state per seq plus the inputs of the last ubatch when it is short enough to be rolled
 // back (2 <= n_seq_tokens <= n_rs_seq + 1). The next ubatch first replays the pending tokens that seq_rm kept, commits
-// the result and then runs its own tokens. Must match the rule in llama_memory_recurrent::find_slot.
+// the result and then runs its own tokens. Must match the rule in nano_memory_recurrent::find_slot.
 // Every ubatch builds the same nodes, with or without pending tokens, so the allocation planned at reserve time
 // stays valid and the scheduler never re-plans.
-static bool rs_replay_keep(const llama_cparams & cparams, int64_t n_seq_tokens) {
+static bool rs_replay_keep(const nano_cparams & cparams, int64_t n_seq_tokens) {
     return n_seq_tokens >= 2 && n_seq_tokens <= (int64_t) cparams.n_rs_seq + 1;
 }
 

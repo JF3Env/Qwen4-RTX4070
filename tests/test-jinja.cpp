@@ -1029,7 +1029,7 @@ static void test_filters(testing & t) {
     );
 
     test_template(t, "replace count 0 is a no-op",
-        "{{ 'hello world'|replace('world', 'llama', 0) }}",
+        "{{ 'hello world'|replace('world', 'nano', 0) }}",
         json::object(),
         "hello world"
     );
@@ -2354,7 +2354,7 @@ static void test_string_methods(testing & t) {
     );
 
     test_template(t, "string.replace() count 0 is a no-op",
-        "{{ 'hello world'.replace('world', 'llama', 0) }}",
+        "{{ 'hello world'.replace('world', 'nano', 0) }}",
         json::object(),
         "hello world"
     );

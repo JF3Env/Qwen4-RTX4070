@@ -1,6 +1,6 @@
 # Nano Inference
 
-**Minimal, zero-bloat, maximum-cohesion LLM inference engine engineered specifically for `Qwen4-35B-A3B` + `DFlash2` at 200k context on a single 12 GiB RTX 4070 (`sm_89`) and Intel Core `i5-12600K` (64 GiB DDR5-4800, PCIe 4.0 x8).**
+**Minimal, zero-bloat, maximum-cohesion LLM inference engine (fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) and [ggml](https://github.com/ggml-org/ggml)) engineered specifically for `Qwen4-35B-A3B` + `DFlash2` at 200k context on a single 12 GiB RTX 4070 (`sm_89`) and Intel Core `i5-12600K` (64 GiB DDR5-4800, PCIe 4.0 x8).**
 
 Nano Inference strips away multi-vendor backends, unused model families, vision pipelines, LoRA/cvec adapters, dead GGML ops/quants, backward/autodiff scaffolding, and non-DFlash2 drafters (`-383,459` net LOC, `73 -> 34 MiB` binaries, `0` strict unused warnings in [DEF-057](docs/defects/DEF-057.md)) so every layer of the stack -- from Linux `io_uring` and x86-64 `AVX2/AVX-VNNI` inline assembly to `sm_89` PTX Tensor Core kernels, 12 GiB VRAM allocation, and static CUDA graph capture -- operates as one cohesive, roofline-driven pipeline.
 
@@ -53,7 +53,7 @@ Across Waves 1-6 (`8be5294 -> bc2e1c7`, [DEF-057](docs/defects/DEF-057.md)), Nan
 ```mermaid
 xychart-beta
     title "DEF-057 Binary Footprint: q4-056 (Bar) vs q4-057 (Line) (MiB)"
-    x-axis ["Total", "ggml-cuda", "common", "libllama", "ggml-cpu", "libmtmd", "ggml-base"]
+    x-axis ["Total", "ggml-cuda", "common", "libnano", "ggml-cpu", "libmtmd", "ggml-base"]
     y-axis "Size (MiB)" 0 --> 80
     bar [73.0, 58.0, 6.0, 3.7, 1.5, 0.9, 0.8]
     line [34.0, 24.0, 3.8, 3.2, 0.6, 0.0, 0.5]
@@ -85,10 +85,10 @@ flowchart LR
     end
 
     subgraph L3 ["3. Engine Orchestration (src/)"]
-        S1["src/runtime/: llama-context.cpp, llama-graph.cpp, llama-batch.cpp"]
-        S2["src/model/: llama-model-loader.cpp, llama-mmap.cpp (O_DIRECT + io_uring PLE)"]
+        S1["src/runtime/: nano-context.cpp, nano-graph.cpp, nano-batch.cpp"]
+        S2["src/model/: nano-model-loader.cpp, nano-mmap.cpp (O_DIRECT + io_uring PLE)"]
         S3["src/models/: qwen4exp-{model,ple,qsa,graph}.cpp, dflash2.cpp, delta-net-base.cpp"]
-        S4["src/memory/: llama-kv-cache.cpp, llama-kv-cells.h (AVX2), hybrid-idx, recurrent"]
+        S4["src/memory/: nano-kv-cache.cpp, nano-kv-cells.h (AVX2), hybrid-idx, recurrent"]
         S5["src/moe/: moe-cache.cpp, moe-cache-{borrow,copy,host}.cpp, moe-cache-lru.h"]
     end
 
@@ -191,10 +191,10 @@ Nano Inference never alters model weights, never degrades KV precision below `Q8
 | Verification Gate | Exact Configuration | Measured Result (`q4-057` vs `q4-056`) |
 |---|---|---|
 | Unit, Fuzz, Backend Parity & Compiler Hygiene | `ctest`, `test-tiled-mulmat --fuzz`, `test-backend-ops -b CUDA0`, strict `-Wall -Wextra -Wunused-*` | **`17/17` ctest PASS**, fuzz PASS, **`4,316/4,316` CUDA0 ops PASS**, **`0` strict unused warnings** |
-| 3-Domain KL-Divergence & PPL (`text` / `code` / `math`) | `llama-perplexity -c 512 -b 512 -ub 512 --chunks 8` vs `UD-Q4_K_XL` reference | **`Mean KLD = 0.000000`** (`Max <= 0.000062`, bit-identical to `q4-056`), **`Same top p = 100.000%`**, PPL delta `+0.0001%..+0.20%` |
-| Pipelined Small-Ubatch Async PLE Check | `llama-perplexity` `code` `-c 512 -b 512 -ub 8 --chunks 2` | `Mean KLD = 0.022665`, `PPL = 2.820683` (clean, no async PLE hazard) |
+| 3-Domain KL-Divergence & PPL (`text` / `code` / `math`) | `nano-perplexity -c 512 -b 512 -ub 512 --chunks 8` vs `UD-Q4_K_XL` reference | **`Mean KLD = 0.000000`** (`Max <= 0.000062`, bit-identical to `q4-056`), **`Same top p = 100.000%`**, PPL delta `+0.0001%..+0.20%` |
+| Pipelined Small-Ubatch Async PLE Check | `nano-perplexity` `code` `-c 512 -b 512 -ub 8 --chunks 2` | `Mean KLD = 0.022665`, `PPL = 2.820683` (clean, no async PLE hazard) |
 | Full-Context `0 -> 190,576 -> 198,862` Live Suite + Tool-Call Parity | `-c 204800 -ctk q8_0 -ctv q8_0 -lm dio -lzm off --moe-cache-mib 7530 --moe-cache-cpu-share 0.7` | **All turns PASS**: 3/3 needles across 190k (`327 tok/s` prefill, `132.0 tok/s` gen), Python AST + runtime (`239.7 tok/s`), math (`255.0 tok/s`), 200k addendum (`360 tok/s` prefill), 400-tok prose (`136.0 tok/s`), Gate 4 `tool_calls` JSON bit-identical at `191,807` tok, `0` OOM, `0` graph reallocs |
-| 3-Block Interleaved 190k Speed Parity (`191,807` tok) | `--tools` real (`537` r) & `LLAMA_SPEC_TAPE_TEXT=1` (`547` r), `0.02-0.05` other cores | Real: **`205.6 vs 205.5 tok/s`** (`17.842 vs 17.852 ms/r`, `-0.1%`, `8/8` exact); Tape: **`203.1 vs 203.1 tok/s`** (`17.733 vs 17.735 ms/r`, `-0.0%`, `8/8` exact), `0.00` faults, `0%` stalls, `118 W` |
+| 3-Block Interleaved 190k Speed Parity (`191,807` tok) | `--tools` real (`537` r) & `NANO_SPEC_TAPE_TEXT=1` (`547` r), `0.02-0.05` other cores | Real: **`205.6 vs 205.5 tok/s`** (`17.842 vs 17.852 ms/r`, `-0.1%`, `8/8` exact); Tape: **`203.1 vs 203.1 tok/s`** (`17.733 vs 17.735 ms/r`, `-0.0%`, `8/8` exact), `0.00` faults, `0%` stalls, `118 W` |
 
 ---
 
@@ -213,13 +213,13 @@ cmake -B build \
     -DGGML_CUDA_GRAPHS=ON \
     -DGGML_NATIVE=ON
 
-cmake --build build --target llama-server llama-perplexity -j
+cmake --build build --target nano-server nano-perplexity -j
 ```
 
-### 2. Launch `llama-server` at 200k Context (Recommended Flags)
+### 2. Launch `nano-server` at 200k Context (Recommended Flags)
 
 ```bash
-./build/bin/llama-server \
+./build/bin/nano-server \
     -m /path/to/Qwen4-35B-A3B-UD-Q4_K_XL.gguf \
     -md /path/to/DFlash-v9-Q4_K.gguf \
     --spec-type draft-dflash2 \

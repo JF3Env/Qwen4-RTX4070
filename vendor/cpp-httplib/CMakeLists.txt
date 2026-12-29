@@ -3,7 +3,7 @@ license_add_file("cpp-httplib" "LICENSE")
 
 find_package(Threads REQUIRED)
 
-llama_add_compile_flags()
+nano_add_compile_flags()
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
@@ -43,7 +43,7 @@ target_compile_definitions(${TARGET} PRIVATE
 
 set(OPENSSL_NO_ASM ON CACHE BOOL "Disable OpenSSL ASM code when building BoringSSL or LibreSSL")
 
-if (LLAMA_BUILD_BORINGSSL)
+if (NANO_BUILD_BORINGSSL)
     set(FIPS OFF CACHE BOOL "Enable FIPS (BoringSSL)")
 
     set(BORINGSSL_GIT "https://boringssl.googlesource.com/boringssl" CACHE STRING "BoringSSL git repository")
@@ -86,7 +86,7 @@ if (LLAMA_BUILD_BORINGSSL)
     set(CPPHTTPLIB_OPENSSL_SUPPORT TRUE)
     target_link_libraries(${TARGET} PUBLIC ssl crypto)
 
-elseif (LLAMA_BUILD_LIBRESSL)
+elseif (NANO_BUILD_LIBRESSL)
     set(LIBRESSL_VERSION "4.4.1" CACHE STRING "LibreSSL version")
 
     message(STATUS "Fetching LibreSSL version ${LIBRESSL_VERSION}")
@@ -129,7 +129,7 @@ elseif (LLAMA_BUILD_LIBRESSL)
     set(CPPHTTPLIB_OPENSSL_SUPPORT TRUE)
     target_link_libraries(${TARGET} PUBLIC ssl crypto)
 
-elseif (LLAMA_OPENSSL)
+elseif (NANO_OPENSSL)
     find_package(OpenSSL)
     if (OpenSSL_FOUND)
         include(CheckCSourceCompiles)
@@ -160,14 +160,14 @@ elseif (LLAMA_OPENSSL)
 endif()
 
 # disable warnings in 3rd party code
-if(LLAMA_BUILD_BORINGSSL OR LLAMA_BUILD_LIBRESSL)
+if(NANO_BUILD_BORINGSSL OR NANO_BUILD_LIBRESSL)
     if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         target_compile_options(ssl PRIVATE /w)
         target_compile_options(crypto PRIVATE /w)
-        if(LLAMA_BUILD_BORINGSSL)
+        if(NANO_BUILD_BORINGSSL)
             target_compile_options(fipsmodule PRIVATE /w)
         endif()
-        if(LLAMA_BUILD_LIBRESSL)
+        if(NANO_BUILD_LIBRESSL)
             target_compile_options(ssl_obj PRIVATE /w)
             target_compile_options(bs_obj PRIVATE /w)
             target_compile_options(compat_obj PRIVATE /w)
@@ -176,10 +176,10 @@ if(LLAMA_BUILD_BORINGSSL OR LLAMA_BUILD_LIBRESSL)
     else()
         target_compile_options(ssl PRIVATE -w)
         target_compile_options(crypto PRIVATE -w)
-        if(LLAMA_BUILD_BORINGSSL)
+        if(NANO_BUILD_BORINGSSL)
             target_compile_options(fipsmodule PRIVATE -w)
         endif()
-        if(LLAMA_BUILD_LIBRESSL)
+        if(NANO_BUILD_LIBRESSL)
             target_compile_options(ssl_obj PRIVATE -w)
             target_compile_options(bs_obj PRIVATE -w)
             target_compile_options(compat_obj PRIVATE -w)

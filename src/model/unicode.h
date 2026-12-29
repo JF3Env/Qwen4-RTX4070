@@ -119,10 +119,10 @@ uint32_t unicode_tolower(uint32_t cpt);
 
 bool unicode_cpt_is_han(uint32_t cpt);
 
-// hand-written splitters, used as fast paths of llama_vocab_regex
+// hand-written splitters, used as fast paths of nano_vocab_regex
 std::vector<size_t> unicode_split_gpt2       (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_llama3     (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
-std::vector<size_t> unicode_split_llama3_nc  (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
+std::vector<size_t> unicode_split_nano3     (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
+std::vector<size_t> unicode_split_nano3_nc  (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
 std::vector<size_t> unicode_split_k2_horizon (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
 std::vector<size_t> unicode_split_qwen2      (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);
 std::vector<size_t> unicode_split_qwen35     (const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets);

@@ -4,7 +4,7 @@
 
 #include "json-schema-to-grammar.h"
 
-#include "../src/runtime/llama-grammar.h"
+#include "../src/runtime/nano-grammar.h"
 
 #include "json.h"
 
@@ -41,7 +41,7 @@ struct TestCase {
     }
     void verify_expectation_parseable() const {
         try {
-            llama_grammar_parser state;
+            nano_grammar_parser state;
             state.parse(expected_grammar.c_str());
             if (state.symbol_ids.find("root") == state.symbol_ids.end()) {
                 throw std::runtime_error("Grammar failed to parse:\n" + expected_grammar);

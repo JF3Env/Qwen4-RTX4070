@@ -319,8 +319,8 @@ std::vector<size_t> unicode_split_gpt2(const std::vector<uint32_t> & cpts, const
     return bpe_offsets;
 }
 
-// LLAMA3 system regex: "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
-static std::vector<size_t> unicode_split_llama3_impl(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets, bool contractions) {
+// NANO3 system regex: "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+static std::vector<size_t> unicode_split_nano3_impl(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets, bool contractions) {
     std::vector<size_t> bpe_offsets; // store the offset of each word
     bpe_offsets.reserve(offsets.size()); // Reserve memory for the approximate size
 
@@ -459,13 +459,13 @@ static std::vector<size_t> unicode_split_llama3_impl(const std::vector<uint32_t>
     return bpe_offsets;
 }
 
-std::vector<size_t> unicode_split_llama3(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets) {
-    return unicode_split_llama3_impl(cpts, offsets, true);
+std::vector<size_t> unicode_split_nano3(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets) {
+    return unicode_split_nano3_impl(cpts, offsets, true);
 }
 
-// llama3 without the English contractions
-std::vector<size_t> unicode_split_llama3_nc(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets) {
-    return unicode_split_llama3_impl(cpts, offsets, false);
+// nano3 without the English contractions
+std::vector<size_t> unicode_split_nano3_nc(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets) {
+    return unicode_split_nano3_impl(cpts, offsets, false);
 }
 
 std::vector<size_t> unicode_split_k2_horizon(const std::vector<uint32_t> & cpts, const std::vector<size_t> & offsets) {
@@ -1858,7 +1858,7 @@ std::vector<uint32_t> unicode_cpts_from_utf8(const std::string & utf8) {
             result.push_back(unicode_cpt_from_utf8(utf8, offset));
         }
         catch (const std::invalid_argument & /*ex*/) {
-            // Silently ignore invalid UTF-8 input to avoid leaking the exception beyond llama_tokenize
+            // Silently ignore invalid UTF-8 input to avoid leaking the exception beyond nano_tokenize
             ++offset;
             result.emplace_back(0xFFFD); // replacement character
         }

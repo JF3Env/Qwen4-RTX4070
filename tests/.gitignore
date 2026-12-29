@@ -3,7 +3,7 @@
 !snapshots/
 !pre-tokenizer/
 !fusion/
-!llama-context/
+!nano-context/
 !test-backend-ops/
 *.o
 ggml-common.h

@@ -631,7 +631,7 @@ struct test_set_rows : public test_case {
         return 1e-7;
     }
 
-    // See dicussion here: https://github.com/ggml-org/llama.cpp/pull/23760#issuecomment-4566312209
+    // See dicussion here: upstream PR #23760
     double max_nmse_err(ggml_backend_t backend) override {
         ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
         if (type_dst == GGML_TYPE_Q8_0) {
@@ -2664,7 +2664,7 @@ enum llm_norm_type {
     LLM_NORM_RMS,
 };
 
-struct llama_hparams {
+struct nano_hparams {
     uint32_t n_vocab;
     uint32_t n_embd;
     uint32_t n_head;
@@ -2695,10 +2695,10 @@ struct llama_hparams {
 
 // LLM base class
 struct test_llm : public test_case {
-    llama_hparams hp;
+    nano_hparams hp;
 
 protected:
-    test_llm(llama_hparams hp)
+    test_llm(nano_hparams hp)
         : hp(std::move(hp)) {
     }
 
@@ -2797,8 +2797,8 @@ public:
     }
 };
 
-// Llama
-struct test_llama : public test_llm {
+// Nano
+struct test_nano : public test_llm {
     static constexpr float freq_base = 10000.0f;
     static constexpr float freq_scale = 1.0f;
     static constexpr float ext_factor = 0.0f;
@@ -2809,7 +2809,7 @@ struct test_llama : public test_llm {
 
     std::string op_desc(ggml_tensor * t) override {
         GGML_UNUSED(t);
-        return "LLAMA";
+        return "NANO";
     }
 
     std::string vars() override {
@@ -2823,7 +2823,7 @@ struct test_llama : public test_llm {
 
     bool run_whole_graph() override { return fused; }
 
-    test_llama(int n_tokens = 1, bool fused = false)
+    test_nano(int n_tokens = 1, bool fused = false)
         : test_llm({
             /*n_vocab        =*/ 32000,
             /*n_embd         =*/ 3200,
@@ -4142,7 +4142,7 @@ void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
             test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {cols, nrows, 1, 1}, 16));
         }
     }
-    // backend sampler: one row of the vocab (llama-sampler.cpp top_k)
+    // backend sampler: one row of the vocab (nano-sampler.cpp top_k)
     for (auto k : {20, 40}) {
         test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {151936, 1, 1, 1}, k));
     }

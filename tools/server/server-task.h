@@ -1,7 +1,7 @@
 #pragma once
 
 #include "common.h"
-#include "llama.h"
+#include "nano.h"
 
 #include <string>
 #include <unordered_set>
@@ -24,7 +24,7 @@ enum server_task_type {
 
 // TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
 enum task_response_type {
-    TASK_RESPONSE_TYPE_NONE, // llama.cpp native format
+    TASK_RESPONSE_TYPE_NONE, // Nano Inference native format
     TASK_RESPONSE_TYPE_OAI_CHAT,
     TASK_RESPONSE_TYPE_OAI_CMPL,
     TASK_RESPONSE_TYPE_OAI_RESP,
@@ -92,7 +92,7 @@ struct task_params {
     // message spans for checkpointing
     common_chat_msg_spans message_spans;
 
-    json format_logit_bias(const std::vector<llama_logit_bias> & logit_bias) const;
+    json format_logit_bias(const std::vector<nano_logit_bias> & logit_bias) const;
     json to_json(bool only_metrics = false) const;
 };
 
@@ -212,8 +212,8 @@ struct server_task {
         copy.id_slot   = -1; // child tasks cannot specify slot
 
         // use different sampling seed for each child
-        // note: https://github.com/ggml-org/llama.cpp/pull/18700#discussion_r2675115723
-        if (copy.params.sampling.seed != LLAMA_DEFAULT_SEED) {
+        // note: upstream PR #18700
+        if (copy.params.sampling.seed != NANO_DEFAULT_SEED) {
             copy.params.sampling.seed += (uint32_t)child_tasks.size() + 1;
         }
 
@@ -267,11 +267,11 @@ struct server_task_result {
 using server_task_result_ptr = std::unique_ptr<server_task_result>;
 
 struct completion_token_output {
-    llama_token tok;
+    nano_token tok;
     float prob;
     std::string text_to_send;
     struct prob_info {
-        llama_token tok;
+        nano_token tok;
         std::string txt;
         float prob;
     };
@@ -289,7 +289,7 @@ struct completion_token_output {
 
 struct server_task_result_cmpl_final : server_task_result {
     common_chat_input content;
-    llama_tokens tokens;
+    nano_tokens tokens;
 
     bool stream;
     bool include_usage;
@@ -362,7 +362,7 @@ struct server_task_result_cmpl_final : server_task_result {
 
 struct server_task_result_cmpl_partial : server_task_result {
     common_chat_input content;
-    llama_tokens      tokens;
+    nano_tokens      tokens;
 
     int32_t n_decoded;
     int32_t n_prompt_tokens;
@@ -371,7 +371,7 @@ struct server_task_result_cmpl_partial : server_task_result {
     bool post_sampling_probs;
     bool is_progress = false;
     bool is_begin = false; // whether to send 200 status to HTTP client (begin of SSE stream)
-                           // ref: https://github.com/ggml-org/llama.cpp/pull/23884
+                           // ref: upstream PR #23884
     completion_token_output prob_output;
     server_slot_stats stats;
     result_prompt_progress progress;

@@ -13,7 +13,7 @@
 // what a cached prompt can give to a new prompt
 struct server_prompt_reuse {
     int32_t   n_past   = 0; // tokens to keep
-    llama_pos pos_next = 0;
+    nano_pos pos_next = 0;
 
     // restore this checkpoint first, nullptr when the live state is used as it is
     std::shared_ptr<const common_prompt_checkpoint> ckpt;
@@ -55,7 +55,7 @@ struct server_prompt {
     // n_swa: 0 if a state must end right before the next token (no SWA, or recurrent)
     // pos_min: min position of the live state
     // n_past == 0 without a checkpoint means that nothing can be reused
-    server_prompt_reuse get_reuse(int32_t n_prefix, bool has_new_tokens, int32_t n_swa, llama_pos pos_min) const;
+    server_prompt_reuse get_reuse(int32_t n_prefix, bool has_new_tokens, int32_t n_swa, nano_pos pos_min) const;
 
     int32_t get_shareable_prefix(const server_tokens & input, bool exact) const;
 };
@@ -112,7 +112,7 @@ struct server_prompt_cache {
     bool has_better(const server_prompt & prompt, const server_tokens & tokens_new) const;
 
     // restore the result of find_better into the slot `id_slot`
-    bool load(server_prompt & prompt, const server_tokens & tokens_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot);
+    bool load(server_prompt & prompt, const server_tokens & tokens_new, nano_context * ctx_tgt, nano_context * ctx_dft, int32_t id_slot);
 
     void update();
 

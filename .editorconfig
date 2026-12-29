@@ -32,7 +32,7 @@ trim_trailing_whitespace = unset
 indent_style = unset
 indent_size = unset
 
-[examples/llama.swiftui/llama.swiftui.xcodeproj/*]
+[examples/nano.swiftui/nano.swiftui.xcodeproj/*]
 indent_style = tab
 
 [tests/pre-tokenizer/texts.txt]

@@ -72,7 +72,7 @@ Measured on 2026-12-16 (`MEASURED_LOCAL`, data in `profiling/wave15_research/`):
 - In-graph gaps between kernels average 0.05-0.13 us (Wave 13 traces, `profiling/wave13/nsys_deep_analysis.json`): gaps up to 50 us are 1.8% of GPU time on `Q4_tg64` and 0.6% on `Q38_tg32`. The per-kernel cost is inside short kernels (ramp and tail, `DEF-021`): such kernels take 15.0% of GPU time on `Q4_tg64` and 4.2% on `Q38_tg32`.
 
 Tier 0: measure first. These are cheap, need no engine change, and decide the order of the tiers below.
-1. `CAND-01` (done 2026-12-16: $\beta \approx 0.10$ on `UD-IQ1_M`, see above) Verify-cost slope $\beta$ per graph slot: `llama-bench -p 1,2,4,5,8,16 -n 64 -d 512 -r 5` (`BIB-025`). If $\beta \approx 0.25$, as measured on an RTX 3090, verify cost limits the speculative path more than acceptance does.
+1. `CAND-01` (done 2026-12-16: $\beta \approx 0.10$ on `UD-IQ1_M`, see above) Verify-cost slope $\beta$ per graph slot: `nano-bench -p 1,2,4,5,8,16 -n 64 -d 512 -r 5` (`BIB-025`). If $\beta \approx 0.25$, as measured on an RTX 3090, verify cost limits the speculative path more than acceptance does.
 2. `CAND-02` (answered from Wave 13 traces: gaps are not the cost, short kernels are, see above) Per-node graph floor $t_b$, read from the gap histogram of a real decode nsys trace (busy-union accounting, `BIB-033` method 6) or from the `cudaGraphsPerfScaling` sample, times the node count per token (`BIB-029`). This gives the upper bound for all fusion work.
 3. `CAND-03` Indexer + top-k share of Qwen4 decode at 32K-256K (`BIB-016`), and attention share of Qwen3.8-27B decode at depth (`BIB-015`).
 4. `CAND-04` `Q2_0` vs `IQ2_S`/`IQ2_XXS` MMVQ on the Qwen4 expert shapes (`BIB-021`).
@@ -86,7 +86,7 @@ Tier 1: lossless, largest expected gain.
 1. `CAND-07` Rollback-free GDN verification (TreeWY / ReplaySSM ring buffer, `BIB-019`) together with adaptive verify length over the 4 graph slots (`BIB-025`). This targets the speculative path, the fork's largest t/s multiplier. The literature reports 1.3x end to end for hybrid GDN-MoE models (HybridSpec), and it is the prerequisite for trees.
 2. `CAND-08` Draft-aware Belady eviction plus residual-corrected next-layer prefetch for `UD-IQ4_XS` (`BIB-027`). The paper reports that 96% of the oracle gain is reachable with a 16-token lookahead. The miss cost model is $T_{\text{miss}} = 320 (1 - h) \cdot 85$ us per token, confirmed locally at about 83 us per miss and $h = 0.905$. The Belady bound is 52% fewer misses (about 1.3 ms/token, +15% t/s); causal policies do not reach it (`DEF-028`), and the draft lookahead conflicts with `DEF-014`, so `CAND-24` comes first.
 3. `CAND-09` Cache-only self-drafting for offloaded MoE (CCAMoE, `BIB-026`). It needs no draft weights in VRAM, which removes the `DEF-014` trade-off by construction.
-4. `CAND-10` Suffix-automaton drafting over context plus the global history (`BIB-026`). It is host-side, needs no VRAM, and replaces the fixed 8-gram tail. Measured 2026-12-16 on UD-IQ4_XS 256K (cache 5200 MiB, `iommu=pt`, llama-server chat, greedy, first request per server): the existing `--spec-type ngram-mod` with default parameters gives 131.7 t/s vs 93.1 t/s on a code edit (rename and re-emit 120 lines, 84% of drafts accepted) and 97.4 vs 97.0 t/s on new text; `ngram-simple` gives 139.1 / 89.0 and `ngram-cache` 110.2 / 70.3. The edit output SHA matches the no-draft run; the new-text output differs after a tie (batched verification). A suffix automaton must beat `ngram-mod` to be worth the code (`profiling/wave15_research/pcie/README.md`).
+4. `CAND-10` Suffix-automaton drafting over context plus the global history (`BIB-026`). It is host-side, needs no VRAM, and replaces the fixed 8-gram tail. Measured 2026-12-16 on UD-IQ4_XS 256K (cache 5200 MiB, `iommu=pt`, nano-server chat, greedy, first request per server): the existing `--spec-type ngram-mod` with default parameters gives 131.7 t/s vs 93.1 t/s on a code edit (rename and re-emit 120 lines, 84% of drafts accepted) and 97.4 vs 97.0 t/s on new text; `ngram-simple` gives 139.1 / 89.0 and `ngram-cache` 110.2 / 70.3. The edit output SHA matches the no-draft run; the new-text output differs after a tie (batched verification). A suffix automaton must beat `ngram-mod` to be worth the code (`profiling/wave15_research/pcie/README.md`).
 
 Tier 2: lossless, medium gain or higher effort.
 1. `CAND-11` Regional persistent kernel for the Qwen4 MoE block (`BIB-029`). The small GEMVs there sit on the short-burst floor (`DEF-021`), and PDL does nothing on sm_89. Ada-class papers report +14-24% at batch 1. The effort is high, and `DEF-017` and `DEF-027` show which fusions lose.
@@ -102,7 +102,7 @@ Tier 3: long context and multi-agent.
 
 Tier 4: weight formats (requantization, quality checks with KLD).
 1. `CAND-19` Hadamard-folded Qwen4 plus cheap-decode types on issue-bound tensors (`BIB-021`). First validate CUDA numerical equivalence of #34647.
-2. `CAND-20` A learned 16-entry int8 table, or a GPTQ/LDLQ error-feedback pass in `llama-quantize` (`BIB-022`, `BIB-023`).
+2. `CAND-20` A learned 16-entry int8 table, or a GPTQ/LDLQ error-feedback pass in `nano-quantize` (`BIB-022`, `BIB-023`).
 
 Tier 5: lossy, opt-in only.
 1. `CAND-21` Static or dynamic expert count below 8 (`BIB-028`). The fast router kernel is specialized for `k = 8`.

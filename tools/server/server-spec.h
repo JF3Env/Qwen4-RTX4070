@@ -13,8 +13,8 @@
 
 #include "build-info.h"
 #include "common.h"
-#include "llama.h"
-#include "../../src/runtime/llama-ext.h"
+#include "nano.h"
+#include "../../src/runtime/nano-ext.h"
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
@@ -52,14 +52,14 @@ static inline common_speculative_output_limits server_output_limits(const common
 }
 
 // a checkpoint restore dropped tokens the target had accepted - re-accept them rather than verify again
-static inline std::vector<llama_token> server_accept_replay(
+static inline std::vector<nano_token> server_accept_replay(
         common_sampler * smpl,
-        llama_context * ctx,
+        nano_context * ctx,
         const std::vector<int32_t> & idxs,
-        const llama_tokens & draft) {
+        const nano_tokens & draft) {
     GGML_ASSERT(idxs.size() == draft.size() + 1);
 
-    std::vector<llama_token> result;
+    std::vector<nano_token> result;
     result.reserve(idxs.size());
 
     for (size_t i = 0; i < draft.size(); ++i) {
@@ -69,7 +69,7 @@ static inline std::vector<llama_token> server_accept_replay(
         result.push_back(draft[i]);
     }
 
-    const llama_token id = common_sampler_sample(smpl, ctx, idxs[draft.size()]);
+    const nano_token id = common_sampler_sample(smpl, ctx, idxs[draft.size()]);
     common_sampler_accept(smpl, id, true);
     result.push_back(id);
 
@@ -77,15 +77,15 @@ static inline std::vector<llama_token> server_accept_replay(
 }
 
 // tape of the rounds of a server, to compare two builds with the same work
-// LLAMA_SPEC_TAPE names the file: the first server writes it, the next ones get the same requests and repeat its drafts and tokens
+// NANO_SPEC_TAPE names the file: the first server writes it, the next ones get the same requests and repeat its drafts and tokens
 // a round is one line: the draft tokens, a bar, the accepted tokens. A line with # starts a request
-// LLAMA_SPEC_TAPE_TEXT=1 repeats only the text: the drafts are new and are accepted as far as they match it, to compare ways to draft
+// NANO_SPEC_TAPE_TEXT=1 repeats only the text: the drafts are new and are accepted as far as they match it, to compare ways to draft
 struct server_tape {
     std::ofstream out;
     std::ifstream in;
-    llama_tokens draft;
-    llama_tokens tokens;
-    const bool only_text = std::getenv("LLAMA_SPEC_TAPE_TEXT") != nullptr;
+    nano_tokens draft;
+    nano_tokens tokens;
+    const bool only_text = std::getenv("NANO_SPEC_TAPE_TEXT") != nullptr;
     size_t n_taken = 0; // of tokens, which has the text of the request if only_text
     size_t n_same  = 0; // taken tokens that the model samples too
 
@@ -104,7 +104,7 @@ struct server_tape {
         if (!replays()) {
             out << '#' << std::endl;
         } else if (only_text) {
-            llama_tokens text;
+            nano_tokens text;
             for (std::string line; std::getline(in, line) && (line != "#" || text.empty()); ) {
                 if (line != "#") {
                     parse(line);
@@ -119,7 +119,7 @@ struct server_tape {
     }
 
     // the next token of the text, the sampled one after its end: the last draft can reach past it
-    llama_token take(llama_token sampled) {
+    nano_token take(nano_token sampled) {
         if (n_taken == tokens.size()) {
             return sampled;
         }
@@ -143,7 +143,7 @@ struct server_tape {
         tokens.clear();
         std::istringstream words(line);
         std::string word;
-        for (llama_tokens * to = &draft; words >> word; ) {
+        for (nano_tokens * to = &draft; words >> word; ) {
             if (word == "|") {
                 to = &tokens;
             } else {
@@ -153,26 +153,26 @@ struct server_tape {
         GGML_ASSERT(!tokens.empty());
     }
 
-    void write(const llama_tokens & draft, const llama_tokens & tokens) {
-        for (const llama_token id : draft) {
+    void write(const nano_tokens & draft, const nano_tokens & tokens) {
+        for (const nano_token id : draft) {
             out << id << ' ';
         }
         out << '|';
-        for (const llama_token id : tokens) {
+        for (const nano_token id : tokens) {
             out << ' ' << id;
         }
         out << std::endl;
     }
 
     static server_tape * get() {
-        static const char * path = std::getenv("LLAMA_SPEC_TAPE");
+        static const char * path = std::getenv("NANO_SPEC_TAPE");
         static std::unique_ptr<server_tape> tape(path ? new server_tape(path) : nullptr);
         return tape.get();
     }
 };
 
 // sample as usual, then take the tokens of the tape
-static inline llama_tokens server_accept_tape(common_sampler * smpl, llama_context * ctx, const std::vector<int32_t> & idxs, const llama_tokens & tokens) {
+static inline nano_tokens server_accept_tape(common_sampler * smpl, nano_context * ctx, const std::vector<int32_t> & idxs, const nano_tokens & tokens) {
     GGML_ASSERT(tokens.size() <= idxs.size());
     for (size_t i = 0; i < tokens.size(); ++i) {
         common_sampler_sample(smpl, ctx, idxs[i]);
@@ -182,10 +182,10 @@ static inline llama_tokens server_accept_tape(common_sampler * smpl, llama_conte
 }
 
 // sample as usual, then take the text of the tape up to the first token that the draft does not have
-static inline llama_tokens server_accept_text(common_sampler * smpl, llama_context * ctx, const std::vector<int32_t> & idxs, const llama_tokens & draft, server_tape & tape) {
-    llama_tokens result;
+static inline nano_tokens server_accept_text(common_sampler * smpl, nano_context * ctx, const std::vector<int32_t> & idxs, const nano_tokens & draft, server_tape & tape) {
+    nano_tokens result;
     for (size_t i = 0; i < idxs.size(); ++i) {
-        const llama_token id = tape.take(common_sampler_sample(smpl, ctx, idxs[i]));
+        const nano_token id = tape.take(common_sampler_sample(smpl, ctx, idxs[i]));
         common_sampler_accept(smpl, id, true);
         result.push_back(id);
         if (i == draft.size() || id != draft[i]) {
@@ -197,28 +197,28 @@ static inline llama_tokens server_accept_text(common_sampler * smpl, llama_conte
 
 // synthetic draft verification for benchmarking - accept draft tokens at random instead of by match with the target
 // on replay the draft was already accepted before a context checkpoint restore, so repeat the same decisions
-static inline std::vector<llama_token> server_sample_and_accept_synth(
+static inline std::vector<nano_token> server_sample_and_accept_synth(
         common_sampler * smpl,
-        llama_context * ctx,
+        nano_context * ctx,
         const std::vector<int32_t> & idxs,
-        const llama_tokens & draft,
+        const nano_tokens & draft,
         const std::vector<double> & synth_probs,
         std::mt19937 & rng,
         bool is_replay) {
     GGML_ASSERT(idxs.size() == draft.size() + 1);
     GGML_ASSERT(synth_probs.size() >= draft.size());
 
-    std::vector<llama_token> result;
+    std::vector<nano_token> result;
     result.reserve(idxs.size());
 
-    const llama_vocab * vocab = llama_model_get_vocab(llama_get_model(ctx));
+    const nano_vocab * vocab = nano_model_get_vocab(nano_get_model(ctx));
     std::uniform_real_distribution<double> dist(0.0, 1.0);
     for (size_t i = 0; i < draft.size(); ++i) {
-        const llama_token id = common_sampler_sample(smpl, ctx, idxs[i]);
+        const nano_token id = common_sampler_sample(smpl, ctx, idxs[i]);
         const bool accept = is_replay || dist(rng) < synth_probs[i];
         // do not accept a drafted EOG token - it would end the generation early
         // on replay the last token is from the target and can be EOG, so skip this check
-        if (accept && (is_replay || !llama_vocab_is_eog(vocab, draft[i]))) {
+        if (accept && (is_replay || !nano_vocab_is_eog(vocab, draft[i]))) {
             // synthetic draft tokens do not advance grammar or reasoning state
             // the last replay token is from the target and must advance both
             const bool is_replay_target = is_replay && i + 1 == draft.size();
@@ -232,7 +232,7 @@ static inline std::vector<llama_token> server_sample_and_accept_synth(
         return result;
     }
 
-    const llama_token id = common_sampler_sample(smpl, ctx, idxs[draft.size()]);
+    const nano_token id = common_sampler_sample(smpl, ctx, idxs[draft.size()]);
     common_sampler_accept(smpl, id, true);
     result.push_back(id);
 

@@ -209,7 +209,7 @@ __global__ void topk_moe_cuda(const float *         logits,
     // NaN comparisons always return false, which would cause the same expert to be
     // selected repeatedly. -FLT_MAX compares normally and is still excluded by the
     // -INFINITY sentinel used after each selection round.
-    // More relevant for the cuBLAS path. See https://github.com/ggml-org/llama.cpp/issues/19659
+    // More relevant for the cuBLAS path. See upstream issue #19659
 #pragma unroll
     for (int i = 0; i < experts_per_thread; i++) {
         if (__isnanf(wt[i])) {

@@ -1,12 +1,12 @@
 #include "qwen4exp-internal.h"
 
-// QSA k-pool inputs, shared by the QSA layers: blocks of compress_ratio cells in sequence order, see llama_memory_hybrid_idx
-class llama_model_qwen4exp::llm_graph_input_kpool : public llm_graph_input_i {
+// QSA k-pool inputs, shared by the QSA layers: blocks of compress_ratio cells in sequence order, see nano_memory_hybrid_idx
+class nano_model_qwen4exp::llm_graph_input_kpool : public llm_graph_input_i {
 public:
-    llm_graph_input_kpool(const llama_memory_hybrid_idx_context * mctx, uint32_t kpool) : mctx(mctx), kpool(kpool) {}
+    llm_graph_input_kpool(const nano_memory_hybrid_idx_context * mctx, uint32_t kpool) : mctx(mctx), kpool(kpool) {}
     virtual ~llm_graph_input_kpool() = default;
 
-    void set_input(const llama_ubatch * ubatch) override {
+    void set_input(const nano_ubatch * ubatch) override {
         if (mctx == nullptr) {
             set_input_no_mem(ubatch);
             return;
@@ -17,7 +17,7 @@ public:
     }
 
     // the cells are the ubatch tokens, the blocks are kpool consecutive tokens of one sequence
-    void set_input_no_mem(const llama_ubatch * ubatch) {
+    void set_input_no_mem(const nano_ubatch * ubatch) {
         const int64_t n_tokens = ubatch->n_tokens;
         const int64_t n_pool   = pool_mask->ne[0];
 
@@ -27,12 +27,12 @@ public:
         std::vector<int32_t> tidx((kpool - 1)*n_tokens, n_kv);
         std::vector<int32_t> ppos(4*n_pool, 0);
 
-        std::vector<llama_seq_id> pool_seq;
+        std::vector<nano_seq_id> pool_seq;
         std::vector<int32_t>      pool_last; // a block is visible from its last member on
 
-        std::map<llama_seq_id, std::vector<int32_t>> open;
+        std::map<nano_seq_id, std::vector<int32_t>> open;
         for (int32_t i = 0; i < n_tokens; ++i) {
-            const llama_seq_id s = ubatch->seq_id[i][0];
+            const nano_seq_id s = ubatch->seq_id[i][0];
             auto & members = open[s];
             members.push_back(i);
 
@@ -73,7 +73,7 @@ public:
             return params.mctx == nullptr && pool_mask->ne[1] == params.ubatch.n_tokens;
         }
 
-        mctx = static_cast<const llama_memory_hybrid_idx_context *>(params.mctx);
+        mctx = static_cast<const nano_memory_hybrid_idx_context *>(params.mctx);
 
         const auto * idx = mctx->get_idx();
         if (idx == nullptr) {
@@ -114,7 +114,7 @@ public:
     // the query tile of the flash attention kernels
     // every graph takes the lists, at any cache size: a graph of another shape replaces the reserved allocation, and
     // the growing graphs of a prompt then re-plan it at every ubatch
-    static uint32_t sel_group(const llama_cparams & cparams, const llama_ubatch & ubatch) {
+    static uint32_t sel_group(const nano_cparams & cparams, const nano_ubatch & ubatch) {
         if (!cparams.flash_attn || !cparams.fused_kv_rows || !cparams.fused_top_k_mask) {
             return 0;
         }
@@ -122,7 +122,7 @@ public:
     }
 
     // block b has the key b of the table and the cells b*kpool ... b*kpool + kpool - 1: no tables of slots and cells, and no gather
-    static bool sel_direct(const llama_cparams & cparams, const llama_ubatch & ubatch, const llama_memory_hybrid_idx_context * mctx) {
+    static bool sel_direct(const nano_cparams & cparams, const nano_ubatch & ubatch, const nano_memory_hybrid_idx_context * mctx) {
         return cparams.fused_kpool_direct && sel_group(cparams, ubatch) > 0 && mctx->get_kpool_direct();
     }
 
@@ -136,7 +136,7 @@ public:
     ggml_tensor * new_pool_slots = nullptr; // I64 [n_new]          slot to write each new pooled key into
     ggml_tensor * new_pool_pos   = nullptr; // I32 [4*n_new]        M-RoPE position of each new block's first member
 
-    const llama_memory_hybrid_idx_context * mctx;
+    const nano_memory_hybrid_idx_context * mctx;
     const uint32_t kpool;
     uint32_t n_pool  = 0;
     uint32_t n_new   = 0; // padded to a stable bound, never below 1
@@ -146,7 +146,7 @@ public:
     bool     direct  = false; // see sel_direct
 };
 
-llama_model_qwen4exp::llm_graph_input_kpool * llama_model_qwen4exp::graph::build_inp_kpool(const llama_memory_hybrid_idx_context * mctx_hyb) {
+nano_model_qwen4exp::llm_graph_input_kpool * nano_model_qwen4exp::graph::build_inp_kpool(const nano_memory_hybrid_idx_context * mctx_hyb) {
     const auto * mctx_idx = mctx_hyb->get_idx();
     GGML_ASSERT(mctx_idx != nullptr);
 
@@ -199,7 +199,7 @@ llama_model_qwen4exp::llm_graph_input_kpool * llama_model_qwen4exp::graph::build
 }
 
 // same inputs without memory: one block per kpool tokens, new_pool_pos holds the position of each block
-llama_model_qwen4exp::llm_graph_input_kpool * llama_model_qwen4exp::graph::build_inp_kpool_no_mem() {
+nano_model_qwen4exp::llm_graph_input_kpool * nano_model_qwen4exp::graph::build_inp_kpool_no_mem() {
     const uint32_t kpool  = hparams.indexer_kpool;
     const uint32_t n_pool = std::max<uint32_t>(n_tokens / kpool, 1);
 
@@ -271,14 +271,14 @@ static ggml_tensor * qsa_top_k_rows(
 // a block is scored by one pooled key: the mean of its raw indexer keys, normed and rotated to its first member
 // returns the selection mask over the n_kv cells, or with row lists (inp_kpool->n_group > 0) the mask of each row
 // over its group's list, and sets *sel_rows to the lists
-ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
-        const llama_memory_hybrid_idx_context * mctx_hyb,
+ggml_tensor * nano_model_qwen4exp::graph::build_qsa_sel(
+        const nano_memory_hybrid_idx_context * mctx_hyb,
         llm_graph_input_kpool *                 inp_kpool,
         ggml_tensor *                           cur,
         ggml_tensor *                           inp_pos,
         ggml_tensor **                          sel_rows,
         int                                     il) {
-    const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
+    const nano_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
 
     const int64_t idx_dim = hparams.indexer_head_size;
     const int64_t kpool   = inp_kpool->kpool;
@@ -294,7 +294,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
     cb(k_raw, "indexer_k_raw", il);
     ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ggml_reshape_3d(ctx0, k_raw, idx_dim, 1, n_tokens), inp_kpool->k_idxs, il));
 
-    // the raw keys and the pooled ones, see llama_memory_hybrid_idx::kpool_layout
+    // the raw keys and the pooled ones, see nano_memory_hybrid_idx::kpool_layout
     auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il);
 
     // pool only the blocks this ubatch completes or regroups
@@ -324,7 +324,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel(
 }
 
 // same as build_qsa_sel, without memory: the ubatch holds the whole sequence
-ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel_no_mem(
+ggml_tensor * nano_model_qwen4exp::graph::build_qsa_sel_no_mem(
         llm_graph_input_kpool * inp_kpool,
         ggml_tensor *           cur,
         ggml_tensor *           inp_pos,
@@ -360,7 +360,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_sel_no_mem(
 }
 
 // score the pooled keys [idx_dim, 1, n_pool], keep the top blocks and the tail
-ggml_tensor * llama_model_qwen4exp::graph::build_qsa_mask(
+ggml_tensor * nano_model_qwen4exp::graph::build_qsa_mask(
         llm_graph_input_kpool * inp_kpool,
         ggml_tensor *           pooled,
         ggml_tensor *           cur,
@@ -513,7 +513,7 @@ ggml_tensor * llama_model_qwen4exp::graph::build_qsa_mask(
 }
 
 // Dense GQA self-attention over the cells that the QSA mask keeps.
-ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
+ggml_tensor * nano_model_qwen4exp::graph::build_attn_qsa(
         llm_graph_input_attn_kv * inp,
         ggml_tensor *             q_cur,
         ggml_tensor *             k_cur,
@@ -531,12 +531,12 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
     // rotate q/k/v before they reach a quantized cache, as the dense path does. the indexer
     // has already scored with its own query in build_qsa_sel, so the selection is unaffected.
     if (inp->self_k_rot[il]) {
-        q_cur = llama_mul_mat_hadamard(ctx0, q_cur, inp->self_k_rot[il]);
-        k_cur = llama_mul_mat_hadamard(ctx0, k_cur, inp->self_k_rot[il]);
+        q_cur = nano_mul_mat_hadamard(ctx0, q_cur, inp->self_k_rot[il]);
+        k_cur = nano_mul_mat_hadamard(ctx0, k_cur, inp->self_k_rot[il]);
     }
 
     if (inp->self_v_rot[il]) {
-        v_cur = llama_mul_mat_hadamard(ctx0, v_cur, inp->self_v_rot[il]);
+        v_cur = nano_mul_mat_hadamard(ctx0, v_cur, inp->self_v_rot[il]);
     }
 
     // these nodes are added to the graph together so that they are not reordered
@@ -599,15 +599,15 @@ ggml_tensor * llama_model_qwen4exp::graph::build_attn_qsa(
 
     // the rotation is its own inverse, so undo it on the value side of the output
     if (inp->self_v_rot[il]) {
-        cur = llama_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
+        cur = nano_mul_mat_hadamard(ctx0, cur, inp->self_v_rot[il]);
     }
 
     return cur;
 }
 
-ggml_tensor * llama_model_qwen4exp::graph::build_layer_attn(
+ggml_tensor * nano_model_qwen4exp::graph::build_layer_attn(
         llm_graph_input_attn_kv * inp,
-        const llama_memory_hybrid_idx_context * mctx_hyb,
+        const nano_memory_hybrid_idx_context * mctx_hyb,
         llm_graph_input_kpool *   inp_kpool,
         ggml_tensor *             cur,
         ggml_tensor *             inp_pos,

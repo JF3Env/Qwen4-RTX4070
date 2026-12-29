@@ -1500,7 +1500,7 @@ static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
         if (node->op == GGML_OP_MUL_MAT_ID) {
             if (ggml_cuda_mul_mat_id_needs_sync(node)) {
                 // the mul_mat_id fallback path synchronizes the stream, so we cannot use CUDA graphs
-                // ref: https://github.com/ggml-org/llama.cpp/pull/18958
+                // ref: upstream PR #18958
                 use_cuda_graph = false;
                 if (ggml_cuda_graph_debug_enabled()) {
                     GGML_LOG_DEBUG("%s: disabling CUDA graphs due to unsupported node type\n", __func__);
@@ -2105,7 +2105,7 @@ static void ggml_backend_cuda_graph_optimize(ggml_backend_t backend, ggml_cgraph
     // 3. account for all branches from the fork to the join
     // 4. To extend lifetimes of the tensors, we interleave the branches (see below for more details)
     // 5. save the original cgraph and restore it in graph_compute, to enable fusion within streams
-    // See discussion: https://github.com/ggml-org/llama.cpp/pull/16991#issuecomment-3522620030
+    // See discussion: upstream PR #16991
 
     const int min_fan_out = 3;
     const int max_fan_out = 3;
@@ -2475,7 +2475,7 @@ static void ggml_backend_cuda_device_get_memory(ggml_backend_dev_t dev, size_t *
         return;
     }
 
-// ref: https://github.com/ggml-org/llama.cpp/pull/17368
+// ref: upstream PR #17368
 #ifdef __linux__
     // Check if this is a UMA (Unified Memory Architecture) system
     cudaDeviceProp prop;

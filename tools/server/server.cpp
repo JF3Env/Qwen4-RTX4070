@@ -3,7 +3,7 @@
 
 #include "arg.h"
 #include "common.h"
-#include "llama.h"
+#include "nano.h"
 #include "log.h"
 
 #include <clocale>
@@ -156,7 +156,7 @@ static int server_run(common_params & params, server_signal_thread & signals) {
         ctx_http.stop();
         ctx_server.terminate();
         ctx_http.join();
-        llama_backend_free();
+        nano_backend_free();
     };
 
     // /health answers while the model is downloaded and loaded
@@ -199,12 +199,12 @@ int main(int argc, char ** argv) {
     common_params params;
     common_init();
 
-    if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
+    if (!common_params_parse(argc, argv, params, NANO_EXAMPLE_SERVER)) {
         return 1;
     }
 
-    llama_backend_init();
-    llama_numa_init(params.numa);
+    nano_backend_init();
+    nano_numa_init(params.numa);
 
     common_params_print_info(params, true);
 

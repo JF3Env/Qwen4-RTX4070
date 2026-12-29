@@ -1,6 +1,6 @@
 set(TARGET vendor-hash)
 
-llama_add_compile_flags()
+nano_add_compile_flags()
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 

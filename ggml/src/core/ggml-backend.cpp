@@ -1257,7 +1257,7 @@ struct ggml_backend_sched {
 
     // graph size of the current and the previous scheduling, used by the realloc callback and for debugging
     // graph reallocations [GGML_SCHED_DEBUG_REALLOC]
-    // ref: https://github.com/ggml-org/llama.cpp/pull/17617
+    // ref: upstream PR #17617
     int graph_size;
     int prev_graph_size;
 
@@ -2139,7 +2139,7 @@ static void ggml_backend_sched_on_realloc(ggml_backend_sched_t sched, bool backe
 
     if (sched->debug_realloc > 0) {
         // we are interested only in situations where the graph was reallocated even though its size remained the same [GGML_SCHED_DEBUG_REALLOC]
-        // example: https://github.com/ggml-org/llama.cpp/pull/17143
+        // example: upstream PR #17143
         const bool unexpected = !backend_ids_changed && !graph_size_changed;
 
         if (unexpected || sched->debug_realloc > 1) {
