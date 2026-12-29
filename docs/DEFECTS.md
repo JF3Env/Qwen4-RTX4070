@@ -1,5 +1,7 @@
 # Defect ledger
 
+> For **Nano Inference** visual architecture diagrams, execution flows, 200k memory maps, and measured throughput/latency progression charts built from this ledger, see [ARCHITECTURE_FLOWS.md](ARCHITECTURE_FLOWS.md).
+
 This is the project's running record of defects, hardware/OS/toolchain constraints, and disproved optimization hypotheses discovered during the `llama.cpp` RTX 4070 (`AD104` / `sm_89`) optimization work.
 It uses a one-file-per-entry ledger layout (`docs/DEFECTS.md` index + one file per entry at `docs/defects/DEF-<NNN>.md`, with no non-entry files inside `docs/defects/`).
 Entries are never deleted. A status changes only with measured evidence.

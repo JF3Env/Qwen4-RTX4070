@@ -1,108 +1,186 @@
-# llama.cpp
+# Nano Inference
 
-![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
+**Minimal, zero-bloat, maximum-cohesion LLM inference engine engineered specifically for `Qwen4-35B-A3B` + `DFlash2` at 200k context on a single 12 GiB RTX 4070 (`sm_89`) and Intel Core `i5-12600K` (64 GiB DDR5-4800, PCIe 4.0 x8).**
 
-<div align="center">
+Nano Inference strips away multi-vendor backends, unused model families, vision pipelines, LoRA/cvec adapters, and non-DFlash2 drafters so every layer of the stack -- from Linux `io_uring` and x86-64 `AVX2/AVX-VNNI` inline assembly to `sm_89` PTX Tensor Core kernels, 12 GiB VRAM allocation, and static CUDA graph capture -- operates as one cohesive, roofline-driven pipeline.
 
-<b>LLM inference in C/C++</b>
+| Metric (190k Active Context, `-c 204800`) | Pre-`DEF-031` Base | `DEF-031` Baseline | **Nano Inference (`DEF-056`)** |
+|---|---:|---:|---:|
+| Real un-taped `--tools` throughput | -- | -- | **`202.2 tok/s`** (`18.144 ms/round`, cat mean **`220.3 tok/s`**) |
+| Fixed 190k text-tape throughput (`8/8` exact text) | `123.7 tok/s` (`30.99 ms/r`) | `134.2 tok/s` (`26.65 ms/r`) | **`200.8 tok/s`** (`17.933 ms/r`, `202.7 tok/s` quiet `DEF-055`) |
+| Effective MoE cache in 12 GiB VRAM | `5,400 MiB` (fixed-7) | `4,995 MiB` | **`~8,083 MiB`** (`7,530` dedicated + `~553` borrowed) |
+| Server Host RAM (`VmRSS` / `RssAnon`) | `35.0 GiB` / `11.05 GiB` | `35.0 GiB` / `11.05 GiB` | **`23.52 GiB` / `0.59 GiB`** (`VmSwap = 0`, `-8.0 s` startup) |
+| Weight & numerical fidelity (`UD-Q4_K_XL` untouched) | Reference | Reference | **`Mean KLD = 0.000000`**, **`100.000%` top-1**, **`6/6` 0->200k pass** |
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Release](https://img.shields.io/github/v/release/ggml-org/llama.cpp?color=brightgreen)](https://github.com/ggml-org/llama.cpp/releases?q=tag:v1)
-[![Nightly](https://img.shields.io/github/v/release/ggml-org/llama.cpp?label=nightly&filter=b*&color=orange)](https://github.com/ggml-org/llama.cpp/releases?q=b)
-[![Server](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/server.yml?label=Server)](https://github.com/ggml-org/llama.cpp/actions/workflows/server.yml)
-[![Docker](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/docker.yml?label=Docker)](https://github.com/ggml-org/llama.cpp/actions/workflows/docker.yml)
-[![Winget](https://img.shields.io/github/actions/workflow/status/ggml-org/llama.cpp/winget.yml?label=Winget)](https://github.com/ggml-org/llama.cpp/actions/workflows/winget.yml)
+> Deep-dive engineering reference:
+> - [docs/ARCHITECTURE_FLOWS.md](docs/ARCHITECTURE_FLOWS.md) -- Complete execution flows, 200k 3-tier memory architecture, MoE hybrid GPU/CPU pipeline, DFlash2 speculative sequence, two-phase assembly methodology, and hardware ceiling analysis.
+> - [docs/DEFECTS.md](docs/DEFECTS.md) -- Full measured defect, constraint, and negative-experiment ledger (`DEF-001` through `DEF-056`).
 
-[v1.0.0](https://huggingface.co/blog/ggml-org/llama-cpp-v1) / [ggml](https://github.com/ggml-org/ggml) / [ops](https://github.com/ggml-org/llama.cpp/blob/master/docs/ops.md) / [maintainer PRs](https://github.com/ggml-org/llama.cpp/pulls?q=is%3Apr%20is%3Aopen%20draft%3AFalse%20(author%3Asanmai%20OR%20author%3Argerganov%20OR%20author%3AKitaitiMakoto%20OR%20author%3Adanbev%20OR%20author%3Aaldehir%20OR%20author%3Amax-krasnyansky%20OR%20author%3ACISC%20OR%20author%3Aggerganov%20OR%20author%3Aam17an%20OR%20author%3Ajhen0409%20OR%20author%3Abartowski1182%20OR%20author%3Anikwen%20OR%20author%3Ahipudding%20OR%20author%3Aravi9%20OR%20author%3AServeurpersoCom%20OR%20author%3Athelittlefireman%20OR%20author%3Apwilkin%20OR%20author%3Areeselevine%20OR%20author%3Angxson%20OR%20author%3Ajeffbolznv%20OR%20author%3Amarty1885%20OR%20author%3A0cc4m%20OR%20author%3ATitaniumtown%20OR%20author%3Aangt%20OR%20author%3AIMbackK%20OR%20author%3Aarthw%20OR%20author%3AJohannesGaessler%20OR%20author%3AORippler%20OR%20author%3Aruixiang63%20OR%20author%3Axctan%20OR%20author%3AmasterFoad%20OR%20author%3Aallozaur%20OR%20author%3AAndreas-Krebbel%20OR%20author%3Ayomaytk%20OR%20author%3Aaendk%20OR%20author%3Awine99%20OR%20author%3Agaugarg-nv%20OR%20author%3Ataronaeo%20OR%20author%3Aforforever73%20OR%20author%3Achaxu01%20OR%20author%3Alhez%20OR%20author%3AAlekseiNikiforovIBM%20OR%20author%3Anetrunnereve%20OR%20author%3Afairydreaming%20OR%20author%3Aynankani%20OR%20author%3Aanujj%20OR%20author%3AAaronStGeorge%20OR%20author%3Aanavp-nvidia%20OR%20author%3AGeramy%20OR%20author%3Atboinovski1%20OR%20author%3Awanghqc)%20sort%3Aupdated-desc) / [dev stats](https://github.com/ggml-org/llama.cpp-dev) / [lib llama API](https://github.com/ggml-org/llama.cpp/issues/9289) / [llama-server REST API](https://github.com/ggml-org/llama.cpp/issues/9291)
+---
 
-</div>
+## Performance Progression at 190k Context
 
-## Description
+Every step from `DEF-031` through `DEF-056` was validated via 3-block interleaved A/B runs on `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash v9 Q4_K` (`-c 204800`, `Q8_0` KV, `F32` GDN state, 8 active routed experts).
 
-The main goal of `llama.cpp` is to enable LLM (and MLLM) inference with minimal setup and state-of-the-art performance on a wide range of hardware - locally and in the cloud.
+```mermaid
+xychart-beta
+    title "Nano Inference 190k Context Throughput Progression (tok/s)"
+    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056"]
+    y-axis "Throughput (tok/s)" 110 --> 215
+    bar [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2]
+    line [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2]
+```
 
-The `llama.cpp` project is built on top of the [ggml](https://github.com/ggml-org/ggml) library.
+### Final Real 190k Throughput by Workload Category (`DEF-056`)
 
-## Quick start
+```mermaid
+xychart-beta
+    title "Final Real Un-Taped 190k Throughput by Category (DEF-056, tok/s)"
+    x-axis ["Prose", "Tool Calls", "Math", "Code", "Total Pool", "Cat Mean"]
+    y-axis "Throughput (tok/s)" 0 --> 280
+    bar [140.0, 208.3, 256.7, 264.1, 202.2, 220.3]
+```
 
-A few options to get `llama.cpp` installed on your machine:
+---
+
+## System Execution Architecture
+
+A single speculative round verifies `2..8` tokens inside **1 unbroken `CUDA0` captured graph** while overlapping three hardware engines simultaneously: (1) Linux `io_uring` gathering lazy `IQ4_NL` Per-Layer Embeddings behind Layer 0, (2) 6 `i5-12600K` P-cores running zero-spill `AVX2/AVX-VNNI` assembly on 70% of MoE cache misses concurrently with GPU cached experts and `ffn_shexp`, and (3) CUDA side streams refilling 30% of misses behind the graph.
+
+```mermaid
+flowchart TD
+    subgraph host ["Host Control & Storage (i5-12600K + 64 GiB DDR5-4800 + NVMe)"]
+        H1["DFlash2 Draft (p_path=0.4, 2..8 tokens) + AVX2 190k KV Mask (18 us, DEF-031/050)"]
+        H2["Async io_uring PLE Read (10.73 GiB MAP_SHARED IQ4_NL -> 2x32 KiB Ping-Pong, DEF-052/056)"]
+        H3["6 P-Core MoE Miss Pool: 64 KiB Chunks + AVX2/VNNI ASM Dots & q8_K & Reduce (54-59 GB/s, DEF-032/041/053/055)"]
+    end
+
+    subgraph gpu ["RTX 4070 sm_89 Captured CUDA Graph (12 GiB VRAM, 46 SMs, 36 MiB L2)"]
+        G1["Layer 0 Runs While PLE io_uring Is In-Flight -> Layer 1 ple_sync_dequant_iq4_nl_ptx (7.3 us)"]
+        G2["30x GDN F32 Recurrent (77 MiB) + 10x QSA Sparse Attn: Indexer PTX (16.7 us) -> Top-K PTX (12.0 us)"]
+        G3["362 MiB VRAM KV Window (Host Q8_0 KV 2,125 MiB) -> GQA-8 Tensor Core FlashAttn PTX (29.1 us, DEF-035/045)"]
+        G4["40x Hybrid MoE: cache_assign_ptx -> ~8,083 MiB VRAM Cache + ffn_shexp + Small-K PTX (DEF-040/047/051)"]
+        G5["Merge CPU Misses (<= 64 KiB PCIe via host_add_ptx 4.7 us) + Fused dsv4_hc_post (DEF-053)"]
+        G6["LM Head (248,320 vocab) -> argmax_f32_split_ptx (20.4 us, DEF-049) -> Verify & Next Draft"]
+        GS["Side Streams (Non-Blocking): cache_fill (3x2 CTAs, PCIe 12.7 GB/s) + cache_book (DEF-003/030)"]
+    end
+
+    H1 -->|"launch cached graph (<= 16 graphs, 0 reallocs)"| G1
+    H2 -->|"100% of 549 us I/O hidden behind L0"| G1
+    G1 --> G2 --> G3 --> G4
+    G4 -->|"host_call_store_ptx (70% misses)"| H3
+    H3 -->|"<= 64 KiB reduced (n_tok x 2048) over PCIe"| G5
+    G4 --> G5
+    G4 -.->|"30% misses behind graph"| GS
+    G5 --> G6
+    G6 -->|"accepted tokens + layer_inp features"| H1
+```
+
+---
+
+## Measured Subsystem Latency Reductions
+
+Before optimization (bars) vs active PTX `sm_89` / x86-64 `AVX2-VNNI` implementation (line) in microseconds per round at 190k context (`n_tokens = 8`):
+
+```mermaid
+xychart-beta
+    title "Subsystem Latency per Round: Before (Bar) vs After (Line) (us/round)"
+    x-axis ["Indexer", "FlashAttn", "SmallK Q8", "HostAdd", "PLE I/O", "Top-K", "DFlash2", "Host KV", "Argmax"]
+    y-axis "Latency (us/round)" 0 --> 1650
+    bar [1540, 1250, 1230, 680, 549, 419, 167, 104, 69]
+    line [167, 291, 799, 189, 7, 143, 29, 18, 20]
+```
+
+---
+
+## Adopted Optimization Strategies
+
+Nano Inference applies a disciplined two-phase optimization workflow (Phase 1 high-level C++/CUDA redesign followed by Phase 2 hand-scheduled `sm_89` PTX or x86-64 `AVX2/AVX-VNNI` inline assembly, gated on bit-exact/KLD parity plus 3-block interleaved 190k server wins):
+
+| Strategy Pillar | Key Techniques Implemented | Measured Impact | Ledger Entries |
+|---|---|---|---|
+| **12 GiB VRAM Reclamation** | Host-resident Q8_0 KV with `362 MiB` 4-cell VRAM window (`42.8 -> 3.63 MiB/r` host read); host-map cold lookup tables (`token_embd`, raw `indexer_k`, DFlash2 selector tables); borrow `~553 MiB` idle prefill compute buffer for 252 `q6_K` slots; shrink DFlash2 reserve (`507.5 -> 15.9 MiB`); cap graph cache at 16 | Effective MoE cache **`4,995 -> ~8,083 MiB` (`+61.8%`)**; **`+35 tok/s`** cumulative | [DEF-034](docs/defects/DEF-034.md), [DEF-035](docs/defects/DEF-035.md), [DEF-040](docs/defects/DEF-040.md), [DEF-043](docs/defects/DEF-043.md) |
+| **Adaptive Speculation & Warm Cache** | Retain variable-length decode CUDA graphs (`<= 16`) with `p_path = 0.4` draft early-stop; learn CRF/LRU expert statistics during large prompt ubatches and populate cache via deferred D2D copies | **`123.7 -> 134.2 tok/s`** (`DEF-031`) and **`164.8 -> 174.3 tok/s`** (`DEF-039`, `-7.0%` clean ms/r) | [DEF-031](docs/defects/DEF-031.md), [DEF-039](docs/defects/DEF-039.md) |
+| **`sm_89` PTX Tensor Core & Fusion Kernels** | Zero-spill PTX kernels for GQA-8 `Q8_0` FlashAttn (`4.25x`), FP16 TC `lightning_indexer` (`3.11x`), INT8 TC small-K `Q8_0` (`2.22x/1.53x`), 3-launch 11-bit radix `top_k` (`2.90x`), split `argmax` (`3.52x`), fused `dflash2_conv`/`selector` (`5.3x/7.9x`), `cache_assign_ptx` + zero-miss fence skip, and restored `dsv4_hc_post` fusion | Cuts `> 3.5 ms/round` of critical-path GPU latency; crosses `>= 200 tok/s` | [DEF-042](docs/defects/DEF-042.md), [DEF-045](docs/defects/DEF-045.md) - [DEF-049](docs/defects/DEF-049.md), [DEF-051](docs/defects/DEF-051.md), [DEF-053](docs/defects/DEF-053.md) |
+| **x86-64 `AVX2/AVX-VNNI` CPU Critical Path** | 6-P-core dynamic 64 KiB work-stealing pool; zero-spill `AVX2/AVX-VNNI` ASM `Q4_K`/`Q5_K`/`Q6_K` multi-token dot products (`-20%..-35%`); AVX2 weighted CPU MoE reduction (`1.95x`, cuts PCIe miss merge `176-280 KiB -> <= 64 KiB`); AVX2/VNNI `quantize_row_q8_K` (`14.1x-20.1x`); flat bitset + AVX2 KV extract (`68.6x`) & 190k mask (`4.65x`) | Sustains `54-59 GB/s` on DDR5-4800 (`65-67 GB/s` peak); pushes quiet tape to **`202.7 tok/s`** | [DEF-032](docs/defects/DEF-032.md), [DEF-041](docs/defects/DEF-041.md), [DEF-050](docs/defects/DEF-050.md), [DEF-053](docs/defects/DEF-053.md), [DEF-055](docs/defects/DEF-055.md) |
+| **Zero-Copy Lazy PLE + Async `io_uring`** | Keep `10.73 GiB` `IQ4_NL` PLE shard `MAP_SHARED` file-backed under `-lm dio`; submit non-blocking fixed-file `io_uring` reads into 2-slot ping-pong `CUDA0_Mapped` buffer overlapped behind Layer 0; sync & dequantize on GPU via coherent `ld.global.cv` + FIFO `hdr[2]` PTX kernel (`7.3 us`) | **`VmRSS 35.0 -> 23.52 GiB`**, **`RssAnon 11.05 -> 0.59 GiB`**, startup **`20.1 -> 12.1 s`**, 100% of `549 us` I/O hidden | [DEF-052](docs/defects/DEF-052.md), [DEF-056](docs/defects/DEF-056.md) |
+| **Zero-Bloat Engine Scope** | Single-GPU `sm_89`, `qwen4exp` + `dflash2` only, `llama-server` + `llama-perplexity` only; pruned LoRA, cvec, mtmd/vision, disk prompt cache, non-DFlash2 drafters, unused backends and tools | Minimal binary surface, fast builds, zero dead dispatch paths | Repo structure (`src/models/`, `tools/`) |
+
+---
+
+## Hardware and Quality Guarantees (`DEF-056`)
+
+Nano Inference never alters model weights, never degrades KV precision below `Q8_0`, never drops GDN recurrent state below `F32`, and never prunes active experts below `8`.
+
+| Verification Gate | Exact Configuration | Measured Result |
+|---|---|---|
+| 3-Domain KL-Divergence & PPL (`text` / `code` / `math`) | `llama-perplexity -c 512 -b 512 -ub 512 --chunks 8` vs `UD-Q4_K_XL` reference | **`Mean KLD = 0.000000`** (`Max <= 0.000062`), **`Same top p = 100.000%`**, PPL delta `+0.0001%..+0.20%` |
+| Pipelined Small-Ubatch Async PLE Parity | `--moe-cache-mib 0 -c 512 -b 512 -ub 8 --chunks 2` (`q4-051` vs `q4-056`) | **`Mean KLD = 0.000000 +/- 0.000000`**, **`Same top p = 100.000%`**, `PPL 2.8076 vs 2.8076` |
+| Full-Context `0 -> 190,578 -> 198,889` 6-Turn Suite | `-c 204800 -ctk q8_0 -ctv q8_0 -lm dio -lzm off --moe-cache-mib 7530 --moe-cache-cpu-share 0.7` | **6/6 PASS** (3/3 needles across 190k, Python AST + execution, math, strict JSON tool call, 200k addendum recall, 400-tok anti-loop prose), `0` OOM, `0/0` graph reallocs |
+| Unit & Kernel Parity Suite | `test-moe-cache-ops`, `test-kv-window`, `test-backend-ops -b CUDA0` | `41/41` MoE cache ops; `5,308,416/5,308,416` KV window values (`0` diff); `465/465` Q8_0 FA, `448/448` K-quant `MUL_MAT`, `534/534` `TOP_K`, `320/320` `LIGHTNING_INDEXER`, `16/16` `ARGMAX`, `14/14` `DFLASH2` |
+| Short/Medium Context Regression Check | `~1.7k / ~15k / ~75k` context (`q4-038` -> `q4-055/056`) | `174.9 -> 189.9` (`+8.6%`), `167.3 -> 185.9` (`+11.1%`), `165.9 -> 185.4 tok/s` (`+11.8%`) |
+
+---
+
+## Build and Quickstart
+
+### 1. Build for RTX 4070 (`sm_89`) + `i5-12600K` (`AVX2/AVX-VNNI`)
 
 ```bash
-# curl
-curl -LsSf https://llama.app/install.sh | sh
+cmake -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DGGML_CUDA=ON \
+    -DCMAKE_CUDA_ARCHITECTURES=89-real \
+    -DGGML_CUDA_FA=ON \
+    -DGGML_CUDA_FA_ALL_QUANTS=OFF \
+    -DGGML_CUDA_FA_QUANTS="q8_0-q8_0;f16-f16" \
+    -DGGML_CUDA_GRAPHS=ON \
+    -DGGML_NATIVE=ON
 
-# powershell
-irm https://llama.app/install.ps1 | iex
+cmake --build build --target llama-server llama-perplexity -j
 ```
 
-- Visit https://llama.app and follow the instructions
-- Run with Docker - see our [Docker documentation](docs/docker.md)
-- Download pre-built binaries from the [releases page](https://github.com/ggml-org/llama.cpp/releases)
-- Build from source by cloning this repository - check out [our build guide](docs/build.md)
+### 2. Launch `llama-server` at 200k Context (Recommended Flags)
 
-Once installed:
-
-```sh
-# Download and run a model directly from Hugging Face
-llama cli -hf ggml-org/Qwen3.5-0.8B-GGUF
-
-# Launch OpenAI-compatible API server
-llama serve -hf ggml-org/Qwen3.5-0.8B-GGUF
+```bash
+./build/bin/llama-server \
+    -m /path/to/Qwen4-35B-A3B-UD-Q4_K_XL.gguf \
+    -md /path/to/DFlash-v9-Q4_K.gguf \
+    --spec-type draft-dflash2 \
+    --spec-draft-n-max 7 \
+    --spec-draft-p-path 0.4 \
+    -c 204800 -b 512 -ub 512 -np 1 \
+    -ctk q8_0 -ctv q8_0 -fa on --jinja \
+    -cmoe \
+    -lm dio -lzm off \
+    --moe-cache-mib 7530 \
+    --moe-cache-cpu-share 0.7 \
+    -t 6 -tb 10
 ```
 
-<table align="center">
-    <tr>
-        <td align="center" width=50%>
-            <img width="1310" height="888" alt="VLM session with `llama cli`" src="https://github.com/user-attachments/assets/88726b48-1713-48aa-a525-95a02e78afc4" />
-            <i>VLM session with <b>llama cli</b></i>
-        </td>
-        <td align="center">
-            <img width="1392" height="958" alt="Llama Chat, the built-in chat app, against `llama serve` running Qwen 3.6" src="https://github.com/user-attachments/assets/b402f972-2e32-4def-8771-8d849f08cf2e" />
-            <i>Llama Chat, the built-in chat app, against <b>llama serve</b></i>
-        </td>
-    </tr>
-<table>
+Notes on operational flags:
+- `-lm dio -lzm off`: loads shard 1 (`CUDA0` weights + `20.4 GiB` pinned `CUDA_Host` MoE experts) via `O_DIRECT` while keeping the `10.73 GiB` `IQ4_NL` PLE shard file-backed (`MAP_SHARED`) and fetched asynchronously via `io_uring` behind Layer 0 ([DEF-013](docs/defects/DEF-013.md), [DEF-052](docs/defects/DEF-052.md), [DEF-056](docs/defects/DEF-056.md)).
+- `--moe-cache-mib 7530 --moe-cache-cpu-share 0.7`: combines `7,530 MiB` dedicated VRAM cache with `~553 MiB` borrowed prefill compute buffer (`~8,083 MiB` total during decode) and pins CPU miss execution to the 6 P-cores (`-t 6`).
+
+### 3. Run Verification Tests
+
+```bash
+cmake --build build --target test-moe-cache-ops test-kv-window test-backend-ops -j
+./build/bin/test-moe-cache-ops
+./build/bin/test-kv-window
+./build/bin/test-backend-ops test -b CUDA0 -o DFLASH2_CONV -o DFLASH2_SELECTOR -o LIGHTNING_INDEXER -o TOP_K -o ARGMAX
+```
+
+---
 
 ## Documentation
 
-#### Tools
+- [Architecture, Execution Flows, and Optimization Analysis](docs/ARCHITECTURE_FLOWS.md) -- Detailed Mermaid execution flows, 3-tier 200k memory map, MoE cache hybrid pipeline, DFlash2 sequence, two-phase assembly workflow, latency tables, and ceiling map.
+- [Defect and Experiment Ledger](docs/DEFECTS.md) -- Complete chronological record (`DEF-001` through `DEF-056`) of fixes, silicon limits, and disproved hypotheses.
+- [MoE Weight Cache Reference](docs/moe-cache.md) -- In-graph GPU cache, direct I/O, and argument tuning guide.
+- [Speculative Decoding Reference](docs/speculative.md) -- DFlash2 block-diffusion and selector overview.
+- [Bibliography](docs/BIBLIOGRAPHY.md) -- Research references and candidate technique rankings.
 
-- [cli](tools/cli/README.md)
-- [completion](tools/completion/README.md)
-- [server](tools/server/README.md)
-- [Text-to-speech (TTS) models](docs/multimodal/tts.md)
-- [GBNF grammars](grammars/README.md)
+## License and Attribution
 
-#### Development
-
-- [How to build](docs/build.md)
-- [Running on Docker](docs/docker.md)
-- [Build on Android](docs/android.md)
-- [Multi-GPU usage](docs/multi-gpu.md)
-- [Performance troubleshooting](docs/development/token_generation_performance_tips.md)
-- [GGML tips & tricks](https://github.com/ggml-org/llama.cpp/wiki/GGML-Tips-&-Tricks)
-- [XCFramework](docs/xcframework.md)
-- [Completions](docs/completions.md)
-- [Models](docs/models.md)
-- [Release process](docs/release.md)
-
-## Contributing
-
-- Contributors can open PRs
-- Collaborators will be invited based on contributions
-- Maintainers can push to branches in the `llama.cpp` repo and merge PRs into the `master` branch
-- Any help with managing issues, PRs and projects is very appreciated!
-- Read the [CONTRIBUTING.md](CONTRIBUTING.md) for more information
-
-## Acknowledgements
-
-- [yhirose/cpp-httplib](https://github.com/yhirose/cpp-httplib) - Single-header HTTP server and client, used by `llama-server`, `llama-cli` and model downloading - MIT License
-- [google/wuffs](https://github.com/google/wuffs) - Single-file image format decoder, used by multimodal subsystem - Apache 2.0 or MIT License
-- [nlohmann/json](https://github.com/nlohmann/json) - Single-header JSON library, used by various tools/examples - MIT License
-- [mackron/miniaudio](https://github.com/mackron/miniaudio) - Single-header audio format decoder, used by multimodal subsystem - Public domain or MIT-0
-- [sheredom/subprocess.h](https://github.com/sheredom/subprocess.h) - Single-header process launching solution for C and C++, used by `llama-server`, `llama service` and the multimodal subsystem - Public domain
-- [Cyan4973/xxHash](https://github.com/Cyan4973/xxHash) - Fast non-cryptographic hash algorithm, used by `llama-gguf-hash` - BSD 2-Clause License
-- [clibs/sha1](https://github.com/clibs/sha1) - SHA-1 implementation in C, used by `llama-gguf-hash` - Public domain
-- [jb55/sha256.c](https://github.com/jb55/sha256.c) - SHA-256 implementation in C, used by `llama-server`, multimodal subsystem and `llama-gguf-hash` - Public domain
-- [jb55/rotate-bits.h](https://github.com/jb55/rotate-bits.h) - Single-header bit rotation helpers, used by `sha256.c` - MIT License
-- [google/shaderc](https://github.com/google/shaderc) - Shader compilation library, used by Vulkan backend - Apache 2.0 License
+Released under the [MIT License](LICENSE). Built as a specialized fork of [llama.cpp](https://github.com/ggml-org/llama.cpp) and [ggml](https://github.com/ggml-org/ggml).
