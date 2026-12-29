@@ -3,7 +3,7 @@
 #include "llama.h"
 #include "ggml-cpp.h"
 
-#include "llama-arch.h"
+#include "../model/llama-arch.h"
 #include "llama-cparams.h"
 
 #include <array>

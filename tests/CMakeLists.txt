@@ -90,9 +90,20 @@ llama_build_and_test(test-graph-replay.cpp LABEL "main behavior backend" LINK gg
 
 # Memory, batching, and mmap tests
 llama_build_and_test(test-batch-alloc.cpp LABEL behavior LINK llama)
+target_include_directories(test-batch-alloc PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/model
+    ${PROJECT_SOURCE_DIR}/src/memory
+    ${PROJECT_SOURCE_DIR}/src/runtime
+)
 llama_build_and_test(test-kpool.cpp LABEL behavior)
-target_include_directories(test-kpool PRIVATE ${PROJECT_SOURCE_DIR}/src)
-llama_build_and_test(test-llama-mmap.cpp ${PROJECT_SOURCE_DIR}/src/llama-impl.cpp ${PROJECT_SOURCE_DIR}/src/llama-mmap.cpp LABEL behavior)
+target_include_directories(test-kpool PRIVATE
+    ${PROJECT_SOURCE_DIR}/src
+    ${PROJECT_SOURCE_DIR}/src/model
+    ${PROJECT_SOURCE_DIR}/src/memory
+    ${PROJECT_SOURCE_DIR}/src/runtime
+)
+llama_build_and_test(test-llama-mmap.cpp ${PROJECT_SOURCE_DIR}/src/runtime/llama-impl.cpp ${PROJECT_SOURCE_DIR}/src/model/llama-mmap.cpp LABEL behavior)
+target_include_directories(test-llama-mmap PRIVATE ${PROJECT_SOURCE_DIR}/src/model ${PROJECT_SOURCE_DIR}/src/runtime)
 target_compile_definitions(test-llama-mmap PRIVATE LLAMA_BUILD)
 
 # Sampling, chat templates, Jinja, and tool-call parsing tests

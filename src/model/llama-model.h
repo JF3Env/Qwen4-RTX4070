@@ -170,80 +170,6 @@ std::string llama_rope_section_order_name(llama_rope_section_order rope_section_
 // the string is empty or not recognized.
 llm_ffn_op_type llm_ffn_op_type_from_string(const std::string & name, llm_ffn_op_type fallback, bool force_gated = true);
 
-struct llama_layer_posnet {
-    // resnet
-    struct ggml_tensor * norm1   = nullptr;
-    struct ggml_tensor * norm1_b = nullptr;
-
-    struct ggml_tensor * conv1   = nullptr;
-    struct ggml_tensor * conv1_b = nullptr;
-
-    struct ggml_tensor * norm2   = nullptr;
-    struct ggml_tensor * norm2_b = nullptr;
-
-    struct ggml_tensor * conv2   = nullptr;
-    struct ggml_tensor * conv2_b = nullptr;
-
-    // attention
-    struct ggml_tensor * attn_norm   = nullptr;
-    struct ggml_tensor * attn_norm_b = nullptr;
-
-    struct ggml_tensor * attn_q   = nullptr;
-    struct ggml_tensor * attn_q_b = nullptr;
-
-    struct ggml_tensor * attn_k   = nullptr;
-    struct ggml_tensor * attn_k_b = nullptr;
-
-    struct ggml_tensor * attn_v   = nullptr;
-    struct ggml_tensor * attn_v_b = nullptr;
-
-    struct ggml_tensor * attn_o   = nullptr;
-    struct ggml_tensor * attn_o_b = nullptr;
-
-    // normalize
-    struct ggml_tensor * norm   = nullptr;
-    struct ggml_tensor * norm_b = nullptr;
-};
-
-struct llama_layer_convnext {
-    struct ggml_tensor * dw   = nullptr;
-    struct ggml_tensor * dw_b = nullptr;
-
-    struct ggml_tensor * norm   = nullptr;
-    struct ggml_tensor * norm_b = nullptr;
-
-    struct ggml_tensor * pw1   = nullptr;
-    struct ggml_tensor * pw1_b = nullptr;
-
-    struct ggml_tensor * pw2   = nullptr;
-    struct ggml_tensor * pw2_b = nullptr;
-
-    struct ggml_tensor * gamma = nullptr;
-};
-
-struct llama_layer_shortconv {
-    struct ggml_tensor * in_proj  = nullptr;
-    struct ggml_tensor * conv     = nullptr;
-    struct ggml_tensor * out_proj = nullptr;
-};
-
-struct llama_layer_zaya1 {
-    struct ggml_tensor * cca_conv_grp   = nullptr;
-    struct ggml_tensor * cca_conv_grp_b = nullptr;
-    struct ggml_tensor * cca_temp       = nullptr;
-
-    struct ggml_tensor * attn_res_hs = nullptr;
-    struct ggml_tensor * ffn_res_hs  = nullptr;
-
-    struct ggml_tensor * router_eda     = nullptr;
-    struct ggml_tensor * router_norm    = nullptr;
-    struct ggml_tensor * router_fc1     = nullptr;
-    struct ggml_tensor * router_fc1_b   = nullptr;
-    struct ggml_tensor * router_fc2     = nullptr;
-    struct ggml_tensor * router_fc2_b   = nullptr;
-    struct ggml_tensor * router_out     = nullptr;
-};
-
 struct llama_layer_nextn {
     struct ggml_tensor * eh_proj               = nullptr;
     struct ggml_tensor * embed_tokens          = nullptr;
@@ -258,49 +184,12 @@ struct llama_layer_nextn {
     struct ggml_tensor * hc_head_up            = nullptr;
 };
 
-struct llama_layer_switch_lora {
-    struct ggml_tensor * a_q    = nullptr;
-    struct ggml_tensor * b_q    = nullptr;
-    struct ggml_tensor * a_k    = nullptr;
-    struct ggml_tensor * b_k    = nullptr;
-    struct ggml_tensor * a_v    = nullptr;
-    struct ggml_tensor * b_v    = nullptr;
-    struct ggml_tensor * a_o    = nullptr;
-    struct ggml_tensor * b_o    = nullptr;
-
-    struct ggml_tensor * a_gate = nullptr;
-    struct ggml_tensor * b_gate = nullptr;
-    struct ggml_tensor * a_up   = nullptr;
-    struct ggml_tensor * b_up   = nullptr;
-    struct ggml_tensor * a_down = nullptr;
-    struct ggml_tensor * b_down = nullptr;
-};
-
 struct llama_layer {
     // normalization
     struct ggml_tensor * attn_norm       = nullptr;
-    struct ggml_tensor * attn_norm_b     = nullptr;
-    struct ggml_tensor * attn_norm_2     = nullptr;
-    struct ggml_tensor * attn_norm_2_b   = nullptr;
     struct ggml_tensor * attn_q_norm     = nullptr;
-    struct ggml_tensor * attn_q_norm_b   = nullptr;
     struct ggml_tensor * attn_k_norm     = nullptr;
-    struct ggml_tensor * attn_k_norm_b   = nullptr;
-    struct ggml_tensor * attn_out_norm   = nullptr;
-    struct ggml_tensor * attn_out_norm_b = nullptr;
-    struct ggml_tensor * attn_q_a_norm   = nullptr;
-    struct ggml_tensor * attn_kv_a_norm  = nullptr;
-    struct ggml_tensor * attn_sub_norm   = nullptr;
-    struct ggml_tensor * attn_post_norm  = nullptr;
-    struct ggml_tensor * ffn_sub_norm    = nullptr;
-    struct ggml_tensor * attn_norm_cross = nullptr;
-    struct ggml_tensor * attn_q_norm_cross = nullptr;
-    struct ggml_tensor * attn_k_norm_cross = nullptr;
-    struct ggml_tensor * attn_norm_enc   = nullptr;
     struct ggml_tensor * ssm_norm        = nullptr;
-    struct ggml_tensor * ssm_dt_norm     = nullptr;
-    struct ggml_tensor * ssm_b_norm      = nullptr;
-    struct ggml_tensor * ssm_c_norm      = nullptr;
 
     // attention
     struct ggml_tensor * wq        = nullptr;
@@ -310,91 +199,39 @@ struct llama_layer {
     struct ggml_tensor * v_cache_s = nullptr;
     struct ggml_tensor * wo        = nullptr;
     struct ggml_tensor * wqkv      = nullptr;
-    struct ggml_tensor * wg        = nullptr;
-    struct ggml_tensor * wq_a      = nullptr;
     struct ggml_tensor * wq_b      = nullptr;
-    struct ggml_tensor * wkv_a_mqa = nullptr;
-    struct ggml_tensor * wkv_b     = nullptr;
-    struct ggml_tensor * wkv       = nullptr;
     struct ggml_tensor * wk_b      = nullptr;
     struct ggml_tensor * wv_b      = nullptr;
     struct ggml_tensor * wqkv_b    = nullptr;
-    struct ggml_tensor * wo_a      = nullptr;
-    struct ggml_tensor * wo_b      = nullptr;
-    struct ggml_tensor * wq_cross  = nullptr;
-    struct ggml_tensor * wk_cross  = nullptr;
-    struct ggml_tensor * wv_cross  = nullptr;
-    struct ggml_tensor * wo_cross  = nullptr;
-    struct ggml_tensor * wq_enc    = nullptr;
-    struct ggml_tensor * wk_enc    = nullptr;
-    struct ggml_tensor * wv_enc    = nullptr;
-    struct ggml_tensor * wo_enc    = nullptr;
     struct ggml_tensor * wqkv_gate = nullptr;
-    struct ggml_tensor * wqkv_gate_b = nullptr;
     // K2 Horizon MoVA
-    struct ggml_tensor * attn_v_gate   = nullptr;
-    struct ggml_tensor * attn_v_gate_b = nullptr;
-    struct ggml_tensor * attn_v_exps   = nullptr;
 
     // relative position bias
-    struct ggml_tensor * attn_rel_b       = nullptr;
-    struct ggml_tensor * attn_rel_b_enc   = nullptr;
-    struct ggml_tensor * attn_rel_b_cross = nullptr;
 
     // normalization
     struct ggml_tensor * ffn_norm         = nullptr;
-    struct ggml_tensor * ffn_norm_b       = nullptr;
-    struct ggml_tensor * ffn_post_norm    = nullptr;
-    struct ggml_tensor * ffn_post_norm_1  = nullptr; // gemma4
-    struct ggml_tensor * ffn_post_norm_2  = nullptr; // gemma4
-    struct ggml_tensor * ffn_pre_norm_2   = nullptr; // gemma4
-    struct ggml_tensor * ffn_norm_ada_down = nullptr; // voxtral realtime
-    struct ggml_tensor * ffn_norm_ada_up   = nullptr; // voxtral realtime
-    struct ggml_tensor * layer_out_norm   = nullptr;
-    struct ggml_tensor * layer_out_norm_b = nullptr;
-    struct ggml_tensor * ffn_norm_exps    = nullptr;
-    struct ggml_tensor * ffn_norm_enc     = nullptr;
 
     // ff
     struct ggml_tensor * ffn_gate     = nullptr; // w1
     struct ggml_tensor * ffn_down     = nullptr; // w2
     struct ggml_tensor * ffn_up       = nullptr; // w3
-    struct ggml_tensor * ffn_gate_enc = nullptr;
-    struct ggml_tensor * ffn_down_enc = nullptr;
-    struct ggml_tensor * ffn_up_enc   = nullptr;
 
     // ff MoE
     struct ggml_tensor * ffn_gate_inp      = nullptr;
-    struct ggml_tensor * ffn_gate_inp_s    = nullptr; // gemma4
     struct ggml_tensor * ffn_gate_exps     = nullptr;
     struct ggml_tensor * ffn_down_exps     = nullptr;
     struct ggml_tensor * ffn_up_exps       = nullptr;
     struct ggml_tensor * ffn_gate_up_exps  = nullptr;
-    struct ggml_tensor * ffn_gate_inp_b    = nullptr;
-    struct ggml_tensor * ffn_gate_exps_b   = nullptr;
-    struct ggml_tensor * ffn_down_exps_b   = nullptr;
-    struct ggml_tensor * ffn_up_exps_b     = nullptr;
-    struct ggml_tensor * ffn_gate_up_exps_b = nullptr;
 
     // ff MoE latent proj
-    struct ggml_tensor * ffn_latent_down = nullptr;
-    struct ggml_tensor * ffn_latent_up   = nullptr;
 
     // ff MoE norms around the experts, in latent space
-    struct ggml_tensor * ffn_pre_exp_norm  = nullptr;
-    struct ggml_tensor * ffn_post_exp_norm = nullptr;
 
     // ff shared expert output norm
-    struct ggml_tensor * ffn_post_shexp_norm = nullptr;
 
     // norm preserving residual coefficients
-    struct ggml_tensor * attn_resid_alpha = nullptr;
-    struct ggml_tensor * attn_resid_beta  = nullptr;
-    struct ggml_tensor * ffn_resid_alpha  = nullptr;
-    struct ggml_tensor * ffn_resid_beta   = nullptr;
 
     // value residual mix
-    struct ggml_tensor * attn_vres_lambda = nullptr;
 
     // ff shared expert (shexp)
     struct ggml_tensor * ffn_gate_inp_shexp = nullptr;
@@ -403,18 +240,8 @@ struct llama_layer {
     struct ggml_tensor * ffn_up_shexp       = nullptr;
 
     // ff adjugate experts (chexps)
-    struct ggml_tensor * ffn_gate_chexps     = nullptr;
-    struct ggml_tensor * ffn_down_chexps     = nullptr;
-    struct ggml_tensor * ffn_up_chexps       = nullptr;
 
     // ff bias
-    struct ggml_tensor * ffn_gate_b = nullptr;
-    struct ggml_tensor * ffn_down_b = nullptr; // b2
-    struct ggml_tensor * ffn_up_b   = nullptr; // b3
-    struct ggml_tensor * ffn_act    = nullptr;
-    struct ggml_tensor * ffn_exp_probs_b = nullptr;
-    struct ggml_tensor * ffn_exp_probs_b_vl = nullptr; // deepseek4 vision (bias for image tokens)
-    struct ggml_tensor * ffn_gate_tid2eid = nullptr;
 
     struct ggml_tensor * dflash_attn_conv_base = nullptr;
     struct ggml_tensor * dflash_attn_conv_proj = nullptr;
@@ -422,73 +249,23 @@ struct llama_layer {
     struct ggml_tensor * dflash_ffn_conv_proj  = nullptr;
 
     // mamba proj
-    struct ggml_tensor * ssm_in  = nullptr;
-    struct ggml_tensor * ssm_x   = nullptr;
     struct ggml_tensor * ssm_dt  = nullptr;
     struct ggml_tensor * ssm_out = nullptr;
 
     // mamba
     struct ggml_tensor * ssm_conv1d = nullptr;
     struct ggml_tensor * ssm_a      = nullptr;
-    struct ggml_tensor * ssm_d      = nullptr;
 
     // mamba bias
-    struct ggml_tensor * ssm_conv1d_b = nullptr;
-    struct ggml_tensor * ssm_dt_b     = nullptr;
 
     // qwen3next
-    struct ggml_tensor * ssm_beta_alpha = nullptr;
 
     // qwen3.5
     struct ggml_tensor * ssm_alpha = nullptr;
 
     // rwkv
-    struct ggml_tensor * time_mix_w1         = nullptr;
-    struct ggml_tensor * time_mix_w2         = nullptr;
-    struct ggml_tensor * time_mix_lerp_x     = nullptr;
-    struct ggml_tensor * time_mix_lerp_w     = nullptr;
-    struct ggml_tensor * time_mix_lerp_k     = nullptr;
-    struct ggml_tensor * time_mix_lerp_v     = nullptr;
-    struct ggml_tensor * time_mix_lerp_r     = nullptr;
-    struct ggml_tensor * time_mix_lerp_g     = nullptr;
-    struct ggml_tensor * time_mix_lerp_fused = nullptr;
-
-    struct ggml_tensor * time_mix_first        = nullptr;
-    struct ggml_tensor * time_mix_decay        = nullptr;
-    struct ggml_tensor * time_mix_decay_w1     = nullptr;
-    struct ggml_tensor * time_mix_decay_w2     = nullptr;
-    struct ggml_tensor * time_mix_key          = nullptr;
-    struct ggml_tensor * time_mix_key_b        = nullptr;
-    struct ggml_tensor * time_mix_value        = nullptr;
-    struct ggml_tensor * time_mix_value_b      = nullptr;
-    struct ggml_tensor * time_mix_receptance   = nullptr;
-    struct ggml_tensor * time_mix_receptance_b = nullptr;
-    struct ggml_tensor * time_mix_gate         = nullptr;
 
     // rwkv7
-    struct ggml_tensor * time_mix_w0         = nullptr;
-    struct ggml_tensor * time_mix_a0         = nullptr;
-    struct ggml_tensor * time_mix_a1         = nullptr;
-    struct ggml_tensor * time_mix_a2         = nullptr;
-    struct ggml_tensor * time_mix_v0         = nullptr;
-    struct ggml_tensor * time_mix_v1         = nullptr;
-    struct ggml_tensor * time_mix_v2         = nullptr;
-    struct ggml_tensor * time_mix_g1         = nullptr;
-    struct ggml_tensor * time_mix_g2         = nullptr;
-    struct ggml_tensor * time_mix_k_k        = nullptr;
-    struct ggml_tensor * time_mix_k_a        = nullptr;
-    struct ggml_tensor * time_mix_r_k        = nullptr;
-
-    struct ggml_tensor * time_mix_ln     = nullptr;
-    struct ggml_tensor * time_mix_ln_b   = nullptr;
-    struct ggml_tensor * time_mix_output = nullptr;
-
-    struct ggml_tensor * channel_mix_lerp_k = nullptr;
-    struct ggml_tensor * channel_mix_lerp_r = nullptr;
-
-    struct ggml_tensor * channel_mix_key        = nullptr;
-    struct ggml_tensor * channel_mix_receptance = nullptr;
-    struct ggml_tensor * channel_mix_value      = nullptr;
 
     // long rope factors
     struct ggml_tensor * rope_long  = nullptr;
@@ -496,106 +273,32 @@ struct llama_layer {
     struct ggml_tensor * rope_freqs = nullptr;
 
     // altup & laurel
-    struct ggml_tensor * per_layer_inp_gate   = nullptr;
-    struct ggml_tensor * per_layer_proj       = nullptr;
-    struct ggml_tensor * per_layer_post_norm  = nullptr;
-    struct ggml_tensor * altup_correct_coef   = nullptr;
-    struct ggml_tensor * altup_correct_scale  = nullptr;
-    struct ggml_tensor * altup_predict_coef   = nullptr;
-    struct ggml_tensor * altup_router         = nullptr;
-    struct ggml_tensor * altup_router_norm    = nullptr;
-    struct ggml_tensor * laurel_l             = nullptr;
-    struct ggml_tensor * laurel_r             = nullptr;
-    struct ggml_tensor * laurel_post_norm     = nullptr;
 
     // openai-moe
-    struct ggml_tensor * attn_sinks = nullptr;
 
     // quark
-    struct ggml_tensor * attn_value_res_z      = nullptr;
-    struct ggml_tensor * attn_value_res_lambda = nullptr;
-    struct ggml_tensor * local_mix             = nullptr;
 
     // DeepSeek-V4
-    struct ggml_tensor * attn_kv_norm = nullptr;
-    struct ggml_tensor * hc_attn_fn   = nullptr;
-    struct ggml_tensor * hc_attn_base = nullptr;
-    struct ggml_tensor * hc_attn_scale = nullptr;
-    struct ggml_tensor * hc_ffn_fn    = nullptr;
-    struct ggml_tensor * hc_ffn_base  = nullptr;
-    struct ggml_tensor * hc_ffn_scale = nullptr;
-    struct ggml_tensor * attn_comp_wkv   = nullptr;
-    struct ggml_tensor * attn_comp_wgate = nullptr;
-    struct ggml_tensor * attn_comp_ape   = nullptr;
-    struct ggml_tensor * attn_comp_norm  = nullptr;
-    struct ggml_tensor * indexer_comp_wkv   = nullptr;
-    struct ggml_tensor * indexer_comp_wgate = nullptr;
-    struct ggml_tensor * indexer_comp_ape   = nullptr;
-    struct ggml_tensor * indexer_comp_norm  = nullptr;
 
     // cogvlm
-    struct ggml_tensor * visexp_attn_wqkv = nullptr;
-    struct ggml_tensor * visexp_attn_wo   = nullptr;
-    struct ggml_tensor * visexp_ffn_gate  = nullptr;
-    struct ggml_tensor * visexp_ffn_down  = nullptr;
-    struct ggml_tensor * visexp_ffn_up    = nullptr;
 
     // xIELU activation parameters for Apertus
-    struct ggml_tensor * ffn_act_alpha_n = nullptr;
-    struct ggml_tensor * ffn_act_alpha_p = nullptr;
-    struct ggml_tensor * ffn_act_beta    = nullptr;
-    struct ggml_tensor * ffn_act_eps     = nullptr;
 
     // Kimi Linear KDA (using ssm_ prefix for consistency)
     // Note: ssm_dt_b already exists above (mamba bias), reused for Kimi dt_bias
-    struct ggml_tensor * ssm_q_conv = nullptr;
-    struct ggml_tensor * ssm_k_conv = nullptr;
-    struct ggml_tensor * ssm_v_conv = nullptr;
-    struct ggml_tensor * ssm_f_a    = nullptr;
-    struct ggml_tensor * ssm_f_b    = nullptr;
     struct ggml_tensor * ssm_beta   = nullptr;
-    struct ggml_tensor * ssm_rda    = nullptr;
-    struct ggml_tensor * ssm_g_a    = nullptr;
-    struct ggml_tensor * ssm_g_b    = nullptr;
-    struct ggml_tensor * ssm_o_norm = nullptr;
 
     // kimi-k3
-    struct ggml_tensor * ssm_g           = nullptr; // full-rank KDA gate (replaces ssm_g_a/ssm_g_b)
-    struct ggml_tensor * attn_res_score  = nullptr; // fused res_norm*res_proj, pre-attention
-    struct ggml_tensor * ffn_res_score   = nullptr; // fused res_norm*res_proj, pre-FFN
-    struct ggml_tensor * ffn_routed_down = nullptr; // latent MoE: n_embd -> n_expert_latent
-    struct ggml_tensor * ffn_routed_up   = nullptr; // latent MoE: n_expert_latent -> n_embd
-    struct ggml_tensor * ffn_routed_norm = nullptr;
 
     // DSA (deepseek sparse attention)
-    struct ggml_tensor * indexer_k_norm   = nullptr;
-    struct ggml_tensor * indexer_k_norm_b = nullptr;
-    struct ggml_tensor * indexer_proj     = nullptr;
-    struct ggml_tensor * indexer_attn_k   = nullptr;
-    struct ggml_tensor * indexer_attn_q_b = nullptr; // note: for lora a/b, not bias
-    struct ggml_tensor * indexer_q_norm   = nullptr;
-    struct ggml_tensor * indexer_q_norm_b = nullptr;
 
     // SSMax: per-head query scale s * log(pos + 1) + b
-    struct ggml_tensor * attn_ssmax_s    = nullptr;
-    struct ggml_tensor * attn_ssmax_b    = nullptr;
-    struct ggml_tensor * indexer_ssmax_s = nullptr;
-    struct ggml_tensor * indexer_ssmax_b = nullptr;
 
     // glm5-next k-pool indexer
-    struct ggml_tensor * indexer_kpool_gate = nullptr;
-    struct ggml_tensor * indexer_kpool_ape  = nullptr;
     // hy_v4_flash: what the k-pool pools
-    struct ggml_tensor * indexer_kpool_value = nullptr;
 
     // deepseek41
-    struct ggml_tensor * engram_kv   = nullptr;
-    struct ggml_tensor * engram_gate = nullptr; // q_weight*k_weight folded
     // hy_v4_flash: engram_kv bias, per-head norm of the looked-up rows, scale and offset of the delta
-    struct ggml_tensor * engram_kv_b        = nullptr;
-    struct ggml_tensor * engram_lookup_norm = nullptr;
-    struct ggml_tensor * engram_pre_gamma   = nullptr;
-    struct ggml_tensor * engram_hc_scale    = nullptr;
 
     // MSA
     struct ggml_tensor * index_q_proj = nullptr;
@@ -624,61 +327,15 @@ struct llama_layer {
     struct ggml_tensor * ple_conv1d     = nullptr;
 
     // gemma4 layer output scale, reused for talkie embedding skip scale
-    struct ggml_tensor * out_scale = nullptr;
 
     // metis16 per-pass hyper-connection mixes, attention pass LoRA, expert route embeddings
-    struct ggml_tensor * hc_attn_mix         = nullptr;
-    struct ggml_tensor * hc_moe_read         = nullptr;
-    struct ggml_tensor * hc_attn_read        = nullptr;
-    struct ggml_tensor * hc_attn_write       = nullptr;
-    struct ggml_tensor * hc_ffn_mix          = nullptr;
-    struct ggml_tensor * hc_ffn_read         = nullptr;
-    struct ggml_tensor * hc_ffn_write        = nullptr;
-    struct ggml_tensor * attn_pass_lora_down = nullptr;
-    struct ggml_tensor * attn_pass_lora_up   = nullptr;
-    struct ggml_tensor * attn_pass_gate      = nullptr;
-    struct ggml_tensor * ffn_exp_embd        = nullptr;
 
     // limite
-    struct ggml_tensor * attn_ve_gate     = nullptr;
-    struct ggml_tensor * attn_xsa_alpha   = nullptr;
-    struct ggml_tensor * attn_resid_scale   = nullptr;
-    struct ggml_tensor * attn_resid_scale_b = nullptr;
-    struct ggml_tensor * ffn_resid_scale    = nullptr;
-    struct ggml_tensor * ffn_resid_scale_b  = nullptr;
-    struct ggml_tensor * mudd_down        = nullptr;
-    struct ggml_tensor * mudd_up          = nullptr;
-    struct ggml_tensor * mudd_up_b        = nullptr;
 
     // inkling2
-    struct ggml_tensor * attn_rel         = nullptr;
-    struct ggml_tensor * attn_rel_bias    = nullptr;
-    struct ggml_tensor * attn_q_clip      = nullptr;
-    struct ggml_tensor * attn_rel_clip    = nullptr;
-    struct ggml_tensor * attn_sink_proj   = nullptr;
-    struct ggml_tensor * attn_q_inp_norm  = nullptr;
-    struct ggml_tensor * attn_k_inp_norm  = nullptr;
-    struct ggml_tensor * attn_v_inp_norm  = nullptr;
-    struct ggml_tensor * attn_k_conv      = nullptr;
-    struct ggml_tensor * attn_v_conv      = nullptr;
-    struct ggml_tensor * attn_k_conv_proj = nullptr;
-    struct ggml_tensor * attn_v_conv_proj = nullptr;
-    struct ggml_tensor * attn_post_conv   = nullptr;
-    struct ggml_tensor * attn_res_query   = nullptr;
-    struct ggml_tensor * ffn_post_conv    = nullptr;
-    struct ggml_tensor * ffn_res_query    = nullptr;
-
-    struct llama_layer_posnet posnet;
-
-    struct llama_layer_convnext convnext;
-
-    struct llama_layer_shortconv shortconv;
-
-    struct llama_layer_zaya1 zaya1;
 
     struct llama_layer_nextn nextn;
 
-    struct llama_layer_switch_lora switch_lora;
 };
 
 struct llama_device {
@@ -824,17 +481,10 @@ struct llama_model {
     // deepseek41 Engram: token id -> id of its normalized form, hashed into the n-grams
     std::vector<int32_t> engram_token_map;
     // hy_v4_flash Engram: n_modules*ngram_size hash multipliers, more than hparams.ple_layer_multipliers holds
-    std::vector<uint64_t> engram_multipliers;
 
     struct ggml_tensor * tok_embd   = nullptr;
-    struct ggml_tensor * type_embd  = nullptr;
-    struct ggml_tensor * pos_embd   = nullptr;
-    struct ggml_tensor * tok_norm   = nullptr;
-    struct ggml_tensor * tok_norm_b = nullptr;
 
     struct ggml_tensor * output_norm     = nullptr;
-    struct ggml_tensor * output_res_score = nullptr; // kimi-k3: final cross-layer residual mix
-    struct ggml_tensor * output_res_query = nullptr; // inkling2: query of the final attention-residual mix
     struct ggml_tensor * output_norm_b   = nullptr;
     struct ggml_tensor * output          = nullptr;
     struct ggml_tensor * output_b        = nullptr;
@@ -844,45 +494,12 @@ struct llama_model {
     std::vector<int32_t> output_draft_map;
 
     // NextN/MTP model-level projections
-    struct ggml_tensor * nextn_proj_pre  = nullptr;
-    struct ggml_tensor * nextn_proj_post = nullptr;
 
     // hrm-text initial low-cycle state
-    struct ggml_tensor * hrm_z_l_init = nullptr;
 
     // metis16 hyper-connection stream embeddings, depth memory and continuation head
-    struct ggml_tensor * stream_embd             = nullptr;
-    struct ggml_tensor * depth_mem_state_write   = nullptr;
-    struct ggml_tensor * depth_mem_meta_write    = nullptr;
-    struct ggml_tensor * depth_mem_entry_bias    = nullptr;
-    struct ggml_tensor * depth_mem_query         = nullptr;
-    struct ggml_tensor * depth_mem_query_b       = nullptr;
-    struct ggml_tensor * depth_mem_key           = nullptr;
-    struct ggml_tensor * depth_mem_key_b         = nullptr;
-    struct ggml_tensor * depth_mem_value         = nullptr;
-    struct ggml_tensor * depth_mem_value_b       = nullptr;
-    struct ggml_tensor * depth_mem_out           = nullptr;
-    struct ggml_tensor * depth_mem_out_b         = nullptr;
-    struct ggml_tensor * depth_mem_route_state   = nullptr;
-    struct ggml_tensor * depth_mem_route_retr    = nullptr;
-    struct ggml_tensor * depth_mem_route_diff    = nullptr;
-    struct ggml_tensor * depth_mem_route_hist    = nullptr;
-    struct ggml_tensor * depth_mem_route_b       = nullptr;
-    struct ggml_tensor * depth_mem_stream_gate   = nullptr;
-    struct ggml_tensor * depth_mem_stream_gate_b = nullptr;
-    struct ggml_tensor * cont_hidden_state       = nullptr;
-    struct ggml_tensor * cont_hidden_retr        = nullptr;
-    struct ggml_tensor * cont_hidden_diff        = nullptr;
-    struct ggml_tensor * cont_hidden_route       = nullptr;
-    struct ggml_tensor * cont_hidden_b           = nullptr;
-    struct ggml_tensor * cont_output             = nullptr;
-    struct ggml_tensor * cont_output_b           = nullptr;
 
     // DeepSeek-V4
-    struct ggml_tensor * hc_head_fn    = nullptr;
-    struct ggml_tensor * hc_head_read  = nullptr;
-    struct ggml_tensor * hc_head_base  = nullptr;
-    struct ggml_tensor * hc_head_scale = nullptr;
 
     // classifier
     struct ggml_tensor * cls       = nullptr;
@@ -890,14 +507,8 @@ struct llama_model {
     struct ggml_tensor * cls_out   = nullptr;
     struct ggml_tensor * cls_out_b = nullptr;
     struct ggml_tensor * cls_norm  = nullptr;
-    struct ggml_tensor * cls_norm_b = nullptr;
-
-    struct ggml_tensor * conv1d   = nullptr;
-    struct ggml_tensor * conv1d_b = nullptr;
 
     // gemma3n altup
-    struct ggml_tensor * altup_proj           = nullptr;
-    struct ggml_tensor * altup_unembd_proj    = nullptr;
     struct ggml_tensor * per_layer_tok_embd   = nullptr;
     struct ggml_tensor * per_layer_tok_embd_s = nullptr; // optional scalar scale of an FP8 table
     float per_layer_tok_embd_scale            = 1.0f;    // value of per_layer_tok_embd_s, read after load
@@ -906,13 +517,10 @@ struct llama_model {
     std::unique_ptr<struct llama_file_row_reader> ple_reader;    // batched io_uring page-cache reader for file-mapped PLE
 
     // limite value embeddings
-    struct ggml_tensor * value_embd = nullptr;
 
     struct ggml_tensor * hc_head_norm = nullptr;
     struct ggml_tensor * hc_head_down = nullptr;
     struct ggml_tensor * hc_head_up   = nullptr;
-    struct ggml_tensor * per_layer_model_proj = nullptr;
-    struct ggml_tensor * per_layer_proj_norm  = nullptr;
 
     // dflash2 feature fusion and selector
     struct ggml_tensor * fc = nullptr;

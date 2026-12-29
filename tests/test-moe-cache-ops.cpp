@@ -7,7 +7,7 @@
 #include "ggml-cpp.h"
 #include "gguf.h"
 #include "llama-cpp.h"
-#include "../src/llama-ext.h"
+#include "../src/runtime/llama-ext.h"
 
 #include <algorithm>
 #include <array>

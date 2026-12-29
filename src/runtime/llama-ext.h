@@ -5,7 +5,7 @@
 // try as much as possible to not include this header in the rest of the codebase
 
 #include "llama.h"
-#include "llama-arch.h"
+#include "../model/llama-arch.h"
 
 #include <cstdint>
 #include <map>

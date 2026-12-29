@@ -4,7 +4,7 @@
 #include "log.h"
 #include "reasoning-budget.h"
 
-#include "../src/llama-ext.h"
+#include "../src/runtime/llama-ext.h"
 
 #include "ggml.h"
 

@@ -7,7 +7,7 @@
 #include "log.h"
 #include "common.h"
 #include "sampling.h"
-#include "../src/llama-ext.h"
+#include "../src/runtime/llama-ext.h"
 
 #include <algorithm>
 #include <cmath>

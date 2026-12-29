@@ -1,6 +1,6 @@
 #include "testing.h"
 
-#include "../src/llama-mmap.h"
+#include "../src/model/llama-mmap.h"
 
 #include <algorithm>
 #include <chrono>
