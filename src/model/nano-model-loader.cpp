@@ -444,21 +444,6 @@ namespace GGUFMeta {
     template bool nano_model_loader::get_key<int32_t>    (enum llm_kv kid, int32_t & result,     bool required);
     template bool nano_model_loader::get_key<std::string>(enum llm_kv kid, std::string & result, bool required);
 
-    template<>
-    bool nano_model_loader::get_key(enum llm_kv kid, enum nano_pooling_type & result, bool required) {
-        uint32_t tmp;
-        const bool found = get_key(kid, tmp, required);
-        if (found) {
-            if (tmp > NANO_POOLING_TYPE_RANK) {
-                throw std::runtime_error(format("invalid pooling type %u for key %s", tmp, llm_kv(kid).c_str()));
-            }
-            result = (enum nano_pooling_type) tmp;
-        } else {
-            result = NANO_POOLING_TYPE_UNSPECIFIED;
-        }
-        return found;
-    }
-
     // get array of n <= N_MAX elements, or a single element repeated n times
     template<typename T, size_t N_MAX>
     bool nano_model_loader::get_key_or_arr(const std::string & key, std::array<T, N_MAX> & result, uint32_t n, bool required) {
@@ -554,9 +539,6 @@ nano_model_loader::nano_model_loader(
 
     if (param_overrides_p != nullptr) {
         for (const struct nano_model_kv_override * p = param_overrides_p; p->key[0] != 0; p++) {
-            if (std::strcmp(p->key, "__spec_draft_vocab") == 0) {
-                continue;
-            }
             kv_overrides.insert({std::string(p->key), *p});
         }
     }

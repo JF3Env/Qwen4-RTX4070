@@ -488,10 +488,7 @@ struct nano_model {
     struct ggml_tensor * output_norm_b   = nullptr;
     struct ggml_tensor * output          = nullptr;
     struct ggml_tensor * output_b        = nullptr;
-    struct ggml_tensor * output_draft    = nullptr;
-    struct ggml_tensor * output_draft_map_dev = nullptr;
     struct ggml_tensor * output_norm_enc = nullptr;
-    std::vector<int32_t> output_draft_map;
 
     // NextN/MTP model-level projections
 

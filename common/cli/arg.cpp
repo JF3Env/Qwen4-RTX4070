@@ -537,51 +537,8 @@ static void common_params_print_completion(common_params_context & ctx_arg) {
     printf("}\n\n");
 
     std::set<std::string> executables = {
-        "nano-batched",
-        "nano-batched-bench",
-        "nano-bench",
-        "nano-cli",
-        "nano-completion",
-        "nano-convert-nano2c-to-ggml",
-        "nano-cvector-generator",
-        "nano-debug",
-        "nano-diffusion-cli",
-        "nano-embedding",
-        "nano-eval-callback",
-        "nano-export-lora",
-        "nano-finetune",
-        "nano-fit-params",
-        "nano-gemma3-cli",
-        "nano-gen-docs",
-        "nano-gguf",
-        "nano-gguf-hash",
-        "nano-gguf-split",
-        "nano-idle",
-        "nano-imatrix",
-        "nano-llava-cli",
-        "nano-lookahead",
-        "nano-lookup",
-        "nano-lookup-create",
-        "nano-lookup-merge",
-        "nano-lookup-stats",
-        "nano-minicpmv-cli",
-        "nano-mtmd-cli",
-        "nano-parallel",
-        "nano-passkey",
         "nano-perplexity",
-        "nano-q8dot",
-        "nano-quantize",
-        "nano-qwen2vl-cli",
-        "nano-retrieval",
-        "nano-save-load-state",
         "nano-server",
-        "nano-simple",
-        "nano-simple-chat",
-        "nano-speculative",
-        "nano-speculative-simple",
-        "nano-tokenize",
-        "nano-tts",
-        "nano-vdot"
     };
 
     for (const auto& exe : executables) {
@@ -929,15 +886,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
             params.n_ctx = value;
         }
     ).set_env("NANO_ARG_CTX_SIZE"));
-
-    add_opt(common_arg(
-        { "--kv-unified-per-slot" }, "N",
-        "context limit per parallel slot (default: unset, behavior unchanged).\n"
-        "when set without -c/--ctx-size, the shared KV pool is sized to n_parallel*N",
-        [](common_params & params, int value) {
-            params.kv_unified_per_slot = value;
-        }
-    ).set_env("NANO_ARG_KV_UNIFIED_PER_SLOT").set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"-n", "--predict", "--n-predict"}, "N",
@@ -1522,19 +1470,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
     ).set_sampling().set_env("NANO_ARG_BACKEND_SAMPLING"));
 
     add_opt(common_arg(
-        {"--pooling"}, "{none,mean,cls,last,rank}",
-        "pooling type for embeddings, use model default if unspecified",
-        [](common_params & params, const std::string & value) {
-            /**/ if (value == "none") { params.pooling_type = NANO_POOLING_TYPE_NONE; }
-            else if (value == "mean") { params.pooling_type = NANO_POOLING_TYPE_MEAN; }
-            else if (value == "cls")  { params.pooling_type = NANO_POOLING_TYPE_CLS;  }
-            else if (value == "last") { params.pooling_type = NANO_POOLING_TYPE_LAST; }
-            else if (value == "rank") { params.pooling_type = NANO_POOLING_TYPE_RANK; }
-            else { throw std::invalid_argument("invalid value"); }
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_POOLING"));
-
-    add_opt(common_arg(
         {"--rope-scaling"}, "{none,linear,yarn}",
         "RoPE frequency scaling method, defaults to linear unless specified by the model",
         [](common_params & params, const std::string & value) {
@@ -1681,54 +1616,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
             }
         }
     ).set_env("NANO_ARG_ACT_TYPE"));
-
-    add_opt(common_arg(
-        {"--hellaswag"},
-        "compute HellaSwag score over random tasks from datafile supplied with -f",
-        [](common_params & params) {
-            params.hellaswag = true;
-        }
-    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
-
-    add_opt(common_arg(
-        {"--hellaswag-tasks"}, "N",
-        string_format("number of tasks to use when computing the HellaSwag score (default: %zu)", params.hellaswag_tasks),
-        [](common_params & params, int value) {
-            params.hellaswag_tasks = value;
-        }
-    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
-
-    add_opt(common_arg(
-        {"--winogrande"},
-        "compute Winogrande score over random tasks from datafile supplied with -f",
-        [](common_params & params) {
-            params.winogrande = true;
-        }
-    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
-
-    add_opt(common_arg(
-        {"--winogrande-tasks"}, "N",
-        string_format("number of tasks to use when computing the Winogrande score (default: %zu)", params.winogrande_tasks),
-        [](common_params & params, int value) {
-            params.winogrande_tasks = value;
-        }
-    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
-
-    add_opt(common_arg(
-        {"--multiple-choice"},
-        "compute multiple choice score over random tasks from datafile supplied with -f",
-        [](common_params & params) {
-            params.multiple_choice = true;
-        }
-    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
-
-    add_opt(common_arg(
-        {"--multiple-choice-tasks"}, "N",
-        string_format("number of tasks to use when computing the multiple choice score (default: %zu)", params.multiple_choice_tasks),
-        [](common_params & params, int value) {
-            params.multiple_choice_tasks = value;
-        }
-    ).set_examples({NANO_EXAMPLE_PERPLEXITY}));
 
     add_opt(common_arg(
         {"--kl-divergence"},
@@ -2087,31 +1974,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
     ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CORS_CREDENTIALS"));
 
     add_opt(common_arg(
-        {"--api-prefix"}, "PREFIX",
-        string_format("prefix path the server serves from, without the trailing slash (default: %s)", params.api_prefix.c_str()),
-        [](common_params & params, const std::string & value) {
-            params.api_prefix = value;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_API_PREFIX"));
-
-    add_opt(common_arg(
-        {"--embedding", "--embeddings"},
-        string_format("restrict to only support embedding use case; use only with dedicated embedding models (default: %s)", params.embedding ? "enabled" : "disabled"),
-        [](common_params & params) {
-            params.embedding = true;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_EMBEDDINGS"));
-
-    add_opt(common_arg(
-        {"--rerank", "--reranking"},
-        string_format("enable reranking endpoint on server (default: %s)", "disabled"),
-        [](common_params & params) {
-            params.embedding = true;
-            params.pooling_type = NANO_POOLING_TYPE_RANK;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_RERANKING"));
-
-    add_opt(common_arg(
         {"--api-key"}, "KEY",
         "API key to use for authentication, multiple keys can be provided as a comma-separated list (default: none)",
         [](common_params & params, const std::string & value) {
@@ -2140,22 +2002,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
             key_file.close();
         }
     ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_API_KEY_FILE"));
-
-    add_opt(common_arg(
-        {"--ssl-key-file"}, "FNAME",
-        "path to file a PEM-encoded SSL private key",
-        [](common_params & params, const std::string & value) {
-            params.ssl_file_key = value;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SSL_KEY_FILE"));
-
-    add_opt(common_arg(
-        {"--ssl-cert-file"}, "FNAME",
-        "path to file a PEM-encoded SSL certificate",
-        [](common_params & params, const std::string & value) {
-            params.ssl_file_cert = value;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SSL_CERT_FILE"));
 
     add_opt(common_arg(
         {"--chat-template-kwargs"}, "STRING",
@@ -2220,31 +2066,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
             params.n_cache_reuse = value;
         }
     ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CACHE_REUSE"));
-
-    add_opt(common_arg(
-        {"--metrics"},
-        string_format("enable prometheus compatible metrics endpoint (default: %s)", params.endpoint_metrics ? "enabled" : "disabled"),
-        [](common_params & params) {
-            params.endpoint_metrics = true;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_ENDPOINT_METRICS"));
-
-    add_opt(common_arg(
-        {"--props"},
-        string_format("enable changing global properties via POST /props (default: %s)", params.endpoint_props ? "enabled" : "disabled"),
-        [](common_params & params) {
-            params.endpoint_props = true;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_ENDPOINT_PROPS"));
-
-    add_opt(common_arg(
-        {"--slots"},
-        {"--no-slots"},
-        string_format("expose slots monitoring endpoint (default: %s)", params.endpoint_slots ? "enabled" : "disabled"),
-        [](common_params & params, bool value) {
-            params.endpoint_slots = value;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_ENDPOINT_SLOTS"));
 
     add_opt(common_arg(
         {"--slot-save-path"}, "PATH",
@@ -2430,17 +2251,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
     ).set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
-        {"--sleep-idle-seconds"}, "SECONDS",
-        string_format("number of seconds of idleness after which the server will sleep (default: %d; -1 = disabled)", params.sleep_idle_seconds),
-        [](common_params & params, int value) {
-            if (value == 0 || value < -1) {
-                throw std::invalid_argument("invalid value: cannot be 0 or less than -1");
-            }
-            params.sleep_idle_seconds = value;
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
         {"--log-disable"},
         "Log disable",
         [](common_params &) {
@@ -2464,19 +2274,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
             common_log_set_jsonl(value);
         }
     ).set_env("NANO_ARG_LOG_JSONL"));
-
-    add_opt(common_arg(
-        {"--log-prompts-dir"}, "PATH",
-        "Log prompts to directory (auto-created if not present; only used for debugging, default: disabled)",
-        [](common_params & params, const std::string & value) {
-            params.path_prompts_log_dir = value;
-            std::error_code ec;
-            std::filesystem::create_directories(value, ec);
-            if (ec) {
-                fprintf(stderr, "warning: failed to create prompts-log-dir '%s': %s\n", value.c_str(), ec.message().c_str());
-            }
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}));
 
     add_opt(common_arg(
         {"--log-colors"}, "[on|off|auto]",
@@ -2562,93 +2359,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
             if (params.speculative.draft.cpuparams_batch.n_threads <= 0) {
                 params.speculative.draft.cpuparams_batch.n_threads = std::thread::hardware_concurrency();
             }
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-cpu-mask", "-Cd", "--cpu-mask-draft"}, "M",
-        "Draft model CPU affinity mask. Complements cpu-range-draft (default: same as --cpu-mask)",
-        [](common_params & params, const std::string & mask) {
-            params.speculative.draft.cpuparams.mask_valid = true;
-            if (!parse_cpu_mask(mask, params.speculative.draft.cpuparams.cpumask)) {
-                throw std::invalid_argument("invalid cpumask");
-            }
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-cpu-range", "-Crd", "--cpu-range-draft"}, "lo-hi",
-        "Ranges of CPUs for affinity. Complements --cpu-mask-draft",
-        [](common_params & params, const std::string & range) {
-            params.speculative.draft.cpuparams.mask_valid = true;
-            if (!parse_cpu_range(range, params.speculative.draft.cpuparams.cpumask)) {
-                throw std::invalid_argument("invalid range");
-            }
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-cpu-strict", "--cpu-strict-draft"}, "<0|1>",
-        "Use strict CPU placement for draft model (default: same as --cpu-strict)",
-        [](common_params & params, int value) {
-            params.speculative.draft.cpuparams.strict_cpu = value;
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-prio", "--prio-draft"}, "N",
-        string_format("set draft process/thread priority : 0-normal, 1-medium, 2-high, 3-realtime (default: %d)\n", params.speculative.draft.cpuparams.priority),
-        [](common_params & params, int prio) {
-            if (prio < 0 || prio > 3) {
-                throw std::invalid_argument("invalid value");
-            }
-            params.speculative.draft.cpuparams.priority = (enum ggml_sched_priority) prio;
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-poll", "--poll-draft"}, "<0|1>",
-        "Use polling to wait for draft model work (default: same as --poll)",
-        [](common_params & params, int value) {
-            params.speculative.draft.cpuparams.poll = value;
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-cpu-mask-batch", "-Cbd", "--cpu-mask-batch-draft"}, "M",
-        "Draft model CPU affinity mask. Complements cpu-range-draft (default: same as --cpu-mask)",
-        [](common_params & params, const std::string & mask) {
-            params.speculative.draft.cpuparams_batch.mask_valid = true;
-            if (!parse_cpu_mask(mask, params.speculative.draft.cpuparams_batch.cpumask)) {
-                throw std::invalid_argument("invalid cpumask");
-            }
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-cpu-strict-batch", "--cpu-strict-batch-draft"}, "<0|1>",
-        "Use strict CPU placement for draft model (default: --cpu-strict-draft)",
-        [](common_params & params, int value) {
-            params.speculative.draft.cpuparams_batch.strict_cpu = value;
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-prio-batch", "--prio-batch-draft"}, "N",
-        string_format("set draft process/thread priority : 0-normal, 1-medium, 2-high, 3-realtime (default: %d)\n", params.speculative.draft.cpuparams_batch.priority),
-        [](common_params & params, int prio) {
-            if (prio < 0 || prio > 3) {
-                throw std::invalid_argument("invalid value");
-            }
-            params.speculative.draft.cpuparams_batch.priority = (enum ggml_sched_priority) prio;
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
-
-    add_opt(common_arg(
-        {"--spec-draft-poll-batch", "--poll-batch-draft"}, "<0|1>",
-        "Use polling to wait for draft model work (default: --poll-draft)",
-        [](common_params & params, int value) {
-            params.speculative.draft.cpuparams_batch.poll = value;
         }
     ).set_spec().set_examples({NANO_EXAMPLE_SERVER}));
 
@@ -2769,14 +2479,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
             params.speculative.synth_rates = std::move(rates);
         }
     ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_SYNTH_RATES"));
-
-    add_opt(common_arg(
-        {"--spec-draft-p-split", "--draft-p-split"}, "P",
-        string_format("speculative decoding split probability (default: %.2f)", (double)params.speculative.draft.p_split),
-        [](common_params & params, const std::string & value) {
-            params.speculative.draft.p_split = std::stof(value);
-        }
-    ).set_spec().set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SPEC_DRAFT_P_SPLIT"));
 
     add_opt(common_arg(
         {"--spec-draft-p-min", "--draft-p-min"}, "P",

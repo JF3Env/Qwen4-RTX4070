@@ -536,8 +536,6 @@ void nano_model_base::load_hparams(nano_model_loader & ml) {
     ml.get_key(LLM_KV_EMBEDDING_LENGTH,        hparams.n_embd);
     ml.get_key(LLM_KV_EMBEDDING_LENGTH_OUT,    hparams.n_embd_out_impl, false);
     ml.get_key(LLM_KV_ATTENTION_CAUSAL,        hparams.causal_attn,     false);
-    ml.get_key(LLM_KV_POOLING_TYPE,            hparams.pooling_type,    false);
-    ml.get_key(LLM_KV_CLASSIFIER_POOLING_TYPE, hparams.pooling_type_cls, false);
     std::string act_cls;
     if (ml.get_key(LLM_KV_CLASSIFIER_ACTIVATION, act_cls, false)) {
         const auto it = LLM_CLS_ACT_TYPES_FROM_STRING.find(act_cls);
@@ -1119,106 +1117,6 @@ bool nano_model_base::load_tensors(nano_model_loader & ml) {
         ggml_backend_tensor_get(per_layer_tok_embd_s, &per_layer_tok_embd_scale, 0, sizeof(per_layer_tok_embd_scale));
     }
 
-    int32_t spec_draft_vocab = 0;
-    if (params.kv_overrides != nullptr) {
-        for (const auto * p = params.kv_overrides; p->key[0] != 0; ++p) {
-            if (std::strcmp(p->key, "__spec_draft_vocab") == 0 && p->tag == NANO_KV_OVERRIDE_TYPE_INT) {
-                spec_draft_vocab = (int32_t) p->val_i64;
-                break;
-            }
-        }
-    }
-
-    if (spec_draft_vocab > 0 && arch != LLM_ARCH_DFLASH &&
-        output != nullptr && output->buffer != nullptr && ggml_is_contiguous(output) &&
-        output->ne[1] > spec_draft_vocab && output_b == nullptr) {
-        const int64_t n_vocab = output->ne[1];
-        const int64_t n_embd_out = output->ne[0];
-        const int32_t v_draft = spec_draft_vocab;
-
-        output_draft_map.clear();
-        output_draft_map.reserve(v_draft);
-        auto add_range = [&](int64_t beg, int64_t count) {
-            const int64_t end = std::min(n_vocab, beg + count);
-            for (int64_t r = std::max<int64_t>(0, beg); r < end && (int32_t) output_draft_map.size() < v_draft; ++r) {
-                output_draft_map.push_back((int32_t) r);
-            }
-        };
-
-        if (v_draft == 32768 && n_vocab >= 248077) {
-            add_range(0, 24576);
-            add_range(95726, 6144);
-            add_range(151643, 2015);
-            add_range(248044, 33);
-        } else if (v_draft == 65536 && n_vocab >= 248077) {
-            add_range(0, 45056);
-            add_range(95726, 16384);
-            add_range(151643, 4063);
-            add_range(248044, 33);
-        } else {
-            add_range(0, v_draft);
-        }
-
-        if ((int32_t) output_draft_map.size() == v_draft) {
-            ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(output->buffer);
-            if (ggml_backend_dev_t dev = ggml_backend_buft_get_device(buft)) {
-                if (ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
-                    buft = ggml_backend_dev_buffer_type(dev);
-                }
-            }
-            ggml_init_params init_p = {
-                /*.mem_size   =*/ 2 * ggml_tensor_overhead(),
-                /*.mem_buffer =*/ NULL,
-                /*.no_alloc   =*/ true,
-            };
-            ggml_context_ptr ctx_draft { ggml_init(init_p) };
-            if (!ctx_draft) {
-                throw std::runtime_error("failed to create output_draft context");
-            }
-            output_draft = ggml_new_tensor_2d(ctx_draft.get(), output->type, n_embd_out, v_draft);
-            ggml_set_name(output_draft, "output_draft.weight");
-            output_draft_map_dev = ggml_new_tensor_2d(ctx_draft.get(), GGML_TYPE_I32, 1, v_draft);
-            ggml_set_name(output_draft_map_dev, "output_draft.map");
-            ggml_backend_buffer_ptr buf_draft { ggml_backend_alloc_ctx_tensors_from_buft(ctx_draft.get(), buft) };
-            if (!buf_draft) {
-                throw std::runtime_error("unable to allocate output_draft buffer");
-            }
-            ggml_backend_buffer_set_usage(buf_draft.get(), GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-
-            const size_t row_bytes = ggml_row_size(output->type, n_embd_out);
-            std::vector<uint8_t> staged((size_t) v_draft * row_bytes);
-            size_t dst_off = 0;
-            int32_t i = 0;
-            while (i < v_draft) {
-                int32_t run_end = i + 1;
-                while (run_end < v_draft && output_draft_map[run_end] == output_draft_map[run_end - 1] + 1) {
-                    ++run_end;
-                }
-                const size_t run_rows = (size_t) (run_end - i);
-                ggml_backend_tensor_get(output, staged.data() + dst_off, (size_t) output_draft_map[i] * row_bytes, run_rows * row_bytes);
-                dst_off += run_rows * row_bytes;
-                i = run_end;
-            }
-            ggml_backend_tensor_set(output_draft, staged.data(), 0, staged.size());
-            ggml_backend_tensor_set(output_draft_map_dev, output_draft_map.data(), 0, (size_t) v_draft * sizeof(int32_t));
-
-            std::vector<ggml_backend_buffer_ptr> buffers;
-            buffers.emplace_back(std::move(buf_draft));
-            pimpl->ctxs_bufs.emplace_back(std::move(ctx_draft), std::move(buffers));
-
-            NANO_LOG_INFO("%s: built FR-Spec output_draft [%lld, %d] (%s, %.2f MiB)\n",
-                __func__, (long long) n_embd_out, v_draft, ggml_type_name(output->type),
-                (double) staged.size() / (1024.0 * 1024.0));
-        } else {
-            output_draft_map.clear();
-        }
-    } else if (spec_draft_vocab > 0) {
-        NANO_LOG_WARN("%s: skipped FR-Spec output_draft (spec_draft_vocab=%d nextn=%u out=%p out_b=%p ne1=%lld)\n",
-            __func__, spec_draft_vocab,
-            hparams.n_layer_nextn, (const void *) output, (const void *) output_b,
-            output ? (long long) output->ne[1] : -1LL);
-    }
-
     load_tensors_hadamard();
 
     return true;
@@ -1765,7 +1663,6 @@ void nano_model::print_info() const {
         NANO_LOG_INFO("%s: n_expert_groups       = %d\n",     __func__, hparams.n_expert_groups);
         NANO_LOG_INFO("%s: n_group_used          = %d\n",     __func__, hparams.n_group_used);
         NANO_LOG_INFO("%s: causal attn           = %d\n",     __func__, hparams.causal_attn);
-        NANO_LOG_INFO("%s: pooling type          = %d\n",     __func__, hparams.pooling_type);
         NANO_LOG_INFO("%s: rope type             = %d\n",     __func__, hparams.rope_type);
         NANO_LOG_INFO("%s: rope scaling          = %s\n",     __func__, rope_scaling_type.c_str());
         NANO_LOG_INFO("%s: freq_base_train       = %.1f\n",   __func__, hparams.rope_freq_base_train);

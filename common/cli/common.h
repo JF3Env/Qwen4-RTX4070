@@ -268,15 +268,12 @@ struct common_params_speculative_draft {
     int32_t n_max = 3; // maximum number of tokens to draft during speculative decoding
     int32_t n_min = 0; // minimum number of draft tokens to use for speculative decoding
 
-    float p_split = 0.1f; // speculative decoding split probability
     float p_min   = 0.0f; // minimum speculative decoding probability (greedy)
     float p_path  = 0.4f; // minimum probability of the whole draft (DFlash-2), 0 = off. see docs/defects/DEF-031.md
 
     bool backend_sampling = true; // offload draft sampling to the backend (default: on)
 
     bool probabilistic = false; // sample the draft and verify by rejection, instead of argmax and match
-
-    int32_t draft_vocab = 0; // FR-Spec draft vocabulary size for standalone MTP head (0 = full vocab)
 
     common_params_model mparams;
 
@@ -361,10 +358,7 @@ struct common_params {
     std::vector<ggml_backend_dev_t> devices; // devices to use for offloading
 
     int32_t n_gpu_layers       = -1;    // number of layers to store in VRAM, -1 is auto, <= -2 is all
-    int32_t main_gpu           = 0;     // the GPU that is used for scratch and small tensors
-    float   tensor_split[128]  = {0};   // how split tensors should be distributed across GPUs
 
-    enum nano_split_mode split_mode = NANO_SPLIT_MODE_LAYER; // how to split the model across GPUs
     enum nano_load_mode  load_mode  = NANO_LOAD_MODE_AUTO; // how to load the model
 
     enum nano_lazy_mode lazy_mode = NANO_LAZY_MODE_AUTO; // on-demand reading of tensors marked by the arch
@@ -372,14 +366,9 @@ struct common_params {
     common_cpu_params cpuparams;
     common_cpu_params cpuparams_batch;
 
-    ggml_backend_sched_eval_callback cb_eval = nullptr;
-    void * cb_eval_user_data                 = nullptr;
-
     ggml_numa_strategy numa = GGML_NUMA_STRATEGY_DISABLED;
 
     enum nano_rope_scaling_type rope_scaling_type = NANO_ROPE_SCALING_TYPE_UNSPECIFIED;
-    enum nano_pooling_type      pooling_type      = NANO_POOLING_TYPE_UNSPECIFIED; // pooling type for embeddings
-    enum nano_attention_type    attention_type    = NANO_ATTENTION_TYPE_UNSPECIFIED; // attention type for embeddings
     enum nano_flash_attn_type   flash_attn_type   = NANO_FLASH_ATTN_TYPE_AUTO; // whether to use Flash Attention
 
     struct common_params_sampling    sampling;
@@ -391,7 +380,6 @@ struct common_params {
     std::set<std::string> model_tags;      // model tags (informational, not used for routing)              // NOLINT
     std::string prompt               = "";                                                                  // NOLINT
     std::string logits_file          = ""; // file for saving *all* logits                                  // NOLINT
-    std::string path_prompts_log_dir = ""; // directory with logged prompts                                 // NOLINT
 
     std::vector<std::string> antiprompt; // strings upon which more user input is prompted (a.k.a. reverse prompts)
     std::vector<nano_model_kv_override> kv_overrides;
@@ -403,15 +391,6 @@ struct common_params {
     int32_t ppl_output_type = 0;     // = 0 -> ppl output is as usual, = 1 -> ppl output is num_tokens, ppl, one per line
                                      //                                       (which is more convenient to use for plotting)
                                      //
-    bool   hellaswag        = false; // compute HellaSwag score over random tasks from datafile supplied in prompt
-    size_t hellaswag_tasks  = 400;   // number of tasks to use when computing the HellaSwag score
-
-    bool   winogrande       = false; // compute Winogrande score over random tasks from datafile supplied in prompt
-    size_t winogrande_tasks = 0;     // number of tasks to use when computing the Winogrande score. If 0, all tasks will be computed
-
-    bool   multiple_choice  = false;  // compute TruthfulQA score over random tasks from datafile supplied in prompt
-    size_t multiple_choice_tasks = 0; // number of tasks to use when computing the TruthfulQA score. If 0, all tasks will be computed
-
     bool   kl_divergence    = false; // compute KL divergence
 
 
@@ -432,7 +411,6 @@ struct common_params {
     bool no_op_offload     = false; // globally disable offload host tensor operations to device
     bool no_extra_bufts    = false; // disable extra buffer types (used for weight repacking)
     bool no_host           = false; // bypass host buffer allowing extra buffers to be used
-    bool load_mtp          = false; // load MTP/NextN layers
 
     ggml_type cache_type_k = GGML_TYPE_F16; // KV cache data type for the K
     ggml_type cache_type_v = GGML_TYPE_F16; // KV cache data type for the V
@@ -442,9 +420,6 @@ struct common_params {
     float  moe_cache_cpu_share = 0.0f;  // share of the MoE cache misses computed on the CPU instead of uploaded
 
     std::string kv_offload_dir; // directory for the mapped K/V file of the sparse attention layers, empty = off
-
-    // embedding
-    bool embedding         = false; // get only sentence embedding
 
     // server params
     int32_t port                = 9931;          // server listens on this network port
@@ -458,11 +433,9 @@ struct common_params {
     bool    cache_idle_slots    = true;  // save and clear idle slots upon starting a new task
     bool    kv_unified_preempt  = true;  // preempt and recompute a request when the unified KV cache is full
     int32_t n_ctx_checkpoints   = 32;    // max number of context checkpoints per slot
-    int32_t kv_unified_per_slot = 0;     // max context per parallel slot; 0 = unset
     int32_t checkpoint_min_step = 8192;  // minimum spacing between context checkpoints
     int32_t cache_ram_mib       = 8192;  // -1 = no limit, 0 - disable, 1 = 1 MiB, etc.
 
-    std::string api_prefix    = "";                                                                         // NOLINT
     std::string chat_template = "";                                                                         // NOLINT
     std::vector<std::string> hostnames = {"127.0.0.1"};
     bool use_jinja = true;                                                                                  // NOLINT
@@ -479,20 +452,11 @@ struct common_params {
     int enable_reasoning = -1; // -1 = auto, 0 = disable, 1 = enable
     bool prefill_assistant = true; // if true, any trailing assistant message will be prefilled into the response
     bool chat_input_special = false; // if false, special tokens in user input are tokenized as plain text
-    int sleep_idle_seconds = -1;   // if >0, server will sleep after this many seconds of idle time
 
     std::vector<std::string> api_keys;
 
-    std::string ssl_file_key  = "";                                                                         // NOLINT
-    std::string ssl_file_cert = "";                                                                         // NOLINT
-
     std::map<std::string, std::string> default_template_kwargs;
     bool preserve_reasoning_specified = false;
-
-    // "advanced" endpoints are disabled by default for better security
-    bool endpoint_slots   = true;
-    bool endpoint_props   = false; // only control POST requests, not GET
-    bool endpoint_metrics = false;
 
     std::string slot_save_path;
 
@@ -505,7 +469,6 @@ struct common_params {
     // return false from callback to abort model loading or true to continue
     nano_progress_callback load_progress_callback = NULL;
     void *                  load_progress_callback_user_data = NULL;
-    bool no_alloc = false; // Don't allocate model buffers
 };
 
 // call once at the start of a program if it uses libcommon

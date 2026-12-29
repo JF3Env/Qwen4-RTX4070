@@ -1258,30 +1258,13 @@ struct nano_model_params common_model_params_to_nano(common_params & params) {
     }
 
     mparams.n_gpu_layers    = params.n_gpu_layers;
-    mparams.main_gpu        = params.main_gpu;
-    mparams.split_mode      = params.split_mode;
     mparams.load_mode       = params.load_mode;
     mparams.lazy_mode = params.lazy_mode;
-    mparams.tensor_split    = params.tensor_split;
     mparams.check_tensors   = params.check_tensors;
     mparams.use_extra_bufts = !params.no_extra_bufts;
     mparams.no_host         = params.no_host;
 
-    thread_local std::vector<nano_model_kv_override> kv_overrides_with_draft;
-    if (params.speculative.draft.draft_vocab > 0) {
-        kv_overrides_with_draft.clear();
-        if (!params.kv_overrides.empty()) {
-            GGML_ASSERT(params.kv_overrides.back().key[0] == 0 && "KV overrides not terminated with empty key");
-            kv_overrides_with_draft.assign(params.kv_overrides.begin(), params.kv_overrides.end() - 1);
-        }
-        nano_model_kv_override ov = {};
-        std::snprintf(ov.key, sizeof(ov.key), "__spec_draft_vocab");
-        ov.tag     = NANO_KV_OVERRIDE_TYPE_INT;
-        ov.val_i64 = params.speculative.draft.draft_vocab;
-        kv_overrides_with_draft.push_back(ov);
-        kv_overrides_with_draft.push_back({});
-        mparams.kv_overrides = kv_overrides_with_draft.data();
-    } else if (params.kv_overrides.empty()) {
+    if (params.kv_overrides.empty()) {
         mparams.kv_overrides = NULL;
     } else {
         GGML_ASSERT(params.kv_overrides.back().key[0] == 0 && "KV overrides not terminated with empty key");
@@ -1298,7 +1281,6 @@ struct nano_model_params common_model_params_to_nano(common_params & params) {
 
     mparams.progress_callback           = params.load_progress_callback;
     mparams.progress_callback_user_data = params.load_progress_callback_user_data;
-    mparams.no_alloc                    = params.no_alloc;
 
     return mparams;
 }
@@ -1329,7 +1311,6 @@ struct nano_context_params common_context_params_to_nano(const common_params & p
     cparams.n_threads         = params.cpuparams.n_threads;
     cparams.n_threads_batch   = params.cpuparams_batch.n_threads == -1 ?
                                 params.cpuparams.n_threads : params.cpuparams_batch.n_threads;
-    cparams.embeddings        = params.embedding;
     cparams.rope_scaling_type = params.rope_scaling_type;
     cparams.rope_freq_base    = params.rope_freq_base;
     cparams.rope_freq_scale   = params.rope_freq_scale;
@@ -1338,10 +1319,7 @@ struct nano_context_params common_context_params_to_nano(const common_params & p
     cparams.yarn_beta_fast    = params.yarn_beta_fast;
     cparams.yarn_beta_slow    = params.yarn_beta_slow;
     cparams.yarn_orig_ctx     = params.yarn_orig_ctx;
-    cparams.attention_type    = params.attention_type;
     cparams.flash_attn_type   = params.flash_attn_type;
-    cparams.cb_eval           = params.cb_eval;
-    cparams.cb_eval_user_data = params.cb_eval_user_data;
     cparams.offload_kqv       = !params.no_kv_offload;
     cparams.no_perf           = params.no_perf;
     cparams.op_offload        = !params.no_op_offload;

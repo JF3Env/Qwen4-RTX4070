@@ -553,9 +553,6 @@ common_params common_base_params_to_speculative(const common_params & params) {
     const auto & params_spec = params.speculative.draft;
     common_params result = params;
 
-    result.embedding    = false;
-    result.pooling_type = NANO_POOLING_TYPE_UNSPECIFIED;
-
     if (params.speculative.has_dft()) {
         if (!params_spec.devices.empty()) {
             result.devices = params_spec.devices;

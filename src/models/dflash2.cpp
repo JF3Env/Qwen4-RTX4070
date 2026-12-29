@@ -175,11 +175,6 @@ ggml_tensor * nano_model_dflash::get_lm_head(const llm_graph_context & g, const 
     GGML_ASSERT(g.cparams.ctx_other != nullptr);
     const auto * model_other = nano_get_model(g.cparams.ctx_other);
 
-    if (model_other->output_draft != nullptr && model_other->output_draft_map_dev != nullptr &&
-        model_other->vocab.n_tokens() == model.vocab.n_tokens()) {
-        return model_other->output_draft;
-    }
-
     GGML_ASSERT(model_other->output != nullptr && "DFlash2 draft requires target output projection");
     return model_other->output;
 }
@@ -280,14 +275,6 @@ static void build_dflash2_selector(llm_graph_context & g, const nano_model & mod
     ggml_tensor * unary       = ggml_reshape_2d(ctx0,
             ggml_get_rows(ctx0, logits_rows, candidates), top_k, n_tokens);
     ggml_build_forward_expand(g.gf, unary);
-    if (res->t_logits->ne[0] < (int64_t) model.vocab.n_tokens()) {
-        GGML_ASSERT(g.cparams.ctx_other != nullptr);
-        const auto * model_other = nano_get_model(g.cparams.ctx_other);
-        GGML_ASSERT(model_other != nullptr && model_other->output_draft_map_dev != nullptr);
-        ggml_tensor * map_rows = model_other->output_draft_map_dev;
-        ggml_tensor * flat_ids = ggml_reshape_1d(ctx0, candidates, top_k * n_tokens);
-        candidates = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, map_rows, flat_ids), top_k, n_tokens);
-    }
     ggml_tensor * gate = g.build_mm(model.dflash_selector_hidden, res->t_embd);
 
     const bool has_softcap = hparams.dflash_softcap_post && hparams.f_final_logit_softcapping > 0.0f;

@@ -308,8 +308,6 @@ struct nano_hparams {
     // needed by encoder-decoder models (e.g. T5, FLAN-T5)
     // ref: upstream PR #8141
 
-    enum nano_pooling_type      pooling_type            = NANO_POOLING_TYPE_NONE;
-    enum nano_pooling_type      pooling_type_cls        = NANO_POOLING_TYPE_UNSPECIFIED; // pooling before the classifier head (RANK)
     enum nano_rope_type         rope_type               = NANO_ROPE_TYPE_NONE;
     enum nano_rope_scaling_type rope_scaling_type_train = NANO_ROPE_SCALING_TYPE_NONE;
 

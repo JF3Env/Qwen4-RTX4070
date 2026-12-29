@@ -161,15 +161,6 @@ extern "C" {
         NANO_ROPE_SCALING_TYPE_MAX_VALUE   = NANO_ROPE_SCALING_TYPE_LONGROPE,
     };
 
-    enum nano_pooling_type {
-        NANO_POOLING_TYPE_UNSPECIFIED = -1,
-        NANO_POOLING_TYPE_NONE = 0,
-        NANO_POOLING_TYPE_MEAN = 1,
-        NANO_POOLING_TYPE_CLS  = 2,
-        NANO_POOLING_TYPE_LAST = 3,
-        NANO_POOLING_TYPE_RANK = 4, // used by reranking models to attach the classification head to the graph
-    };
-
     enum nano_attention_type {
         NANO_ATTENTION_TYPE_UNSPECIFIED = -1,
         NANO_ATTENTION_TYPE_CAUSAL      = 0,
@@ -364,7 +355,6 @@ extern "C" {
 
         enum nano_context_type      ctx_type;          // set the context type (e.g. MTP)
         enum nano_rope_scaling_type rope_scaling_type; // RoPE scaling type, from `enum nano_rope_scaling_type`
-        enum nano_pooling_type      pooling_type;      // whether to pool (sum) embedding results by sequence id
         enum nano_attention_type    attention_type;    // attention type to use for embeddings
         enum nano_flash_attn_type   flash_attn_type;   // when to enable Flash Attention
 

@@ -79,8 +79,6 @@ struct nano_context {
     // return true if the memory was updated
     bool memory_update(bool optimize);
 
-    enum nano_pooling_type pooling_type() const;
-
     float * get_logits();
     float * get_logits_ith(int32_t i);
 
@@ -525,10 +523,6 @@ private:
 
     // true after the prism.hadamard coverage check passes on a reserved graph
     bool hadamard_verified = false;
-
-    std::vector<float> draft_logits_buf;
-    std::vector<std::pair<int64_t, int64_t>> draft_raw_logits_ranges;
-    std::vector<std::pair<int64_t, int64_t>> draft_remap_ranges;
 
     // perf
     mutable int64_t t_start_us  = 0;
