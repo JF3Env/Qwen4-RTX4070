@@ -15,7 +15,6 @@
 
 #include <mutex>
 
-#define UNUSED GGML_UNUSED
 
 // unpack routines for various quant types src0
 static void tiled_unpack_src0(const block_q4_K * rows, int64_t row_stride, int n_rows, tiled_tile_src0 * tile, int num_k) {

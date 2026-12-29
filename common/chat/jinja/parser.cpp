@@ -8,8 +8,6 @@
 #include <string>
 #include <vector>
 
-#define FILENAME "jinja-parser"
-
 namespace jinja {
 
 // Helper to check type without asserting (useful for logic)
