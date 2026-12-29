@@ -3,7 +3,6 @@
 
 #include "ggml-backend-impl.h"
 #include "ggml-backend.h"
-#include "traits.h"
 #include "ggml-cpu-impl.h"
 #include "ggml-impl.h"
 #include "quants.h"
@@ -41,11 +40,6 @@
 
 #ifdef GGML_USE_OPENMP
 #include <omp.h>
-#endif
-
-
-#ifdef GGML_USE_LLAMAFILE
-#include "llamafile/sgemm.h"
 #endif
 
 
@@ -1333,35 +1327,6 @@ void ggml_compute_forward_mul_mat(
     // nb01 >= nb00 - src0 is not transposed
     //   compute by src0 rows
 
-    // TODO: extract to "extra_op"
-#if GGML_USE_LLAMAFILE
-    // broadcast factors
-    const int64_t r2 = ne12 / ne02;
-    const int64_t r3 = ne13 / ne03;
-
-    const bool src1_cont = ggml_is_contiguous(src1);
-
-    if (!params->use_ref && src1_cont) {
-        for (int64_t i13 = 0; i13 < ne13; i13++)
-            for (int64_t i12 = 0; i12 < ne12; i12++)
-                if (!llamafile_sgemm(params,
-                                     ne01, ne11, ne00/ggml_blck_size(src0->type),
-                                     (const char *)src0->data + i12/r2*nb02 + i13/r3*nb03,
-                                     nb01/ggml_type_size(src0->type),
-                                     (const char *)src1->data + i12*nb12 + i13*nb13,
-                                     nb11/ggml_type_size(src1->type),
-                                     (char *)dst->data + i12*nb2 + i13*nb3,
-                                     nb1/ggml_type_size(dst->type),
-                                     src0->type,
-                                     src1->type,
-                                     dst->type))
-                    goto UseGgmlGemm1;
-        ggml_compute_forward_mul_mat_scale(params, dst);
-        return;
-    }
-UseGgmlGemm1:;
-#endif
-
     if (src1->type != vec_dot_type) {
         char * wdata = params->wdata;
 
@@ -1405,31 +1370,6 @@ UseGgmlGemm1:;
     }
 
     ggml_barrier(params->threadpool);
-
-#if GGML_USE_LLAMAFILE
-    if (!params->use_ref && src1->type != vec_dot_type) {
-        const void* wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
-        const size_t row_size = ggml_row_size(vec_dot_type, ne10);
-
-        for (int64_t i13 = 0; i13 < ne13; i13++)
-            for (int64_t i12 = 0; i12 < ne12; i12++)
-                if (!llamafile_sgemm(params,
-                                     ne01, ne11, ne00/ggml_blck_size(src0->type),
-                                     (const char *)src0->data + i12/r2*nb02 + i13/r3*nb03,
-                                     nb01/ggml_type_size(src0->type),
-                                     (const char *)wdata + (i12*ne11 + i13*ne12*ne11)*row_size,
-                                     row_size/ggml_type_size(vec_dot_type),
-                                     (char *)dst->data + i12*nb2 + i13*nb3,
-                                     nb1/ggml_type_size(dst->type),
-                                     src0->type,
-                                     vec_dot_type,
-                                     dst->type))
-                    goto UseGgmlGemm2;
-        ggml_compute_forward_mul_mat_scale(params, dst);
-        return;
-    }
-UseGgmlGemm2:;
-#endif
 
     // This is the size of the first dimension of the result, so we can iterate that way. (see the ASSERT above, these are the same numbers)
     const int64_t nr0 = ne0;
@@ -1831,16 +1771,6 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
     GGML_ASSERT(params);
 
     if (tensor->op == GGML_OP_NONE || ggml_is_empty(tensor)) {
-        return;
-    }
-
-    // extra_buffer op?
-    if (ggml_cpu_extra_compute_forward(params, tensor)) {
-        if (tensor->op == GGML_OP_MUL_MAT) {
-            ggml_compute_forward_mul_mat_scale(params, tensor);
-        } else if (tensor->op == GGML_OP_MUL_MAT_ID) {
-            ggml_compute_forward_mul_mat_id_scale(params, tensor);
-        }
         return;
     }
 
@@ -2898,8 +2828,7 @@ struct ggml_cplan ggml_graph_plan(
 
         size_t cur = 0;
 
-        if (!ggml_cpu_extra_work_size(n_threads, node, &cur)) {
-            switch (node->op) {
+        switch (node->op) {
                 case GGML_OP_CPY:
                 case GGML_OP_DUP:
                     {
@@ -3092,7 +3021,6 @@ struct ggml_cplan ggml_graph_plan(
                     } break;
                 default:
                     break;
-            }
         }
 
         work_size = MAX(work_size, cur);
@@ -3692,14 +3620,6 @@ int ggml_cpu_has_fma(void) {
 
 int ggml_cpu_has_f16c(void) {
 #if defined(__F16C__)
-    return 1;
-#else
-    return 0;
-#endif
-}
-
-int ggml_cpu_has_llamafile(void) {
-#if defined(GGML_USE_LLAMAFILE)
     return 1;
 #else
     return 0;

@@ -3149,9 +3149,6 @@ ggml_tensor * llm_graph_context::build_attn(
 
     if (top_k) {
         mask = mask ? mask : inp->self_attn_mask.raw;
-        if (cparams.training) {
-            mask = build_top_k_mask(mask, top_k, il);
-        }
     }
 
     if (inp->self_k_rot[il]) {
@@ -3186,12 +3183,7 @@ ggml_tensor * llm_graph_context::build_attn(
 
     ggml_tensor * kv_rows = inp->self_attn_mask.rows;
 
-    if (cparams.training) {
-        GGML_ASSERT(mctx_cur->get_n_kv() == n_tokens);
-
-        k = k_cur;
-        v = v_cur;
-    } else {
+    {
         k = mctx_cur->get_k(ctx0, il);
         v = mctx_cur->get_v(ctx0, il);
 
@@ -3391,7 +3383,6 @@ static ggml_tensor * build_attn_iswa_impl(
     ggml_cgraph  * gf   = gctx.gf;
 
     const auto & hparams = gctx.hparams;
-    const auto & cparams = gctx.cparams;
 
     const bool is_swa = hparams.is_swa(il);
 
@@ -3427,30 +3418,22 @@ static ggml_tensor * build_attn_iswa_impl(
         ggml_build_forward_expand(gf, v_cur);
     }
 
-    // whole seq fits into batch in training mode
-    const bool use_kv_cur = cparams.training && k_cur && v_cur;
-    if (use_kv_cur) {
-        GGML_ASSERT(mctx_cur->get_n_kv() == gctx.n_tokens);
-    }
-
-    const bool store_kv = !use_kv_cur || hparams.n_layer_kv_from_start >= 0;
-
-    // optionally store to KV cache
-    if (store_kv && k_cur) {
+    // store to KV cache
+    if (k_cur) {
         const auto & k_idxs = is_swa ? inp->get_k_idxs_swa() : inp->get_k_idxs();
 
         ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, k_cur, k_idxs, il));
     }
 
-    if (store_kv && v_cur) {
+    if (v_cur) {
         const auto & v_idxs = is_swa ? inp->get_v_idxs_swa() : inp->get_v_idxs();
 
         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
     }
 
     ggml_tensor * q = q_cur;
-    ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
-    ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
+    ggml_tensor * k = mctx_cur->get_k(ctx0, il);
+    ggml_tensor * v = mctx_cur->get_v(ctx0, il);
 
     ggml_tensor * cur = gctx.build_attn_mha(q, k, v, kq_mask, kv_rows, bias, bias_idxs, sinks, v_mla, 0, kq_scale, il,
             mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));

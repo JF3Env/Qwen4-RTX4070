@@ -3030,7 +3030,8 @@ struct llama_moe_cache::impl {
     }
 
     bool borrow_keeps_banks(const llama_cparams & cparams, const llama_ubatch & ubatch, const llama_memory_context_i * mctx, bool decoder) const {
-        if (!decoder || cparams.training || ubatch.n_tokens == 0 || ubatch.n_tokens > borrow_n_tokens) {
+        GGML_UNUSED(cparams);
+        if (!decoder || ubatch.n_tokens == 0 || ubatch.n_tokens > borrow_n_tokens) {
             return false;
         }
         // a full-cache k-pool regroup (after seq_rm/seq_add/seq_cp) needs the full compute buffer without borrowed banks

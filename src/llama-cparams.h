@@ -65,7 +65,6 @@ struct llama_cparams {
     ggml_type act_type_req;  // activation type requested by the user
     ggml_type act_type;      // activation type of the graph: act_type_req if the checks pass, else F32, see resolve_act_type()
     bool pipeline_parallel;
-    bool training;           // set by llama_opt_init()
     bool moe_random_routing; // benchmark only: random expert ids in the MoE GEMMs
 
     size_t moe_cache_size;

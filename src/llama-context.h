@@ -9,7 +9,6 @@
 #include "llama-moe-cache.h"
 
 #include "ggml-cpp.h"
-#include "ggml-opt.h"
 
 #include <array>
 #include <map>
@@ -215,33 +214,6 @@ struct llama_context {
 
     // whether this context allows sched_shared_parent, as the parent or as the child
     bool sched_shareable() const;
-
-    //
-    // training
-    //
-
-    void opt_init(struct llama_model * model, struct llama_opt_params lopt_params);
-
-    // TODO: more flexible combinations of logical/physical batch size and context size
-    void opt_epoch(
-            ggml_opt_dataset_t      dataset,
-            ggml_opt_result_t       result_train,
-            ggml_opt_result_t       result_eval,
-            int64_t                 idata_split,
-            ggml_opt_epoch_callback callback_train,
-            ggml_opt_epoch_callback callback_eval);
-
-    void opt_epoch_iter(
-            ggml_opt_dataset_t               dataset,
-            ggml_opt_result_t                result,
-            const std::vector<llama_token> & tokens,
-            const std::vector<llama_token> & labels_sparse,
-            llama_batch_ext                & batch,
-            ggml_opt_epoch_callback          callback,
-            bool                             train,
-            int64_t                          idata_in_loop,
-            int64_t                          ndata_in_loop,
-            int64_t                          t_loop_start);
 
 private:
     //
@@ -479,9 +451,6 @@ private:
     decltype(ggml_backend_cpu_set_threadpool) * set_threadpool_fn = nullptr;
     decltype(ggml_threadpool_pause) *           pause_fn          = nullptr;
     std::vector<ggml_backend_ptr> backends;
-
-    // training
-    ggml_opt_context_t opt_ctx = nullptr;
 
     ggml_threadpool_t threadpool       = nullptr;
     ggml_threadpool_t threadpool_batch = nullptr;

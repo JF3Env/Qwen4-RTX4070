@@ -66,8 +66,16 @@
 #include <string>
 #include <vector>
 
-#include "ggml-backend-dl.h"
+#include <dlfcn.h>
 #include <nvml.h>
+
+struct nvml_dl_deleter {
+    void operator()(void * h) const {
+        if (h) {
+            dlclose(h);
+        }
+    }
+};
 
 static_assert(sizeof(half) == sizeof(ggml_fp16_t), "wrong fp16 size");
 
@@ -202,7 +210,7 @@ static ggml_cuda_device_info ggml_cuda_init() {
                   info.runtime_version / 1000, info.runtime_version % 1000 / 10);
     total_vram = 0;
 
-    dl_handle_ptr library(dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL));
+    std::unique_ptr<void, nvml_dl_deleter> library(dlopen("libnvidia-ml.so.1", RTLD_NOW | RTLD_LOCAL));
     const auto get_symbol = [&](const char * name) {
         return library ? dlsym(library.get(), name) : nullptr;
     };
@@ -3121,5 +3129,3 @@ ggml_backend_t ggml_backend_cuda_init(int device) {
 
     return cuda_backend;
 }
-
-GGML_BACKEND_DL_IMPL(ggml_backend_cuda_reg)
