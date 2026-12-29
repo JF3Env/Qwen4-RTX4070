@@ -1,5 +1,0 @@
-# results hold model answers and logs, keep them local
-/results/
-/models/
-/trace/
-*.log

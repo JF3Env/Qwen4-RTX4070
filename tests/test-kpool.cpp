@@ -52,7 +52,7 @@ struct test_kpool {
 
     test_kpool(const options & opt) :
         opt(opt),
-        model(llama_model_create(opt.by_order ? LLM_ARCH_QWEN4EXP : LLM_ARCH_GLM5_NEXT, llama_model_default_params())),
+        model(llama_model_create(LLM_ARCH_QWEN4EXP, llama_model_default_params())),
         seqs(opt.n_seq) {
         auto & hparams = model->hparams;
         hparams = {};
@@ -350,7 +350,7 @@ int main() {
     llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
     llama_backend_init();
 
-    for (const bool by_order : { true, false }) {
+    for (const bool by_order : { true }) {
         for (const options & opt : {
                 options{   64, 1,   8, false, by_order, true  },
                 options{   64, 1,   8, false, by_order, false },

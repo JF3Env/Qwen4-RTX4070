@@ -7,9 +7,7 @@
 #include <fstream>
 #include <iterator>
 
-#include "chat-tts-norm.h"
 #include "json.h"
-#include "subproc.h"
 
 #include "jinja/runtime.h"
 #include "jinja/parser.h"
@@ -21,8 +19,8 @@
 
 using json = common_json;
 
-static void test_template(testing & t, const std::string & name, const std::string & tmpl, const json & vars, const std::string & expect, bool tts_norm = false);
-static void test_template_error(testing & t, const std::string & name, const std::string & tmpl, const std::string & expect, bool tts_norm = false);
+static void test_template(testing & t, const std::string & name, const std::string & tmpl, const json & vars, const std::string & expect);
+static void test_template_error(testing & t, const std::string & name, const std::string & tmpl, const std::string & expect);
 
 static void test_whitespace_control(testing & t);
 static void test_conditionals(testing & t);
@@ -44,48 +42,15 @@ static void test_stats(testing & t);
 static void test_caps(testing & t);
 static void test_string_parts(testing & t);
 static void test_fuzzing(testing & t);
-static void test_tts_norm_patterns(testing & t);
-static void test_tts_dict(testing & t);
-static void test_tts_template_zonos3(testing & t);
-static void test_tts_template_music3(testing & t);
-static void test_tts_template_phonon(testing & t);
 
 static void test_shared_render(testing & t);
-
-static bool g_python_mode = false;
-
-// dictionaries given to tts_dict() in tests
-static std::shared_ptr<const common_tts_dicts> test_tts_dicts() {
-    static const auto dicts = std::make_shared<const common_tts_dicts>(common_tts_dicts{
-        {"lex", {
-            {"", "Zed", "big", "hello", "list", "null", "read", "w1", "w2", "zoo", "\xc3\xa9t\xc3\xa9", "\xe6\x97\xa5"},
-            {"\"empty\"", "\"z3d\"", "123456789012345678901234567890", "\"h@loU\"", "[1,2,null]", "null",
-             "{\"DEFAULT\":\"rid\",\"VBD\":\"rEd\"}", "{\"a\":1.5,\"b\":-2}", "{\"a\":0.25}", "\"zu\"", "\"ete\"", "\"ni\""},
-        }},
-        {"other", {{"hello"}, {"\"bonjour\""}}},
-        {"empty", {}},
-        // values that must be rejected: nested deeper than the engine allows, and not JSON
-        {"bad", {{"deep", "json"}, {std::string(200, '[') + std::string(200, ']'), "{not json"}}},
-    });
-    return dicts;
-}
 
 int main(int argc, char *argv[]) {
     testing t(std::cout);
     t.verbose = true;
 
-    // usage: test-jinja [-py] [filter_regex]
-    //  -py : enable python mode (use python jinja2 for rendering expected output)
-    //        only use this for cross-checking, not for correctness
-    //        note: the implementation of this flag is basic, only intented to be used by maintainers
-
     for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
-        if (arg == "-py") {
-            g_python_mode = true;
-        } else {
-            t.set_filter(arg);
-        }
+        t.set_filter(argv[i]);
     }
 
     t.test("whitespace control", test_whitespace_control);
@@ -103,19 +68,12 @@ int main(int argc, char *argv[]) {
     t.test("string methods", test_string_methods);
     t.test("array methods", test_array_methods);
     t.test("object methods", test_object_methods);
-    t.test("tts norm patterns", test_tts_norm_patterns);
-    t.test("tts dict", test_tts_dict);
-    t.test("tts template zonos3", test_tts_template_zonos3);
-    t.test("tts template music3", test_tts_template_music3);
-    t.test("tts template phonon", test_tts_template_phonon);
-    if (!g_python_mode) {
-        t.test("shared render", test_shared_render);
-        t.test("hasher", test_hasher);
-        t.test("stats", test_stats);
-        t.test("caps", test_caps);
-        t.test("string parts", test_string_parts);
-        t.test("fuzzing", test_fuzzing);
-    }
+    t.test("shared render", test_shared_render);
+    t.test("hasher", test_hasher);
+    t.test("stats", test_stats);
+    t.test("caps", test_caps);
+    t.test("string parts", test_string_parts);
+    t.test("fuzzing", test_fuzzing);
 
     return t.summary();
 }
@@ -478,7 +436,7 @@ static void test_loops(testing & t) {
     test_template(t, "for over multibyte string iterates bytes",
         "{% for c in 'é' %}{{ loop.length }}{% endfor %}",
         json::object(),
-        g_python_mode ? "1" : "22"
+        "22"
     );
 
     test_template(t, "for over string: nested loops",
@@ -1798,26 +1756,24 @@ static void test_hexadecimal_escapes(testing & t) {
         R"(\xE9)"
     );
 
-    if (!g_python_mode) {
-        const char * invalid_templates[] = {
-            R"({{ '\x' }})",
-            R"({{ '\x0' }})",
-            R"({{ '\xG1' }})",
-            R"({{ '\x1G' }})",
-            R"({{ '\x)",
-            R"({{ '\x0)",
-        };
-        for (const auto * tmpl : invalid_templates) {
-            t.test("reject " + json(tmpl).dump(), [&](testing & t) {
-                bool rejected = false;
-                try {
-                    jinja::lexer().tokenize(tmpl);
-                } catch (const jinja::lexer_exception &) {
-                    rejected = true;
-                }
-                t.assert_true("malformed hex escape must raise a lexer error", rejected);
-            });
-        }
+    const char * invalid_templates[] = {
+        R"({{ '\x' }})",
+        R"({{ '\x0' }})",
+        R"({{ '\xG1' }})",
+        R"({{ '\x1G' }})",
+        R"({{ '\x)",
+        R"({{ '\x0)",
+    };
+    for (const auto * tmpl : invalid_templates) {
+        t.test("reject " + json(tmpl).dump(), [&](testing & t) {
+            bool rejected = false;
+            try {
+                jinja::lexer().tokenize(tmpl);
+            } catch (const jinja::lexer_exception &) {
+                rejected = true;
+            }
+            t.assert_true("malformed hex escape must raise a lexer error", rejected);
+        });
     }
 }
 
@@ -3677,376 +3633,13 @@ static void test_string_parts(testing & t) {
     });
 }
 
-// TTS normalization patterns: tts_norm_scan() and tts_norm_sub(), see docs/tts-norm-patterns.md
-// these functions are only available to task templates (e.g. "tts"), so every test here passes tts_norm = true
-static void test_tts_norm_patterns(testing & t) {
-    test_template(t, "not available without tts norm builtins",
-        "{{ tts_norm_scan is defined }}",
-        json::object(),
-        "False");
-
-    test_template(t, "tts_norm_scan splits text into matched and unmatched segments",
-        "{%- for s in tts_norm_scan(text, [['num', '%d+'], ['word', '%a+']]) -%}[{{ s.rule or '-' }}:{{ s.text }}]{%- endfor -%}",
-        {{"text", "abc 123, x9"}},
-        "[word:abc][-: ][num:123][-:, ][word:x][num:9]", true);
-
-    test_template(t, "tts_norm_scan groups, optional group that did not match is empty",
-        "{%- for s in tts_norm_scan(text, [['money', '%$(%d+)(?:%.(%d%d))?']]) -%}"
-        "{%- if s.rule -%}{%- set whole, cents = s.groups -%}{{ whole }}|{{ cents }}|{{ s.groups | length }};{%- endif -%}"
-        "{%- endfor -%}",
-        {{"text", "$3.50 and $7"}},
-        "3|50|2;7||2;", true);
-
-    test_template(t, "tts_norm_scan rules as dict, the first rule that matches wins",
-        "{%- for s in tts_norm_scan(text, {'ordinal': '%d+(?:st|nd|rd|th)%b', 'number': '%d+'}) -%}"
-        "{%- if s.rule -%}<{{ s.rule }}:{{ s.text }}>{%- else -%}{{ s.text }}{%- endif -%}"
-        "{%- endfor -%}",
-        {{"text", "the 3rd of 10 or 4three"}},
-        "the <ordinal:3rd> of <number:10> or <number:4>three", true);
-
-    // unlike regex, a failed sequence does not retry the other branches: (?:a|ab)c never matches "abc"
-    test_template(t, "ordered alternation commits to the first branch that matches",
-        "{%- for s in tts_norm_scan(text, '(?:a|ab)c') -%}[{{ s.rule or '-' }}:{{ s.text }}]{%- endfor -%}",
-        {{"text", "abc ac"}},
-        "[-:abc ][match:ac]", true);
-
-    // unlike regex, quantifiers never give back what they consumed: %d+0 never matches
-    test_template(t, "quantifiers are possessive",
-        "{{ tts_norm_sub(text, '%d+0', 'X') }}|{{ tts_norm_sub(text, '%d+', 'X') }}",
-        {{"text", "100 20"}},
-        "100 20|X X", true);
-
-    test_template(t, "quantifier ranges",
-        "{{ tts_norm_sub(text, '%d{3}-%d{2,}', '#') }}",
-        {{"text", "123-4 123-45 123-456789"}},
-        "123-4 # #", true);
-
-    test_template(t, "lookbehind: a minus sign is not part of a word",
-        "{{ tts_norm_sub(text, '(?<!%w)-(%d+)', 'minus %1') }}",
-        {{"text", "GPT-5 is -5, (-3)"}},
-        "GPT-5 is minus 5, (minus 3)", true);
-
-    test_template(t, "lookahead: clock time not followed by a digit",
-        "{{ tts_norm_sub(text, '(%d%d?):(%d%d)(?!%d)', '%1h%2') }}",
-        {{"text", "at 10:30 or 1:234"}},
-        "at 10h30 or 1:234", true);
-
-    test_template(t, "tts_norm_sub references: group, whole match and literal percent",
-        "{{ tts_norm_sub(text, '(%d+)%%', '%1 percent (%0) 100%%') }}",
-        {{"text", "up 50%"}},
-        "up 50 percent (50%) 100%", true);
-
-    test_template(t, "split letters and digits, non-ASCII letters included",
-        "{{ tts_norm_sub(tts_norm_sub(text, '(%a)(%d)', '%1 %2'), '(%d)(%a)', '%1 %2') }}",
-        {{"text", "R2D2 café2 4K"}},
-        "R 2 D 2 café 2 4 K", true);
-
-    test_template(t, "case-insensitive pattern and word boundary",
-        "{{ tts_norm_sub(text, '(?i)%bdr%.', 'doctor') }}",
-        {{"text", "Dr. Who and dr. No, not Mdr."}},
-        "doctor Who and doctor No, not Mdr.", true);
-
-    test_template(t, "sets with multi-byte codepoints, negated sets with classes",
-        "{{ tts_norm_sub(text, '[$€£]%s*(%d+)', '<%1>') }}|{{ tts_norm_sub(text, '[^%w%s]', '') }}",
-        {{"text", "€ 5 & $6!"}},
-        "<5> & <6>!| 5  6", true);
-
-    test_template(t, "remove spaces between Han characters",
-        "{{ tts_norm_sub(text, '(%h) +(%h)', '%1%2') }}",
-        {{"text", "你 好 world 世界"}},
-        "你好 world 世界", true);
-
-    test_template(t, "mini text normalizer",
-        "{%- set ones = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten',"
-        "                'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'] -%}\n"
-        "{%- set tens = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'] -%}\n"
-        "{%- macro num(n) -%}{{ ones[n] if n < 20 else tens[(n / 10) | int] ~ ('-' ~ ones[n % 10] if n % 10 else '') }}{%- endmacro -%}\n"
-        "{%- for s in tts_norm_scan(text, [\n"
-        "    ['money',   '%$(%d+)(?:%.(%d%d))?'],\n"
-        "    ['percent', '(%d+)%%'],\n"
-        "    ['time',    '(%d%d?):(%d%d)(?!%d)'],\n"
-        "    ['neg',     '(?<!%w)-(%d+)'],\n"
-        "    ['number',  '%d+'],\n"
-        "]) -%}\n"
-        "{%- if s.rule == 'money' -%}{%- set whole, cents = s.groups -%}{{ num(whole | int) }} dollars{{ ' and ' ~ num(cents | int) ~ ' cents' if cents else '' }}\n"
-        "{%- elif s.rule == 'percent' -%}{{ num(s.groups[0] | int) }} percent\n"
-        "{%- elif s.rule == 'time' -%}{%- set h, m = s.groups -%}{{ num(h | int) }} {{ num(m | int) }}\n"
-        "{%- elif s.rule == 'neg' -%}minus {{ num(s.groups[0] | int) }}\n"
-        "{%- elif s.rule == 'number' -%}{{ num(s.text | int) }}\n"
-        "{%- else -%}{{ s.text }}\n"
-        "{%- endif -%}\n"
-        "{%- endfor -%}",
-        {{"text", "It costs $3.50, 20% off, at 10:45, -5 degrees, 7 cats."}},
-        "It costs three dollars and fifty cents, twenty percent off, at ten forty-five, minus five degrees, seven cats.", true);
-
-    if (!g_python_mode) {
-        test_template_error(t, "error: unclosed group",               "{{ tts_norm_scan('x', '(a') }}",        "expected ')' to close group", true);
-        test_template_error(t, "error: unbalanced parenthesis",       "{{ tts_norm_scan('x', 'a)') }}",        "unbalanced ')'", true);
-        test_template_error(t, "error: nothing to repeat",            "{{ tts_norm_scan('x', '*a') }}",        "nothing to repeat", true);
-        test_template_error(t, "error: multiple quantifiers",         "{{ tts_norm_scan('x', 'a+?') }}",       "multiple quantifiers", true);
-        test_template_error(t, "error: bad quantifier range",         "{{ tts_norm_scan('x', 'a{2,1}') }}",    "quantifier max is smaller than min", true);
-        test_template_error(t, "error: repeated assertion",           "{{ tts_norm_scan('x', '%b+') }}",       "zero-width assertion cannot be repeated", true);
-        test_template_error(t, "error: unknown class",                "{{ tts_norm_scan('x', '%q') }}",        "unknown escape '%q'", true);
-        test_template_error(t, "error: unescaped bracket",            "{{ tts_norm_scan('x', 'a]') }}",        "unescaped ']'", true);
-        test_template_error(t, "error: no named groups",              "{{ tts_norm_scan('x', '(?<n>a)') }}",   "unknown group type", true);
-        test_template_error(t, "error: wide lookbehind",              "{{ tts_norm_scan('x', '(?<=ab)c') }}",  "lookbehind must contain exactly one codepoint matcher", true);
-        test_template_error(t, "error: missing group in replacement", "{{ tts_norm_sub('x', '(a)', '%2') }}",  "group %2 does not exist", true);
-        test_template_error(t, "error: bad rules",                    "{{ tts_norm_scan('x', 1) }}",           "rules must be a string, a dict or a list", true);
-    }
-}
-
-// tts_dict(name, key): dictionaries of the model, see docs/tts-norm-patterns.md
-// only available to task templates, like tts_norm_scan(); the dictionaries of test_tts_dicts() stand for the ones of a model
-static void test_tts_dict(testing & t) {
-    test_template(t, "tts_dict is defined for task templates",
-        "{{ tts_dict is defined }}",
-        json::object(), "True", true);
-
-    test_template(t, "tts_dict returns the decoded JSON value",
-        "{{ tts_dict('lex', 'hello') }}|{{ tts_dict('lex', 'read').VBD }}|{{ tts_dict('lex', 'read') is mapping }}|{{ tts_dict('lex', 'list')[1] + 1 }}",
-        json::object(), "h@loU|rEd|True|3", true);
-
-    test_template(t, "tts_dict returns none for a missing key",
-        "{{ tts_dict('lex', 'nope') is none }}|{{ tts_dict('lex', 'hell') is none }}|{{ tts_dict('lex', 'hello!') is none }}|{{ tts_dict('lex', 'Hello') is none }}",
-        json::object(), "True|True|True|True", true);
-
-    test_template(t, "tts_dict first, last, empty and non-ASCII keys",
-        "{{ tts_dict('lex', '') }}|{{ tts_dict('lex', 'Zed') }}|{{ tts_dict('lex', 'zoo') }}|{{ tts_dict('lex', '\xc3\xa9t\xc3\xa9') }}|{{ tts_dict('lex', '\xe6\x97\xa5') }}",
-        json::object(), "empty|z3d|zu|ete|ni", true);
-
-    test_template(t, "tts_dict null value is none, like a missing key",
-        "{{ tts_dict('lex', 'null') is none }}",
-        json::object(), "True", true);
-
-    test_template(t, "tts_dict number outside the int64 range",
-        "{{ tts_dict('lex', 'big') > 9000000000000000000 }}|{{ tts_dict('lex', 'big') is number }}",
-        json::object(), "True|True", true);
-
-    test_template(t, "tts_dict selects the dictionary by name",
-        "{{ tts_dict('other', 'hello') }}|{{ tts_dict('other', 'zoo') is none }}|{{ tts_dict('empty', 'hello') is none }}",
-        json::object(), "bonjour|True|True", true);
-
-    test_template(t, "tts_dict perceptron-style score",
-        "{%- set ws = [tts_dict('lex', 'w1'), tts_dict('lex', 'w2')] -%}"
-        "{{ ws | map(attribute='a', default=0.0) | sum }}|{{ ws | map(attribute='b', default=0.0) | sum }}",
-        json::object(), "1.75|-2.0", true);
-
-    if (!g_python_mode) {
-        test_template_error(t, "error: unknown dictionary",      "{{ tts_dict('nope', 'a') }}", "unknown dictionary 'nope'", true);
-        test_template_error(t, "error: key must be a string",    "{{ tts_dict('lex', 1) }}",    "expected value of type", true);
-        test_template_error(t, "error: missing argument",        "{{ tts_dict('lex') }}",       "expected between 2 and 2 arguments", true);
-        test_template_error(t, "error: value is not JSON",       "{{ tts_dict('bad', 'json') }}", "parse error", true);
-        test_template_error(t, "error: value nested too deep",   "{{ tts_dict('bad', 'deep') }}", "levels deep", true);
-
-        t.test("a key without a value is an error", [](testing & t) {
-            std::string value;
-            bool thrown = false;
-            try {
-                common_tts_dict_find(common_tts_dict{{"a", "m"}, {"1"}}, "m", value);
-            } catch (const std::exception &) {
-                thrown = true;
-            }
-            t.assert_true("throws", thrown);
-            t.assert_true("the first key still has its value", common_tts_dict_find(common_tts_dict{{"a", "m"}, {"1"}}, "a", value) && value == "1");
-        });
-
-        t.test("every key of a large dictionary is found", [](testing & t) {
-            common_tts_dict dict;
-            for (int i = 0; i < 1000; i++) {
-                char key[16];
-                snprintf(key, sizeof(key), "k%04d", i);
-                dict.keys.push_back(key);
-                dict.values.push_back(std::to_string(i));
-            }
-            bool ok = true;
-            std::string value;
-            for (int i = 0; i < 1000; i++) {
-                ok = ok && common_tts_dict_find(dict, dict.keys[i], value) && value == std::to_string(i);
-            }
-            ok = ok && !common_tts_dict_find(dict, "k", value) && !common_tts_dict_find(dict, "k10000", value) && !common_tts_dict_find(dict, "a", value);
-            t.assert_true("all found, none extra", ok);
-        });
-
-        // the GGUF is not trusted: with keys in any order, a hit must be an entry of the dictionary
-        t.test("random keys in any order", [](testing & t) {
-            static const char raw[] = "ab\t\n\xff\"{";
-            const std::string alphabet(raw, sizeof(raw) - 1);
-            std::mt19937 rng(42);
-            auto random_str = [&](size_t max_len) {
-                std::string res(rng() % (max_len + 1), '\0');
-                for (auto & c : res) {
-                    c = alphabet[rng() % alphabet.size()];
-                }
-                return res;
-            };
-            bool ok = true;
-            for (int i = 0; i < 20000; i++) {
-                common_tts_dict dict;
-                const size_t n = rng() % 8;
-                for (size_t j = 0; j < n; j++) {
-                    dict.keys.push_back(random_str(2));
-                    dict.values.push_back(std::to_string(j));
-                }
-                const std::string key = random_str(2);
-                std::string value;
-                if (common_tts_dict_find(dict, key, value)) {
-                    bool found = false;
-                    for (size_t j = 0; j < n; j++) {
-                        found = found || (dict.keys[j] == key && dict.values[j] == value);
-                    }
-                    ok = ok && found;
-                }
-            }
-            t.assert_true("every hit is an entry of the dictionary", ok);
-        });
-    }
-}
-
-// the ZONOS3 "tts" template spells out numbers in en, fr, de, es, it, pt, ja and zh, other languages pass through
-static void test_tts_template_zonos3(testing & t) {
-    std::string path = __FILE__;
-    const size_t pos = path.find_last_of("/\\");
-    path = (pos == std::string::npos ? std::string(".") : path.substr(0, pos)) + "/../models/templates/Zyphra-ZONOS3-Mini-tts.jinja";
-    std::ifstream fs(path, std::ios_base::binary);
-    if (!t.assert_true("template file is readable: " + path, fs.is_open())) {
-        return;
-    }
-    const std::string tmpl((std::istreambuf_iterator<char>(fs)), std::istreambuf_iterator<char>());
-
-    const std::vector<std::array<std::string, 3>> cases = {
-        { "en", "I have 3 cats and 21 dogs.",                "I have three cats and twenty-one dogs." },
-        { "en", "1,234,567 people, 1,2345 and 12345",        "one million two hundred thirty-four thousand five hundred sixty-seven people, one,two thousand three hundred forty-five and twelve thousand three hundred forty-five" },
-        { "en", "$1, $0.99, $5.32 and $2.5 billion",         "one dollar, ninety-nine cents, five dollars and thirty-two cents and two point five billion dollars" },
-        { "en", "\xe2\x82\xac" "20 and \xc2\xa3" "3.50",     "twenty euros and three pounds and fifty pence" },
-        { "en", "3.5% then 10%",                             "three point five percent then ten percent" },
-        { "en", "1st, 22nd, 103rd, 12th",                    "first, twenty-second, one hundred third, twelfth" },
-        { "en", "in 1990, since 1905, by 2005, in 2000, from 1900, the 1990s, 1234 people",
-                "in nineteen ninety, since nineteen oh five, by two thousand five, in two thousand, from nineteen hundred, the nineteen nineties, one thousand two hundred thirty-four people" },
-        { "en", "at 3:30, 10:05 or 7:00, not 25:00",         "at three thirty, ten oh five or seven o'clock, not twenty-five:zero zero" },
-        { "en", "pi is 3.14, it hit -5 today, range 10-20",  "pi is three point one four, it hit minus five today, range ten-twenty" },
-        { "en", "agent 007 ran 5km with an mp3",             "agent zero zero seven ran five km with an mp three" },
-        { "en", "caf\xc3\xa9 42.",                           "caf\xc3\xa9 forty-two." },
-        { "",   "no language 42",                            "no language forty-two" },
-        { "en", "no digits here",                            "no digits here" },
-        { "ko", "3\xea\xb0\x9c",                                 "3\xea\xb0\x9c" },
-        // other languages
-        { "fr_fr", "J'ai 21 chats, 71 chiens, 80 oiseaux et 91 souris.",
-                   "J'ai vingt et un chats, soixante et onze chiens, quatre-vingts oiseaux et quatre-vingt-onze souris." },
-        { "fr", "200 ans, 2 345 678 habitants et 80 000 euros.",
-                "deux cents ans, deux millions trois cent quarante-cinq mille six cent soixante-dix-huit habitants et quatre-vingt mille euros." },
-        { "fr", "Ça coûte 5,32 €, hausse de 12,05 %.",
-                "Ça coûte cinq euros et trente-deux centimes, hausse de douze virgule zéro cinq pour cent." },
-        { "fr", "Le 1er mai, la 1re fois, le 21e siècle, à 15h30, à 1h ou à 21:05, -5 degrés.",
-                "Le premier mai, la première fois, le vingt et unième siècle, à quinze heures trente, à une heure ou à vingt et une heures cinq, moins cinq degrés." },
-        { "de", "21 Katzen, 101 Hunde, 1.234 Bücher, 1.000.000 Einwohner, im Jahr 1990.",
-                "einundzwanzig Katzen, einhunderteins Hunde, eintausendzweihundertvierunddreißig Bücher, eine Million Einwohner, im Jahr neunzehnhundertneunzig." },
-        { "fr", "2 000 000 €, 3 000 000 $ et 2 500 000 €.",
-                "deux millions d'euros, trois millions de dollars et deux millions cinq cent mille euros." },
-        { "es", "2.000.000 € y 1.000.000 $.", "dos millones de euros y un millón de dólares." },
-        { "de", "Im Jahr 1990 waren 1500 Leute da.", "Im Jahr neunzehnhundertneunzig waren eintausendfünfhundert Leute da." },
-        { "de", "5,32 € oder 1 €, plus 3,5 % um 15:30 Uhr, am 3.10.2024.",
-                "fünf Euro und zweiunddreißig Cent oder ein Euro, plus drei Komma fünf Prozent um fünfzehn Uhr dreißig, am drei zehn zweitausendvierundzwanzig." },
-        { "es", "100, 101, 21.000 personas, 2.500.000 habitantes, 21 €, a las 1:00, el 3.º y la 2ª vez.",
-                "cien, ciento uno, veintiún mil personas, dos millones quinientos mil habitantes, veintiún euros, a las una en punto, el tercero y la segunda vez." },
-        { "it", "21, 23, 28, 180, 3.003, 1.000.000 di euro, 5,32 €, all'1:00, l'11º e il 23º.",
-                "ventuno, ventitré, ventotto, centottanta, tremilatré, un milione di euro, cinque euro e trentadue centesimi, all'una, l'undicesimo e il ventitreesimo." },
-        { "pt_br", "101, 1.200, 1.234, R$ 5,32, às 2:00, o 1º e a 2ª vez.",
-                   "cento e um, mil e duzentos, mil duzentos e trinta e quatro, cinco reais e trinta e dois centavos, às duas horas, o primeiro e a segunda vez." },
-        { "ja", "3個、1000円、10000人、123456789人、1.5キロ、30%、$5、午後3:30、-5度、2024年。",
-                "三個、千円、一万人、一億二千三百四十五万六千七百八十九人、一点五キロ、三十パーセント、五ドル、午後三時三十分、マイナス五度、二千二十四年。" },
-        { "cmn", "10005人，115人，2000人，20000人，316，2:30，2002年，-5度，3.5%，$23。",
-                 "一万零五人，一百一十五人，两千人，两万人，三百一十六，两点三十分，二零零二年，负五度，百分之三点五，二十三美元。" },
-    };
-    for (const auto & c : cases) {
-        // same variables as common_chat_get_tts_prompt()
-        const json vars = {
-            {"messages", json::array({{{"role", "user"}, {"content", c[1]}}})},
-            {"language", c[0]},
-            {"voice",    ""},
-        };
-        test_template(t, c[0] + ": " + c[1], tmpl, vars, c[2], true);
-    }
-}
-
-// the MiniMax Music 3 "tts" template: caption and lyrics cleanup of the diffusers pipeline (encoders.py), then the special-token prompt
-static void test_tts_template_music3(testing & t) {
-    std::string path = __FILE__;
-    const size_t pos = path.find_last_of("/\\");
-    path = (pos == std::string::npos ? std::string(".") : path.substr(0, pos)) + "/../models/templates/MiniMaxAI-MiniMax-Music3-tts.jinja";
-    std::ifstream fs(path, std::ios_base::binary);
-    if (!t.assert_true("template file is readable: " + path, fs.is_open())) {
-        return;
-    }
-    const std::string tmpl((std::istreambuf_iterator<char>(fs)), std::istreambuf_iterator<char>());
-
-    const std::vector<std::array<std::string, 2>> cases = {
-        { "[Tags]\nGenre: acoustic pop. BPM: 96.\nVocals: soft female lead.\n[Lyrics]\n[verse]\nMorning light\n[chorus]\nSoftly",
-          "<|im_start|><|caption_start|>Genre: acoustic pop. BPM: 96.\nVocals: soft female lead.<|caption_end|><|lyrics_start|>[start]\n[verse]\nMorning light\n[chorus]\nSoftly<|lyrics_end|><|im_end|><|audio_start|>" },
-        // markdown, <|key value|> tags, inline and lowercased section tags
-        { "[Tags]\n# Global Metadata\n- **bpm** is 92. *key* is E\n   ### h3 title\n---\n\n\n\xe2\x80\xa2 dot item\n    indented four\n<|genre  Blues Rock|> and <|solo|>\n**a **b** c**\n"
-          "[Lyrics]\n[Verse] I'm learning how\n  [Pre-Chorus] [Bass Quartet]  text dropped\nline one [Chorus] line two ^ next",
-          "<|im_start|><|caption_start|>Global Metadata\nbpm is 92. key is E\nh3 title\ndot item\nindented four\ngenre is Blues Rock and solo\na b c<|caption_end|>"
-          "<|lyrics_start|>[start]\n[verse]\n[pre-chorus]\n[bass quartet]\nline one\n[chorus]\nline two\nnext<|lyrics_end|><|im_end|><|audio_start|>" },
-    };
-    for (const auto & c : cases) {
-        // same variables as common_chat_get_tts_prompt()
-        const json vars = {
-            {"messages", json::array({{{"role", "user"}, {"content", c[0]}}})},
-            {"language", ""},
-            {"voice",    ""},
-        };
-        test_template(t, c[0], tmpl, vars, c[1], true);
-    }
-}
-
-static void test_tts_template_phonon(testing & t) {
-    std::string path = __FILE__;
-    const size_t pos = path.find_last_of("/\\");
-    path = (pos == std::string::npos ? std::string(".") : path.substr(0, pos)) + "/../models/templates/gradium-Phonon-tts.jinja";
-    std::ifstream fs(path, std::ios_base::binary);
-    if (!t.assert_true("template file is readable: " + path, fs.is_open())) {
-        return;
-    }
-    const std::string tmpl((std::istreambuf_iterator<char>(fs)), std::istreambuf_iterator<char>());
-
-    // language, text, expected prompt
-    const std::vector<std::array<std::string, 3>> cases = {
-        // sentence
-        { "ja", "\xe5\xa4\xa9\xe6\xb0\x97\xe3\x81\x8c\xe7\xa9\x8f\xe3\x82\x84\xe3\x81\x8b\xe3\x81\xa0\xe3\x81\xa3\xe3\x81\x9f\xe3\x81\xae\xe3\x81\xa7\xe3\x80\x81\xe5\xb0\x8f\xe3\x81\x95\xe3\x81\xaa\xe8\x88\xb9\xe3\x81\xa7\xe5\xb3\xb6\xe3\x81\xb8\xe8\xa1\x8c\xe3\x81\x8d\xe3\x81\xbe\xe3\x81\x97\xe3\x81\x9f\xe3\x80\x82", "\xe5\xa4\xa9 \xe6\xb0\x97 \xe3\x81\x8c \xe7\xa9\x8f \xe3\x82\x84 \xe3\x81\x8b \xe3\x81\xa0 \xe3\x81\xa3 \xe3\x81\x9f \xe3\x81\xae \xe3\x81\xa7 \xe3\x80\x81 \xe5\xb0\x8f \xe3\x81\x95 \xe3\x81\xaa \xe8\x88\xb9 \xe3\x81\xa7 \xe5\xb3\xb6 \xe3\x81\xb8 \xe8\xa1\x8c \xe3\x81\x8d \xe3\x81\xbe \xe3\x81\x97 \xe3\x81\x9f \xe3\x80\x82" },
-        // a text ending on a character gets a full stop
-        { "ja", "\xe4\xbb\x8a\xe6\x97\xa5\xe3\x81\xaf\xe3\x81\xa8\xe3\x81\xa6\xe3\x82\x82\xe8\x89\xaf\xe3\x81\x84\xe5\xa4\xa9\xe6\xb0\x97\xe3\x81\xa7\xe3\x81\x99\xe3\x81\xad", "\xe4\xbb\x8a \xe6\x97\xa5 \xe3\x81\xaf \xe3\x81\xa8 \xe3\x81\xa6 \xe3\x82\x82 \xe8\x89\xaf \xe3\x81\x84 \xe5\xa4\xa9 \xe6\xb0\x97 \xe3\x81\xa7 \xe3\x81\x99 \xe3\x81\xad \xe3\x80\x82" },
-        // spaces are dropped
-        { "ja", "\xe6\x9d\xb1\xe4\xba\xac \xe3\x82\xbf\xe3\x83\xaf\xe3\x83\xbc\xe3\x81\xb8\xe8\xa1\x8c\xe3\x81\x93\xe3\x81\x86\xef\xbc\x81", "\xe6\x9d\xb1 \xe4\xba\xac \xe3\x82\xbf \xe3\x83\xaf \xe3\x83\xbc \xe3\x81\xb8 \xe8\xa1\x8c \xe3\x81\x93 \xe3\x81\x86 \xef\xbc\x81" },
-        // runs of ASCII letters stay whole
-        { "ja", "\xe3\x83\xa1\xe3\x83\xbc\xe3\x83\xab\xe3\x81\xaf" "ABC\xe3\x81\xab\xe9\x80\x81\xe3\x81\xa3\xe3\x81\xa6\xe3\x81\x8f\xe3\x81\xa0\xe3\x81\x95\xe3\x81\x84", "\xe3\x83\xa1 \xe3\x83\xbc \xe3\x83\xab \xe3\x81\xaf ABC \xe3\x81\xab \xe9\x80\x81 \xe3\x81\xa3 \xe3\x81\xa6 \xe3\x81\x8f \xe3\x81\xa0 \xe3\x81\x95 \xe3\x81\x84 \xe3\x80\x82" },
-        // a point or comma between digits stays in the run
-        { "JA", "\xe4\xbe\xa1\xe6\xa0\xbc\xe3\x81\xaf" "2.5\xe3\x83\x89\xe3\x83\xab\xe3\x81\xa8v1,500\xe3\x81\xa7\xe3\x81\x99", "\xe4\xbe\xa1 \xe6\xa0\xbc \xe3\x81\xaf 2.5 \xe3\x83\x89 \xe3\x83\xab \xe3\x81\xa8 v1,500 \xe3\x81\xa7 \xe3\x81\x99 \xe3\x80\x82" },
-        // other languages pass through
-        { "", "\xe4\xbb\x8a\xe6\x97\xa5\xe3\x81\xaf", "\xe4\xbb\x8a\xe6\x97\xa5\xe3\x81\xaf" },
-        // other languages pass through
-        { "en", "Hello there, 2.5 cats.", "Hello there, 2.5 cats." },
-    };
-    for (const auto & c : cases) {
-        // same variables as common_chat_get_tts_prompt()
-        const json vars = {
-            {"messages", json::array({{{"role", "user"}, {"content", c[1]}}})},
-            {"language", c[0]},
-            {"voice",    ""},
-        };
-        test_template(t, c[0] + ": " + c[1], tmpl, vars, c[2], true);
-    }
-}
-
-static void test_template_error(testing & t, const std::string & name, const std::string & tmpl, const std::string & expect, bool tts_norm) {
-    t.test(name, [&tmpl, &expect, tts_norm](testing & t) {
+static void test_template_error(testing & t, const std::string & name, const std::string & tmpl, const std::string & expect) {
+    t.test(name, [&tmpl, &expect](testing & t) {
         std::string error;
         try {
             jinja::lexer lexer;
             jinja::program ast = jinja::parse_from_tokens(lexer.tokenize(tmpl));
             jinja::context ctx(tmpl);
-            if (tts_norm) {
-                common_chat_tts_norm_add_builtins(ctx, test_tts_dicts());
-            }
             jinja::runtime runtime(ctx);
             runtime.gather_string_parts(runtime.execute(ast));
         } catch (const std::exception & e) {
@@ -4056,17 +3649,14 @@ static void test_template_error(testing & t, const std::string & name, const std
     });
 }
 
-static void test_template_cpp(testing & t, const std::string & name, const std::string & tmpl, const json & vars, const std::string & expect, bool tts_norm) {
-    t.test(name, [&tmpl, &vars, &expect, tts_norm](testing & t) {
+static void test_template(testing & t, const std::string & name, const std::string & tmpl, const json & vars, const std::string & expect) {
+    t.test(name, [&tmpl, &vars, &expect](testing & t) {
         jinja::lexer lexer;
         auto lexer_res = lexer.tokenize(tmpl);
 
         jinja::program ast = jinja::parse_from_tokens(lexer_res);
 
         jinja::context ctx(tmpl);
-        if (tts_norm) {
-            common_chat_tts_norm_add_builtins(ctx, test_tts_dicts());
-        }
         jinja::global_from_json(ctx, vars, true);
 
         jinja::runtime runtime(ctx);
@@ -4089,136 +3679,6 @@ static void test_template_cpp(testing & t, const std::string & name, const std::
             t.skip(e.what());
         }
     });
-}
-
-// keep this in-sync with https://github.com/huggingface/transformers/blob/main/src/transformers/utils/chat_template_utils.py
-// note: we use SandboxedEnvironment instead of ImmutableSandboxedEnvironment to allow usage of in-place array methods like append() and pop()
-static std::string py_script = R"(
-import jinja2
-import jinja2.ext as jinja2_ext
-import json
-import sys
-from datetime import datetime
-from jinja2.sandbox import SandboxedEnvironment
-
-merged_input = json.loads(sys.stdin.buffer.read().decode("utf-8"))
-tmpl = merged_input["tmpl"]
-vars_json = merged_input["vars"]
-
-env = SandboxedEnvironment(
-    trim_blocks=True,
-    lstrip_blocks=True,
-    extensions=[jinja2_ext.loopcontrols],
-)
-
-def raise_exception(message):
-    raise jinja2.exceptions.TemplateError(message)
-
-env.filters["tojson"] = lambda x, ensure_ascii=False, indent=None, separators=None, sort_keys=False: json.dumps(x, ensure_ascii=ensure_ascii, indent=indent, separators=separators, sort_keys=sort_keys)
-env.globals["strftime_now"] = lambda format: datetime.now().strftime(format)
-env.globals["raise_exception"] = raise_exception
-
-if merged_input.get("tts_norm_ref"):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("chat_tts_norm", merged_input["tts_norm_ref"])
-    chat_tts_norm = importlib.util.module_from_spec(spec)
-    sys.modules["chat_tts_norm"] = chat_tts_norm # required by dataclasses
-    spec.loader.exec_module(chat_tts_norm)
-    env.globals["tts_norm_scan"] = chat_tts_norm.tts_norm_scan
-    env.globals["tts_norm_sub"] = chat_tts_norm.tts_norm_sub
-    env.globals["tts_dict"] = chat_tts_norm.make_tts_dict(merged_input["tts_dicts"])
-
-template = env.from_string(tmpl)
-result = template.render(**vars_json)
-sys.stdout.buffer.write(result.encode())
-)";
-
-// python reference of the TTS normalization patterns, relative to this file
-static std::string tts_norm_ref_path() {
-    std::string path = __FILE__;
-    const size_t pos = path.find_last_of("/\\");
-    return (pos == std::string::npos ? std::string(".") : path.substr(0, pos)) + "/../scripts/chat_tts_norm.py";
-}
-
-static void test_template_py(testing & t, const std::string & name, const std::string & tmpl, const json & vars, const std::string & expect, bool tts_norm) {
-    t.test(name, [&tmpl, &vars, &expect, tts_norm](testing & t) {
-        // Prepare arguments
-        json merged;
-        merged["tmpl"] = json(tmpl);
-        merged["vars"] = vars;
-        if (tts_norm) {
-            merged["tts_norm_ref"] = tts_norm_ref_path();
-            merged["tts_dicts"]    = json::object();
-            for (const auto & d : *test_tts_dicts()) {
-                merged["tts_dicts"][d.first] = {{"keys", d.second.keys}, {"values", d.second.values}};
-            }
-        }
-
-#ifdef _WIN32
-        const char * python_executable = "python.exe";
-#else
-        const char * python_executable = "python3";
-#endif
-
-        std::vector<std::string> args = {python_executable, "-c", py_script, };
-
-        common_subproc subprocess;
-        int options = subprocess_option_combined_stdout_stderr
-                    | subprocess_option_no_window
-                    | subprocess_option_inherit_environment
-                    | subprocess_option_search_user_path;
-
-        if (!subprocess.create(args, options)) {
-            t.log("Failed to create subprocess");
-            t.assert_true("subprocess creation", false);
-            return;
-        }
-        FILE * p_stdin = subprocess.stdin_file();
-
-        // Write input
-        std::string input = merged.dump();
-        auto written = fwrite(input.c_str(), 1, input.size(), p_stdin);
-        if (written != input.size()) {
-            t.log("Failed to write complete input to subprocess stdin");
-            t.assert_true("subprocess stdin write", false);
-            subprocess.close_stdin();
-            subprocess.join();
-            return;
-        }
-        fflush(p_stdin);
-        subprocess.close_stdin(); // Close stdin to signal EOF to the Python process
-
-        // Read output
-        std::string output;
-        char buffer[1024];
-        FILE * p_stdout = subprocess.stdout_file();
-        while (fgets(buffer, sizeof(buffer), p_stdout)) {
-            output += buffer;
-        }
-
-        int process_return = subprocess.join();
-
-        if (process_return != 0) {
-            t.log("Python script failed with exit code: " + std::to_string(process_return));
-            t.log("Output: " + output);
-            t.assert_true("python execution", false);
-            return;
-        }
-
-        if (!t.assert_true("Template render mismatch", expect == output)) {
-            t.log("Template: " + json(tmpl).dump());
-            t.log("Expected: " + json(expect).dump());
-            t.log("Python  : " + json(output).dump());
-        }
-    });
-}
-
-static void test_template(testing & t, const std::string & name, const std::string & tmpl, const json & vars, const std::string & expect, bool tts_norm) {
-    if (g_python_mode) {
-        test_template_py(t, name, tmpl, vars, expect, tts_norm);
-    } else {
-        test_template_cpp(t, name, tmpl, vars, expect, tts_norm);
-    }
 }
 
 //

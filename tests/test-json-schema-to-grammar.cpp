@@ -1616,7 +1616,7 @@ static void test_all(const std::string & title, std::function<void(const TestCas
 int main() {
     test_all("JSON schema conversion", [](const TestCase & tc) {
         try {
-            tc.verify(json_schema_to_grammar(common_json::parse(tc.schema), true));
+            tc.verify(json_schema_to_grammar(common_json::parse(tc.schema)));
             tc.verify_status(SUCCESS);
         } catch (const std::invalid_argument & ex) {
             fprintf(stderr, "Error: %s\n", ex.what());
@@ -1637,7 +1637,7 @@ int main() {
                 }
             }
         })""");
-        assert(json_schema_to_grammar(common_chat_schema_from_json(schema)) == json_schema_to_grammar(schema, true));
+        assert(json_schema_to_grammar(common_chat_schema_from_json(schema)) == json_schema_to_grammar(schema));
     }
 
     // a property node carries its $ref target, so its grammar names the ref rule
