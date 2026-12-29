@@ -1,6 +1,6 @@
 #include "ggml.h"
 #include "ggml-backend.h"
-#include "../ggml/src/ggml-impl.h"
+#include "../ggml/src/core/ggml-impl.h"
 #include "gguf.h"
 
 #include <algorithm>

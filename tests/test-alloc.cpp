@@ -1,7 +1,7 @@
 #include "ggml-alloc.h"
-#include "../ggml/src/ggml-backend-impl.h"
+#include "../ggml/src/core/ggml-backend-impl.h"
 #include "ggml-cpp.h"
-#include "../ggml/src/ggml-impl.h"
+#include "../ggml/src/core/ggml-impl.h"
 #include "ggml.h"
 
 #include <algorithm>

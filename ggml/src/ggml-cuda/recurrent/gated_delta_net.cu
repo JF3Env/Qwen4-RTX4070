@@ -1,11 +1,11 @@
 #include "gated_delta_net.cuh"
 #include "gated-delta-net-mma.cuh"
-#include "ggml-cuda/common-context.cuh"
-#include "ggml-cuda/common-launch.cuh"
-#include "ggml-cuda/common-reduce.cuh"
-#include "ggml-cuda/common-fastdiv.cuh"
-#include "ggml-cuda/convert.cuh"
-#include "ggml-cuda/norm.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
+#include "common-fastdiv.cuh"
+#include "convert.cuh"
+#include "norm.cuh"
 
 #include <cstdint>
 #include <cstring>

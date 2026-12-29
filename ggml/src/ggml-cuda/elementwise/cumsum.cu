@@ -1,8 +1,8 @@
 #include <algorithm>
 #include "cumsum.cuh"
 #include "convert.cuh"
-#include "ggml-cuda/common-context.cuh"
-#include "ggml-cuda/common-reduce.cuh"
+#include "common-context.cuh"
+#include "common-reduce.cuh"
 #include "ggml.h"
 
 #ifdef GGML_CUDA_USE_CUB

@@ -5,8 +5,8 @@
 #include "ggml-cpu.h"
 #include "simd-mappings.h"
 
-#include "../../quants.h"
-#include "../../ggml-cpu-impl.h"
+#include "quants.h"
+#include "ggml-cpu-impl.h"
 
 #include <math.h>
 #include <string.h>

@@ -1,6 +1,6 @@
-#include "ggml-cuda/common-context.cuh"
-#include "ggml-cuda/common-launch.cuh"
-#include "ggml-cuda/common-reduce.cuh"
+#include "common-context.cuh"
+#include "common-launch.cuh"
+#include "common-reduce.cuh"
 #include "ggml.h"
 #include "topk-moe.cuh"
 

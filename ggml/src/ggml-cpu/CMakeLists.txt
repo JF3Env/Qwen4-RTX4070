@@ -8,30 +8,45 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
     ggml_add_backend_library(${GGML_CPU_NAME})
 
     list (APPEND GGML_CPU_SOURCES
-        ggml-cpu/ggml-cpu.c
-        ggml-cpu/ggml-cpu.cpp
-        ggml-cpu/quants.c
-        ggml-cpu/quants.h
+        ggml-cpu/runtime/ggml-cpu.c
+        ggml-cpu/runtime/ggml-cpu.cpp
+        ggml-cpu/runtime/ggml-cpu-impl.h
+        ggml-cpu/runtime/simd-mappings.h
+        ggml-cpu/runtime/common.h
+        ggml-cpu/ops/ops.h
+        ggml-cpu/ops/ops.cpp
+        ggml-cpu/ops/binary-ops.h
+        ggml-cpu/ops/binary-ops.cpp
+        ggml-cpu/ops/unary-ops.h
+        ggml-cpu/ops/unary-ops.cpp
+        ggml-cpu/ops/vec.h
+        ggml-cpu/ops/vec.cpp
+        ggml-cpu/ops/simd-gemm.h
+        ggml-cpu/quants/quants.h
+        ggml-cpu/quants/quants.c
+        ggml-cpu/quants/x86-quants.c
         ggml-cpu/tiled/tiled.cpp
         ggml-cpu/tiled/tiled.h
         ggml-cpu/tiled/tiled-kernel.cpp
         ggml-cpu/tiled/tiled-kernel.h
-        ggml-cpu/ggml-cpu-impl.h
-        ggml-cpu/common.h
-        ggml-cpu/binary-ops.h
-        ggml-cpu/binary-ops.cpp
-        ggml-cpu/unary-ops.h
-        ggml-cpu/unary-ops.cpp
-        ggml-cpu/simd-mappings.h
-        ggml-cpu/vec.h
-        ggml-cpu/vec.cpp
-        ggml-cpu/ops.h
-        ggml-cpu/ops.cpp
-        ggml-cpu/arch/x86/quants.c
+        ggml-cpu/moe-fast/moe-fast-x86.h
+        ggml-cpu/moe-fast/moe-fast-common.h
+        ggml-cpu/moe-fast/moe-fast-q4k-asm.h
+        ggml-cpu/moe-fast/moe-fast-q5k-asm.h
+        ggml-cpu/moe-fast/moe-fast-q6k-asm.h
+        ggml-cpu/moe-fast/moe-fast-reduce-asm.h
     )
 
     target_compile_features(${GGML_CPU_NAME} PRIVATE c_std_11 cxx_std_17)
-    target_include_directories(${GGML_CPU_NAME} PRIVATE . ggml-cpu)
+    target_include_directories(${GGML_CPU_NAME} PRIVATE
+        core
+        ggml-cpu
+        ggml-cpu/runtime
+        ggml-cpu/ops
+        ggml-cpu/quants
+        ggml-cpu/tiled
+        ggml-cpu/moe-fast
+    )
 
     if (GGML_OPENMP_ENABLED)
         target_compile_definitions(${GGML_CPU_NAME} PRIVATE GGML_USE_OPENMP)

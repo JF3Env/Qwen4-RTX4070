@@ -157,24 +157,24 @@ add_library(ggml-base
             ../include/ggml-backend.h
             ../include/ggml-cpp.h
             ../include/gguf.h
-            ggml.c
-            ggml.cpp
-            ggml-alloc.c
-            ggml-backend.cpp
-            ggml-threading.cpp
-            ggml-threading.h
-            ggml-quants.c
-            ggml-quants.h
-            gguf.cpp)
+            core/ggml.c
+            core/ggml.cpp
+            core/ggml-alloc.c
+            core/ggml-backend.cpp
+            core/ggml-threading.cpp
+            core/ggml-threading.h
+            core/ggml-quants.c
+            core/ggml-quants.h
+            core/gguf.cpp)
 
 set_target_properties(ggml-base PROPERTIES
     VERSION ${GGML_VERSION}
     SOVERSION ${GGML_VERSION_MAJOR}
 )
 
-configure_file(ggml-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/ggml-version.h @ONLY)
+configure_file(core/ggml-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/ggml-version.h @ONLY)
 
-target_include_directories(ggml-base PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(ggml-base PRIVATE core ${CMAKE_CURRENT_BINARY_DIR})
 
 if (GGML_SCHED_NO_REALLOC)
     target_compile_definitions(ggml-base PUBLIC GGML_SCHED_NO_REALLOC)
@@ -200,7 +200,7 @@ if (GGML_OPENMP_ENABLED)
 endif()
 
 add_library(ggml
-            ggml-backend-reg.cpp)
+            core/ggml-backend-reg.cpp)
 add_library(ggml::ggml ALIAS ggml)
 
 set_target_properties(ggml PROPERTIES
@@ -208,6 +208,7 @@ set_target_properties(ggml PROPERTIES
     SOVERSION ${GGML_VERSION_MAJOR}
 )
 
+target_include_directories(ggml PRIVATE core)
 target_link_libraries(ggml PUBLIC ggml-base)
 
 function(ggml_add_backend_library backend)
@@ -216,7 +217,7 @@ function(ggml_add_backend_library backend)
     install(TARGETS ${backend} LIBRARY)
 
     target_link_libraries(${backend} PRIVATE ggml-base)
-    target_include_directories(${backend} PRIVATE ..)
+    target_include_directories(${backend} PRIVATE ${CMAKE_CURRENT_FUNCTION_LIST_DIR} ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/core)
 
     if (${BUILD_SHARED_LIBS})
         target_compile_definitions(${backend} PRIVATE GGML_BACKEND_BUILD)

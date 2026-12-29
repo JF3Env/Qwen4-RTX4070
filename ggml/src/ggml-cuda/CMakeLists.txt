@@ -23,13 +23,19 @@ if (CUDAToolkit_FOUND)
         FetchContent_MakeAvailable(CCCL)
     endif()
 
-    file(GLOB   GGML_HEADERS_CUDA "*.cuh")
-    list(APPEND GGML_HEADERS_CUDA "../../include/ggml-cuda.h")
+    set(GGML_CUDA_SUBDIRS runtime attention matmul moe recurrent speculative elementwise)
+    set(GGML_HEADERS_CUDA "../../include/ggml-cuda.h")
+    set(GGML_SOURCES_CUDA "")
+    foreach(SUBDIR IN LISTS GGML_CUDA_SUBDIRS)
+        file(GLOB SUB_HDRS "${SUBDIR}/*.cuh" "${SUBDIR}/*.h")
+        file(GLOB SUB_SRCS "${SUBDIR}/*.cu")
+        list(APPEND GGML_HEADERS_CUDA ${SUB_HDRS})
+        list(APPEND GGML_SOURCES_CUDA ${SUB_SRCS})
+    endforeach()
 
-    file(GLOB   GGML_SOURCES_CUDA "*.cu")
-    file(GLOB   SRCS "template-instances/mmq*.cu")
+    file(GLOB   SRCS "matmul/template-instances/mmq*.cu")
     list(APPEND GGML_SOURCES_CUDA ${SRCS})
-    file(GLOB   SRCS "template-instances/mmf*.cu")
+    file(GLOB   SRCS "matmul/template-instances/mmf*.cu")
     list(APPEND GGML_SOURCES_CUDA ${SRCS})
 
     ggml_cuda_fattn_instances(${CMAKE_CURRENT_SOURCE_DIR} SRCS)
@@ -39,6 +45,17 @@ if (CUDAToolkit_FOUND)
                              ${GGML_HEADERS_CUDA}
                              ${GGML_SOURCES_CUDA}
                             )
+
+    target_include_directories(ggml-cuda PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/runtime
+        ${CMAKE_CURRENT_SOURCE_DIR}/attention
+        ${CMAKE_CURRENT_SOURCE_DIR}/matmul
+        ${CMAKE_CURRENT_SOURCE_DIR}/moe
+        ${CMAKE_CURRENT_SOURCE_DIR}/recurrent
+        ${CMAKE_CURRENT_SOURCE_DIR}/speculative
+        ${CMAKE_CURRENT_SOURCE_DIR}/elementwise
+    )
 
     target_link_libraries(ggml-cuda PRIVATE ${CMAKE_DL_LIBS})
 
