@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
-#include <thread>
 
 #define QUE_INF(fmt, ...) LOG_INF("que  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define QUE_WRN(fmt, ...) LOG_WRN("que  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
@@ -22,10 +21,6 @@
 // server_queue
 //
 
-static bool task_resets_idle_timer(server_task_type type) {
-    return type != SERVER_TASK_TYPE_METRICS;
-}
-
 int server_queue::post(server_task && task, bool front) {
     std::unique_lock<std::mutex> lock(mutex_tasks);
     GGML_ASSERT(task.id != -1);
@@ -33,24 +28,19 @@ int server_queue::post(server_task && task, bool front) {
     if (task.type == SERVER_TASK_TYPE_CANCEL) {
         cleanup_pending_task(task.id_target);
     }
-    const int  task_id     = task.id;
-    const bool reset_timer = task_resets_idle_timer(task.type);
+    const int task_id = task.id;
     QUE_DBG("new task, id = %d, front = %d\n", task_id, front);
     if (front) {
         queue_tasks.push_front(std::move(task));
     } else {
         queue_tasks.push_back(std::move(task));
     }
-    if (reset_timer) {
-        time_last_task = ggml_time_ms();
-    }
-    notify_new_task();
+    condition_tasks.notify_one();
     return task_id;
 }
 
 int server_queue::post(std::vector<server_task> && tasks, bool front) {
     std::unique_lock<std::mutex> lock(mutex_tasks);
-    bool reset_timer = false;
     for (auto & task : tasks) {
         if (task.id == -1) {
             task.id = id++;
@@ -59,7 +49,6 @@ int server_queue::post(std::vector<server_task> && tasks, bool front) {
         if (task.type == SERVER_TASK_TYPE_CANCEL) {
             cleanup_pending_task(task.id_target);
         }
-        reset_timer |= task_resets_idle_timer(task.type);
         QUE_DBG("new task, id = %d/%d, front = %d\n", task.id, (int) tasks.size(), front);
         if (front) {
             queue_tasks.push_front(std::move(task));
@@ -67,23 +56,15 @@ int server_queue::post(std::vector<server_task> && tasks, bool front) {
             queue_tasks.push_back(std::move(task));
         }
     }
-    if (reset_timer) {
-        time_last_task = ggml_time_ms();
-    }
-    notify_new_task();
+    condition_tasks.notify_one();
     return 0;
-}
-
-void server_queue::notify_new_task() {
-    (worker.yielding ? worker.cv : condition_tasks).notify_one();
 }
 
 void server_queue::defer(server_task && task) {
     std::unique_lock<std::mutex> lock(mutex_tasks);
     QUE_DBG("defer task, id = %d\n", task.id);
     queue_tasks_deferred.push_back(std::move(task));
-    time_last_task = ggml_time_ms();
-    notify_new_task();
+    condition_tasks.notify_one();
 }
 
 int server_queue::get_new_id() {
@@ -108,30 +89,7 @@ void server_queue::pop_deferred_tasks(int id_slot) {
             std::make_move_iterator(queue_tasks_deferred.end()));
     queue_tasks_deferred.clear();
 
-    time_last_task = ggml_time_ms();
-    notify_new_task();
-}
-
-void server_queue::wait_until_no_sleep() {
-    std::unique_lock<std::mutex> lock(mutex_tasks);
-    if (sleeping) {
-        if (!req_stop_sleeping) {
-            QUE_DBG("%s", "requesting to stop sleeping\n");
-            req_stop_sleeping = true;
-            condition_tasks.notify_one(); // only main thread is waiting on this
-        }
-        QUE_DBG("%s", "waiting until no sleep\n");
-        condition_tasks.wait(lock, [&]{
-            return !sleeping;
-        });
-    }
-    n_inflight++;
-}
-
-void server_queue::release_inflight() {
-    std::unique_lock<std::mutex> lock(mutex_tasks);
-    GGML_ASSERT(n_inflight > 0);
-    n_inflight--;
+    condition_tasks.notify_one();
 }
 
 void server_queue::terminate() {
@@ -140,7 +98,7 @@ void server_queue::terminate() {
     condition_tasks.notify_all();
 }
 
-bool server_queue::process_new_tasks(bool is_yielding) {
+bool server_queue::process_new_tasks() {
     while (true) {
         std::unique_lock<std::mutex> lock(mutex_tasks);
         if (!running) {
@@ -155,201 +113,27 @@ bool server_queue::process_new_tasks(bool is_yielding) {
         lock.unlock();
 
         QUE_DBG("processing task, id = %d\n", task.id);
-        if (!callback_new_task(std::move(task), is_yielding)) {
-            // set it aside, do not put it back in the queue, else we offer it again in a loop
-            GGML_ASSERT(is_yielding && "a task can only be declined while yielding");
-            QUE_DBG("task declined, id = %d\n", task.id);
-            lock.lock();
-            queue_tasks_unhandled.push_back(std::move(task));
-        }
+        callback_new_task(std::move(task));
     }
 }
 
-void server_queue::worker_loop() {
-    std::unique_lock<std::mutex> lock(mutex_tasks);
-    while (true) {
-        // after an exception the other tasks are left for the main thread
-        worker.cv.wait(lock, [&]{
-            return worker.stop || (worker.yielding && running && !worker.exception && !queue_tasks.empty());
-        });
-        if (worker.stop) {
-            return;
-        }
-
-        // note: do not hold any lock while processing, the callback may post new tasks
-        worker.busy = true;
-        lock.unlock();
-        std::exception_ptr exception;
-        try {
-            process_new_tasks(true);
-        } catch (...) {
-            exception = std::current_exception();
-        }
-        lock.lock();
-        worker.busy      = false;
-        worker.exception = exception;
-
-        // yield_to_queue() may wait for this
-        condition_tasks.notify_all();
-    }
-}
-
-void server_queue::worker_stop() {
-    if (!worker.thread.joinable()) {
-        return;
-    }
-    {
-        std::unique_lock<std::mutex> lock(mutex_tasks);
-        worker.stop = true;
-    }
-    worker.cv.notify_one();
-    condition_tasks.notify_all();
-    worker.thread.join();
-}
-
-void server_queue::yield_to_queue(std::function<void()> && work) {
-    GGML_ASSERT(worker.thread.joinable() && "yield_to_queue() requires start_loop() to be running");
-
-    QUE_DBG("%s", "yielding to queue\n");
-
-    {
-        std::unique_lock<std::mutex> lock(mutex_tasks);
-        GGML_ASSERT(!worker.yielding && "yield_to_queue() cannot be nested");
-        worker.yielding = true;
-        if (!queue_tasks.empty()) {
-            notify_new_task();
-        }
-    }
-
-    // run the work on the current thread, so that all ggml compute stays on the same thread
-    std::exception_ptr exception;
-    try {
-        work();
-    } catch (...) {
-        exception = std::current_exception();
-    }
-
-    {
-        std::unique_lock<std::mutex> lock(mutex_tasks);
-
-        // the yield is over, wait for the worker to finish its current task
-        worker.yielding = false;
-        condition_tasks.wait(lock, [&]{
-            return !worker.busy;
-        });
-
-        // put the declined tasks back, keeping their order
-        while (!queue_tasks_unhandled.empty()) {
-            queue_tasks.push_front(std::move(queue_tasks_unhandled.back()));
-            queue_tasks_unhandled.pop_back();
-        }
-
-        // make sure to avoid idle timeout here
-        time_last_task = ggml_time_ms();
-
-        // an exception from work() takes precedence over the one from the worker
-        if (!exception) {
-            std::swap(exception, worker.exception);
-        } else {
-            worker.exception = nullptr;
-        }
-    }
-
-    QUE_DBG("%s", "done yielding to queue\n");
-
-    // note: rethrow only after the declined tasks are back in the queue, so they are not lost
-    if (exception) {
-        std::rethrow_exception(exception);
-    }
-}
-
-void server_queue::start_loop(int64_t idle_sleep_ms) {
-    time_last_task = ggml_time_ms();
-
-    // spawn the worker thread used by yield_to_queue()
-    GGML_ASSERT(!worker.thread.joinable() && "start_loop() is already running");
-    worker.stop     = false;
-    worker.busy     = false;
-    worker.yielding = false;
-    worker.thread = std::thread([this]() { worker_loop(); });
-
-    constexpr auto max_wait_time = std::chrono::seconds(1);
-    auto should_sleep = [&]() -> bool {
-        // caller must hold mutex_tasks
-        if (idle_sleep_ms < 0 || n_inflight > 0) {
-            return false;
-        }
-        int64_t now = ggml_time_ms();
-        return (now - time_last_task) >= idle_sleep_ms;
-    };
-
+void server_queue::start_loop() {
     while (true) {
         QUE_DBG("%s", "processing new tasks\n");
-        if (process_new_tasks(false)) {
+        if (process_new_tasks()) {
             break; // terminate
         }
 
         // all tasks in the current loop is processed, slots data is now ready
         QUE_DBG("%s", "update slots\n");
-
-        // this will run the main inference process for all slots
-        const int64_t t_update_slots = ggml_time_ms();
         callback_update_slots();
-        {
-            // update_slots() may take a while to finish, we need to make sure it's not counted as idle
-            // shift instead of reset, so that non-task_resets_idle_timer tasks do not delay the sleep
-            std::unique_lock<std::mutex> lock(mutex_tasks);
-            const int64_t now = ggml_time_ms();
-            time_last_task = std::min(now, time_last_task + (now - t_update_slots));
-        }
 
         QUE_DBG("%s", "waiting for new tasks\n");
-        while (true) {
-            std::unique_lock<std::mutex> lock(mutex_tasks);
-            if (!running || !queue_tasks.empty()) {
-                break; // go back to process new tasks or terminate
-            }
-
-            // no tasks, check for sleeping state
-            if (should_sleep()) {
-                QUE_INF("%s", "entering sleeping state\n");
-                sleeping = true;
-                // Call order cb0 -> cb1 -> cb{N}
-                for (auto & cb : callback_sleeping_state) {
-                    cb(true);
-                }
-                req_stop_sleeping = false;
-                // wait until we are requested to exit sleeping state
-                condition_tasks.wait(lock, [&]{
-                    return (!running || req_stop_sleeping);
-                });
-                if (!running) { // may changed during sleep
-                    break; // terminate
-                }
-                QUE_INF("%s", "exiting sleeping state\n");
-                req_stop_sleeping = false;
-                // Call order cb{N} -> cb1 -> cb0
-                for (size_t i = callback_sleeping_state.size(); i > 0; i--) {
-                    callback_sleeping_state[i - 1](false);
-                }
-                sleeping = false;
-                time_last_task = ggml_time_ms();
-                condition_tasks.notify_all(); // notify wait_until_no_sleep()
-                break; // process new tasks
-            } else {
-                // wait for new tasks or timeout for checking sleeping condition
-                bool res = condition_tasks.wait_for(lock, max_wait_time, [&]{
-                    return (!queue_tasks.empty() || !running);
-                });
-                if (res) {
-                    break; // new task arrived or terminate
-                }
-                // otherwise, loop again to check sleeping condition
-            }
-        }
+        std::unique_lock<std::mutex> lock(mutex_tasks);
+        condition_tasks.wait(lock, [&]{
+            return (!queue_tasks.empty() || !running);
+        });
     }
-
-    worker_stop();
 }
 
 void server_queue::cleanup_pending_task(int id_target) {
@@ -358,15 +142,11 @@ void server_queue::cleanup_pending_task(int id_target) {
         return task.id == id_target;
     };
     queue_tasks.erase(
-        std::remove_if(queue_tasks.begin(),           queue_tasks.end(),           rm_func),
+        std::remove_if(queue_tasks.begin(),          queue_tasks.end(),          rm_func),
         queue_tasks.end());
     queue_tasks_deferred.erase(
-        std::remove_if(queue_tasks_deferred.begin(),  queue_tasks_deferred.end(),  rm_func),
+        std::remove_if(queue_tasks_deferred.begin(), queue_tasks_deferred.end(), rm_func),
         queue_tasks_deferred.end());
-    // a task declined while yielding is not in queue_tasks yet, but it can still be cancelled
-    queue_tasks_unhandled.erase(
-        std::remove_if(queue_tasks_unhandled.begin(), queue_tasks_unhandled.end(), rm_func),
-        queue_tasks_unhandled.end());
 }
 
 //
@@ -420,30 +200,6 @@ static server_task_result_ptr make_result_terminated(const std::unordered_set<in
     return res;
 }
 
-server_task_result_ptr server_response::recv(const std::unordered_set<int> & id_tasks) {
-    while (true) {
-        std::unique_lock<std::mutex> lock(mutex_results);
-        condition_results.wait(lock, [&]{
-            return !running || !queue_results.empty();
-        });
-
-        for (size_t i = 0; i < queue_results.size(); i++) {
-            if (id_tasks.find(queue_results[i]->id) != id_tasks.end()) {
-                server_task_result_ptr res = std::move(queue_results[i]);
-                queue_results.erase(queue_results.begin() + i);
-                return res;
-            }
-        }
-
-        if (!running) {
-            RES_DBG("%s", "queue result stop\n");
-            return make_result_terminated(id_tasks);
-        }
-    }
-
-    // should never reach here
-}
-
 server_task_result_ptr server_response::recv_with_timeout(const std::unordered_set<int> & id_tasks, int timeout) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout);
     while (true) {
@@ -471,11 +227,6 @@ server_task_result_ptr server_response::recv_with_timeout(const std::unordered_s
     // should never reach here
 }
 
-server_task_result_ptr server_response::recv(int id_task) {
-    std::unordered_set<int> id_tasks = {id_task};
-    return recv(id_tasks);
-}
-
 void server_response::send(server_task_result_ptr && result) {
     RES_DBG("sending result for task id = %d\n", result->id);
 
@@ -486,17 +237,6 @@ void server_response::send(server_task_result_ptr && result) {
         queue_results.emplace_back(std::move(result));
         condition_results.notify_all();
     }
-}
-
-void server_response::broadcast(server_task_result_ptr && result) {
-    std::unique_lock<std::mutex> lock(mutex_results);
-    for (const auto & id_task : waiting_task_ids) {
-        RES_DBG("task id = %d pushed to result queue\n", id_task);
-        server_task_result_ptr res_copy(result->clone());
-        res_copy->id = id_task; // override id with target task id
-        queue_results.emplace_back(std::move(res_copy));
-    }
-    condition_results.notify_all();
 }
 
 void server_response::terminate() {

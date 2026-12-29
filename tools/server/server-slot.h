@@ -247,8 +247,7 @@ struct server_slot {
     // not in server_slot_stats to avoid copying to every task result
     std::vector<uint64_t> n_accepted_per_pos;
 
-    std::function<void(int /* id_slot */)>   callback_on_release;
-    std::function<void(const server_slot &)> callback_on_reset; // called before reset()
+    std::function<void(int /* id_slot */)> callback_on_release;
 
     // this is for printing timings with slot progress, not part of metrics
     int64_t t_print_last = 0;
@@ -287,7 +286,6 @@ struct server_slot {
         task_prev = std::move(task);
         task.reset();
 
-        // note: callback_on_reset() must have run before this, see release()
         stats = {};
         n_accepted_per_pos.clear();
 
@@ -446,8 +444,6 @@ struct server_slot {
             if (task->is_child()) {
                 prompt_clear();
             }
-
-            callback_on_reset(*this);
 
             reset();
 
@@ -616,14 +612,6 @@ struct server_slot {
         }
 
         return res;
-    }
-
-    // the other slot continues from the tokens processed so far
-    void copy_prompt_to(server_slot & other) const {
-        mem.seq_rm(other.id,     -1, -1);
-        mem.seq_cp(id, other.id, -1, -1);
-
-        other.prompt = prompt.clone();
     }
 
     // the other slot continues from the first n_tokens tokens, no data is copied: the cells are shared

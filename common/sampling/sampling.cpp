@@ -386,7 +386,7 @@ struct common_sampler * common_sampler_init(
     }
 
     // reasoning budget sampler (skip when budget is unlimited unless a lazy grammar is active, which needs rbudget for thinking-block suppression)
-    if (!params.reasoning_budget_start.empty() && !params.reasoning_budget_end.empty() && (params.grammar_lazy || params.reasoning_budget_tokens >= 0 || params.reasoning_control)) {
+    if (!params.reasoning_budget_start.empty() && !params.reasoning_budget_end.empty() && (params.grammar_lazy || params.reasoning_budget_tokens >= 0)) {
         rbudget = common_reasoning_budget_init(
             vocab,
             {params.reasoning_budget_start},
@@ -905,14 +905,6 @@ std::vector<nano_token> common_sampler_sample_and_accept_n(struct common_sampler
     }
 
     return common_sampler_sample_and_accept_n(gsmpl, ctx, idxs, draft, grammar_first);
-}
-
-bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl) {
-    if (!gsmpl) {
-        return false;
-    }
-
-    return common_reasoning_budget_force(gsmpl->rbudget);
 }
 
 // helpers

@@ -13,22 +13,15 @@
 enum server_task_type {
     SERVER_TASK_TYPE_COMPLETION,
     SERVER_TASK_TYPE_CANCEL,
-    SERVER_TASK_TYPE_CONTROL,
     SERVER_TASK_TYPE_NEXT_RESPONSE,
-    SERVER_TASK_TYPE_METRICS,
-    SERVER_TASK_TYPE_SLOT_GET,
     SERVER_TASK_TYPE_SLOT_SAVE,
     SERVER_TASK_TYPE_SLOT_RESTORE,
-    SERVER_TASK_TYPE_SLOT_ERASE,
 };
 
 // TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
 enum task_response_type {
     TASK_RESPONSE_TYPE_NONE, // Nano Inference native format
     TASK_RESPONSE_TYPE_OAI_CHAT,
-    TASK_RESPONSE_TYPE_OAI_CMPL,
-    TASK_RESPONSE_TYPE_OAI_RESP,
-    TASK_RESPONSE_TYPE_ANTHROPIC,
 };
 
 enum stop_type {
@@ -39,11 +32,6 @@ enum stop_type {
     STOP_TYPE_LIMIT_CONTEXT,     // Context is full and context shifting is disabled.
     STOP_TYPE_LIMIT_INDENTATION, // A generated line does not meet the minimum indentation.
     STOP_TYPE_LIMIT_TIME,        // Generation time limit reached at a newline.
-};
-
-enum server_control_action {
-    SERVER_CONTROL_ACTION_NONE,
-    SERVER_CONTROL_ACTION_REASONING_END,
 };
 
 struct task_params {
@@ -63,7 +51,6 @@ struct task_params {
 
     int32_t n_cache_reuse = 0; // min chunk size to attempt reusing from the cache via KV shifting (0 = disabled)
 
-    int64_t t_max_prompt_ms  = -1; // TODO: implement
     int64_t t_max_predict_ms = -1; // if positive, limit the generation phase to this time limit
 
     std::vector<std::string> antiprompt;
@@ -80,10 +67,6 @@ struct task_params {
     task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
     std::string        oaicompat_model;
     std::string        oaicompat_cmpl_id;
-
-    // realtime control (SERVER_TASK_TYPE_CONTROL)
-    server_control_action control_action = SERVER_CONTROL_ACTION_NONE;
-    std::string           control_cmpl_id;
 
     // reported in generation_settings, parsing itself is owned by the chat session
     common_chat_format      chat_format      = COMMON_CHAT_FORMAT_CONTENT_ONLY;
@@ -103,19 +86,6 @@ struct task_result_state {
     common_chat_session chat_session; // owns all parsing for this generation
     common_chat_msg chat_msg;
     std::vector<std::string> generated_tool_call_ids;
-    std::unordered_set<size_t> sent_tool_call_names;
-
-    // for OpenAI Responses and Anthropic streaming API:
-    // track output item / content block state across chunks
-    bool thinking_block_started = false;
-    bool text_block_started = false;
-
-    // for OpenAI Responses streaming API
-    bool oai_resp_created = false;
-    const std::string oai_resp_id;
-    const std::string oai_resp_reasoning_id;
-    const std::string oai_resp_message_id;
-    std::string oai_resp_fc_id; // function call ID for current args delta
 
     task_result_state(common_chat_session session = {});
 
@@ -123,8 +93,7 @@ struct task_result_state {
     common_chat_msg update_chat_msg(
         const common_chat_input & added,
         bool is_partial,
-        std::vector<common_chat_msg_diff> & diffs,
-        bool filter_tool_calls = false);
+        std::vector<common_chat_msg_diff> & diffs);
 };
 
 struct server_task {
@@ -142,8 +111,6 @@ struct server_task {
     // temporary store of child tasks for scheduling
     // note: accessing to elements is invalid after the task is moved to server_slot
     std::vector<server_task> child_tasks;
-    // if set on a parent, the children have their own prompt and only share its first n_tokens_shared tokens
-    int32_t n_tokens_shared = 0;
 
     // used by SERVER_TASK_TYPE_INFERENCE
     task_params   params;
@@ -151,16 +118,13 @@ struct server_task {
 
     server_task_type type;
 
-    // used by SERVER_TASK_TYPE_SLOT_SAVE, SERVER_TASK_TYPE_SLOT_RESTORE, SERVER_TASK_TYPE_SLOT_ERASE
+    // used by SERVER_TASK_TYPE_SLOT_SAVE, SERVER_TASK_TYPE_SLOT_RESTORE
     struct slot_action {
         int id_slot;
         std::string filename;
         std::string filepath;
     };
     slot_action slot_action;
-
-    // used by SERVER_TASK_TYPE_METRICS
-    bool metrics_reset_bucket = false;
 
     server_task() = default;
 
@@ -258,9 +222,6 @@ struct server_task_result {
     }
     virtual json to_json() = 0;
     virtual ~server_task_result() = default;
-    virtual server_task_result * clone() const {
-        GGML_ABORT("not implemented for this task type");
-    }
 };
 
 // using shared_ptr for polymorphism of server_task_result
@@ -321,11 +282,6 @@ struct server_task_result_cmpl_final : server_task_result {
     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
     bool is_updated = false;
 
-    // for OpenAI Responses API
-    std::string oai_resp_id;
-    std::string oai_resp_reasoning_id;
-    std::string oai_resp_message_id;
-
     virtual bool is_stop() override {
         return true; // in stream mode, final responses are considered stop
     }
@@ -335,29 +291,15 @@ struct server_task_result_cmpl_final : server_task_result {
     virtual void update(task_result_state & state) override {
         is_updated = true;
         oaicompat_msg = state.update_chat_msg(content, false, oaicompat_msg_diffs);
-
-        oai_resp_id = state.oai_resp_id;
-        oai_resp_reasoning_id = state.oai_resp_reasoning_id;
-        oai_resp_message_id = state.oai_resp_message_id;
     }
 
     json to_json_non_oaicompat();
 
     json usage_json_oaicompat();
 
-    json to_json_oaicompat();
-
     json to_json_oaicompat_chat();
 
     json to_json_oaicompat_chat_stream();
-
-    json to_json_oaicompat_resp();
-
-    json to_json_oaicompat_resp_stream();
-
-    json to_json_anthropic();
-
-    json to_json_anthropic_stream();
 };
 
 struct server_task_result_cmpl_partial : server_task_result {
@@ -384,20 +326,6 @@ struct server_task_result_cmpl_partial : server_task_result {
     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
     bool is_updated = false;
 
-    // Streaming state copied from task_result_state for this chunk
-    bool thinking_block_started = false;
-    bool text_block_started     = false;
-
-    // for OpenAI Responses API
-    bool oai_resp_created = false;
-    std::string oai_resp_id;
-    std::string oai_resp_reasoning_id;
-    std::string oai_resp_message_id;
-    std::string oai_resp_fc_id;
-
-    // for Anthropic API: track if any reasoning content has been generated
-    bool anthropic_has_reasoning = false;
-
     virtual bool is_stop() override {
         return false; // in stream mode, partial responses are not considered stop
     }
@@ -408,13 +336,7 @@ struct server_task_result_cmpl_partial : server_task_result {
 
     json to_json_non_oaicompat();
 
-    json to_json_oaicompat();
-
     json to_json_oaicompat_chat();
-
-    json to_json_oaicompat_resp();
-
-    json to_json_anthropic();
 };
 
 struct server_task_result_error : server_task_result {
@@ -432,35 +354,6 @@ struct server_task_result_error : server_task_result {
     virtual json to_json() override;
 };
 
-// used by /metrics API
-struct server_task_result_metrics : server_task_result {
-    // these are immediate stats, not accumulated (server_metrics is cumulative)
-    int n_processing_slots = 0;
-    int n_tasks_deferred = 0;
-
-    server_metrics metrics;
-
-    virtual json to_json() override;
-
-    struct metric_item {
-        std::string name;
-        std::string description;
-        double value; // prometheus values are always float64
-    };
-    std::string to_metrics();
-};
-
-// used by /slots API
-struct server_task_result_slots : server_task_result {
-    int n_idle_slots = 0;
-
-    // while we can also use std::vector<server_slot> this requires copying the slot object which can be quite messy
-    // therefore, we use json to temporarily store the slot.to_json() result
-    json slots_data = json::array();
-
-    virtual json to_json() override;
-};
-
 struct server_task_result_slot_save_load : server_task_result {
     std::string filename;
     bool is_save; // true = save, false = load
@@ -470,23 +363,4 @@ struct server_task_result_slot_save_load : server_task_result {
     double t_ms;
 
     virtual json to_json() override;
-};
-
-struct server_task_result_slot_erase : server_task_result {
-    size_t n_erased;
-
-    virtual json to_json() override;
-};
-
-struct server_task_result_control : server_task_result {
-    bool        success = false;
-    std::string message; // optional detail when success is false
-
-    virtual json to_json() override {
-        json out = json { { "success", success } };
-        if (!message.empty()) {
-            out["message"] = message;
-        }
-        return out;
-    }
 };

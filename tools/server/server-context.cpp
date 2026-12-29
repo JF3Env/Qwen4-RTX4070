@@ -13,25 +13,8 @@ void server_context_impl::destroy() {
     model_tgt = nullptr;
 }
 
-void server_context_impl::handle_sleeping_state(bool new_state) {
-    GGML_ASSERT(sleeping != new_state);
-    if (new_state) {
-        SRV_INF("%s", "server is entering sleeping state\n");
-        destroy();
-    } else {
-        SRV_INF("%s", "server is exiting sleeping state\n");
-        if (!load_model(params_base)) {
-            GGML_ABORT("failed to reload model after sleeping");
-        }
-    }
-    sleeping = new_state;
-}
-
 // load the model and initialize nano_context
-// this may also be called to resume from sleeping state
 bool server_context_impl::load_model(common_params & params) {
-    const bool is_resume = sleeping;
-
     params_base = params;
     const auto output_limits = server_output_limits(params_base);
     params_base.n_outputs_max = output_limits.total;
@@ -124,29 +107,11 @@ bool server_context_impl::load_model(common_params & params) {
     const int n_ctx_train = nano_model_n_ctx_train(model_tgt);
 
     {
-        // note: the capping itself is done in n_ctx_slot(), here we only report it
         const int n_ctx_seq = nano_n_ctx_seq(ctx_tgt);
 
-        if (params_base.kv_unified_per_slot > 0) {
-            if (n_ctx_seq > params_base.kv_unified_per_slot) {
-                SRV_INF("capping per-slot context (%d) to --kv-unified-per-slot (%d)\n",
-                        n_ctx_seq, params_base.kv_unified_per_slot);
-            } else if (params_base.kv_unified_per_slot > n_ctx_seq) {
-                // cap is above the per-slot pool capacity, so it can never bind
-                SRV_WRN(
-                    "--kv-unified-per-slot (%d) exceeds the per-slot pool capacity (%d) - cap has no effect, "
-                    "slots are limited to %d (raise the KV pool with -c, or unset -c to size it to "
-                    "n_parallel * kv_unified_per_slot)\n",
-                    params_base.kv_unified_per_slot, n_ctx_seq, n_ctx_seq);
-            }
-        }
-
-        const int n_ctx_capped = params_base.kv_unified_per_slot > 0 ?
-            std::min(n_ctx_seq, params_base.kv_unified_per_slot) : n_ctx_seq;
-
-        if (n_ctx_capped > n_ctx_train) {
+        if (n_ctx_seq > n_ctx_train) {
             SRV_WRN("the slot context (%d) exceeds the training context of the model (%d) - capping\n",
-                    n_ctx_capped, n_ctx_train);
+                    n_ctx_seq, n_ctx_train);
         }
     }
 
@@ -261,13 +226,6 @@ bool server_context_impl::load_model(common_params & params) {
             queue_tasks.pop_deferred_tasks(id_slot);
         };
 
-        slot.callback_on_reset = [this](const server_slot & slot) {
-            // flush the generated token stats before reset()
-            if (slot.stats.n_gen > 0) {
-                metrics_on_prediction(slot);
-            }
-        };
-
         slot.reset();
     }
 
@@ -333,11 +291,7 @@ bool server_context_impl::load_model(common_params & params) {
     // propagate new defaults back to caller
     params = params_base;
 
-    if (!is_resume) {
-        return init();
-    }
-
-    return true;
+    return init();
 }
 
 // unlike load_model(), this is only called once during initialization
@@ -345,20 +299,13 @@ bool server_context_impl::init() {
     GGML_ASSERT(ctx_tgt   != nullptr);
     GGML_ASSERT(model_tgt != nullptr);
 
-    GGML_ASSERT(!sleeping);
-
     // wiring up server queues
-    queue_tasks.on_new_task([this](server_task && task, bool is_yielding) {
-        return process_single_task(std::move(task), is_yielding);
+    queue_tasks.on_new_task([this](server_task && task) {
+        process_single_task(std::move(task));
     });
     queue_tasks.on_update_slots([this]() {
         update_slots();
     });
-    queue_tasks.on_sleeping_state([this](bool sleeping) {
-        handle_sleeping_state(sleeping);
-    });
-
-    metrics.init();
 
     if (params_base.cache_idle_slots) {
         if (params_base.cache_ram_mib == 0) {
@@ -455,20 +402,6 @@ server_slot * server_context_impl::get_slot_by_id(int id_slot) {
     return nullptr;
 }
 
-server_slot * server_context_impl::get_slot_by_cmpl_id(const std::string & cmpl_id) {
-    if (cmpl_id.empty()) {
-        return nullptr;
-    }
-
-    for (server_slot & slot : slots) {
-        if (slot.is_processing() && slot.task && slot.task->params.oaicompat_cmpl_id == cmpl_id) {
-            return &slot;
-        }
-    }
-
-    return nullptr;
-}
-
 std::vector<server_slot_info> server_context_impl::get_slot_infos() const {
     std::vector<server_slot_info> res;
     for (const server_slot & slot : slots) {
@@ -489,8 +422,7 @@ bool server_context_impl::can_share_task(const server_task & task) {
     return task.type == SERVER_TASK_TYPE_COMPLETION
         && !task.is_parent()
         && !task.is_child()
-        && task.params.cache_prompt
-        && task.n_tokens_shared == 0;
+        && task.params.cache_prompt;
 }
 
 // a busy slot that the task can copy the start of its prompt from, call after the prompt cache update
@@ -1376,14 +1308,7 @@ size_t server_context_impl::load_slot_draft(const std::string & filepath, size_t
     return n_read;
 }
 
-// returns false to decline the task, it is offered again after the decode is done
-bool server_context_impl::process_single_task(server_task && task, bool is_yielding) {
-    // while yielding, an encode / decode is running and only reading the server state is safe
-    if (is_yielding && task.type != SERVER_TASK_TYPE_METRICS && task.type != SERVER_TASK_TYPE_SLOT_GET) {
-        SRV_DBG("decoding, decline task, id_task = %d\n", task.id);
-        return false;
-    }
-
+void server_context_impl::process_single_task(server_task && task) {
     switch (task.type) {
         case SERVER_TASK_TYPE_COMPLETION:
             {
@@ -1465,86 +1390,9 @@ bool server_context_impl::process_single_task(server_task && task, bool is_yield
                     }
                 }
             } break;
-        case SERVER_TASK_TYPE_CONTROL:
-            {
-                auto res = std::make_unique<server_task_result_control>();
-                res->id = task.id;
-
-                server_slot * slot = get_slot_by_cmpl_id(task.params.control_cmpl_id);
-                if (slot == nullptr) {
-                    SRV_WRN("control %d on unknown completion id=%s, no live slot\n",
-                            (int) task.params.control_action, task.params.control_cmpl_id.c_str());
-                    res->success = false;
-                    res->message = "no active completion for this id";
-                    queue_results.send(std::move(res));
-                    break;
-                }
-
-                if (task.params.control_action == SERVER_CONTROL_ACTION_REASONING_END) {
-                    // the budget sampler only exists when reasoning control was armed
-                    if (!slot->task->params.sampling.reasoning_control) {
-                        res->success = false;
-                        res->message = "reasoning control not enabled for this completion";
-                        queue_results.send(std::move(res));
-                        break;
-                    }
-                    // act on the live slot mid generation, never defer
-                    common_sampler_reasoning_budget_force(slot->smpl.get());
-                    res->success = true;
-                } else {
-                    res->success = false;
-                    res->message = "unknown control action";
-                }
-
-                queue_results.send(std::move(res));
-            } break;
         case SERVER_TASK_TYPE_NEXT_RESPONSE:
             {
                 // do nothing
-            } break;
-        case SERVER_TASK_TYPE_METRICS:
-            {
-                int n_processing_slots = 0;
-
-                for (server_slot & slot : slots) {
-                    if (slot.is_processing()) {
-                        n_processing_slots++;
-                    }
-                }
-                SRV_DBG("n_processing_slots = %d\n", n_processing_slots);
-
-                auto res = std::make_unique<server_task_result_metrics>();
-                res->id                  = task.id;
-                res->n_processing_slots  = n_processing_slots;
-                res->n_tasks_deferred    = queue_tasks.queue_tasks_deferred_size();
-                res->metrics             = metrics;
-
-                if (task.metrics_reset_bucket) {
-                    metrics.reset_bucket();
-                }
-                queue_results.send(std::move(res));
-            } break;
-        case SERVER_TASK_TYPE_SLOT_GET:
-            {
-                json slots_data = json::array();
-
-                int n_idle_slots = 0;
-
-                for (server_slot & slot : slots) {
-                    if (!slot.is_processing()) {
-                        n_idle_slots++;
-                    }
-
-                    slots_data.push_back(slot.to_json(slots_debug == 0));
-                }
-                SRV_DBG("n_idle_slots = %d\n", n_idle_slots);
-
-                auto res = std::make_unique<server_task_result_slots>();
-                res->id           = task.id;
-                res->slots_data   = std::move(slots_data);
-                res->n_idle_slots = n_idle_slots;
-
-                queue_results.send(std::move(res));
             } break;
         case SERVER_TASK_TYPE_SLOT_SAVE:
             {
@@ -1677,35 +1525,7 @@ bool server_context_impl::process_single_task(server_task && task, bool is_yield
                 res->t_ms     = t_restore_ms;
                 queue_results.send(std::move(res));
             } break;
-        case SERVER_TASK_TYPE_SLOT_ERASE:
-            {
-                const int id_slot = task.slot_action.id_slot;
-                server_slot * slot = get_slot_by_id(id_slot);
-                if (slot == nullptr) {
-                    send_error(task, "Invalid slot ID", ERROR_TYPE_INVALID_REQUEST);
-                    break;
-                }
-                if (slot->is_processing()) {
-                    // if requested slot is unavailable, we defer this task for processing later
-                    SRV_DBG("requested slot is unavailable, defer task, id_task = %d\n", task.id);
-                    queue_tasks.defer(std::move(task));
-                    break;
-                }
-
-                // Erase token cache
-                const size_t n_erased = slot->prompt.tokens.size();
-
-                slot->prompt_clear();
-
-                auto res = std::make_unique<server_task_result_slot_erase>();
-                res->id       = task.id;
-                res->id_slot  = id_slot;
-                res->n_erased = n_erased;
-                queue_results.send(std::move(res));
-            } break;
     }
-
-    return true;
 }
 
 
@@ -1721,8 +1541,7 @@ bool server_context::load_model(common_params & params) {
 }
 
 void server_context::start_loop() {
-    auto & params = impl->params_base;
-    impl->queue_tasks.start_loop(params.sleep_idle_seconds * 1000);
+    impl->queue_tasks.start_loop();
 }
 
 void server_context::terminate() {
@@ -1730,32 +1549,16 @@ void server_context::terminate() {
     impl->queue_results.terminate();
 }
 
-nano_context * server_context::get_nano_context() const {
-    return impl->ctx_tgt;
-}
-
 server_context_meta server_context::get_meta() const {
-    auto bos_id = nano_vocab_bos(impl->vocab);
-    auto eos_id = nano_vocab_eos(impl->vocab);
-    auto bos_token_str = bos_id != NANO_TOKEN_NULL ? common_token_to_piece(impl->ctx_tgt, bos_id, true) : "";
-    auto eos_token_str = eos_id != NANO_TOKEN_NULL ? common_token_to_piece(impl->ctx_tgt, eos_id, true) : "";
-
     const char * ftype_name = nano_ftype_name(nano_model_ftype(impl->model_tgt));
 
     return server_context_meta {
-        /* build_info              */ std::string(nano_build_info()),
         /* model_name              */ impl->model_name,
         /* model_aliases           */ impl->model_aliases,
         /* model_tags              */ impl->model_tags,
-        /* model_path              */ impl->params_base.model.path,
         /* slot_n_ctx              */ impl->n_ctx_slot(),
-        /* n_ubatch                */ (int) nano_n_ubatch(impl->ctx_tgt),
 
         /* chat_params             */ impl->chat_params,
-        /* chat_template_caps      */ common_chat_templates_get_caps(impl->chat_params.tmpls.get()),
-
-        /* bos_token_str           */ bos_token_str,
-        /* eos_token_str           */ eos_token_str,
 
         /* logit_bias_eog          */ impl->params_base.sampling.logit_bias_eog,
 

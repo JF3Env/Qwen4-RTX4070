@@ -524,7 +524,7 @@ static bool can_preempt(const server_slot_info & slot) {
 
     // parallel completions (several outputs from one prompt): the children wait for the shared prefix of the parent and share its cells, pausing either side could break that hand-over
     // requests that only reuse a cached prefix are fine
-    if (slot.task->is_parent() || slot.task->is_child() || slot.task->n_tokens_shared > 0) {
+    if (slot.task->is_parent() || slot.task->is_child()) {
         return false;
     }
 

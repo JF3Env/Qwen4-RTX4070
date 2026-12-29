@@ -55,34 +55,14 @@ static server_http_context::handler_t ex_wrapper(server_http_context::handler_t 
 }
 
 static void server_register_routes(server_http_context & ctx_http, server_routes & routes) {
-    ctx_http.get ("/health",                   ex_wrapper(routes.get_health)); // public endpoint (no API key check)
-    ctx_http.get ("/v1/health",                ex_wrapper(routes.get_health)); // public endpoint (no API key check)
-    ctx_http.get ("/metrics",                  ex_wrapper(routes.get_metrics));
-    ctx_http.get ("/props",                    ex_wrapper(routes.get_props));
-    ctx_http.post("/props",                    ex_wrapper(routes.post_props));
-    ctx_http.get ("/models",                   ex_wrapper(routes.get_models));
-    ctx_http.get ("/v1/models",                ex_wrapper(routes.get_models));
-    ctx_http.post("/completion",               ex_wrapper(routes.post_completions)); // legacy
-    ctx_http.post("/completions",              ex_wrapper(routes.post_completions));
-    ctx_http.post("/v1/completions",           ex_wrapper(routes.post_completions_oai));
-    ctx_http.post("/chat/completions",         ex_wrapper(routes.post_chat_completions));
-    ctx_http.post("/v1/chat/completions",      ex_wrapper(routes.post_chat_completions));
-    ctx_http.post("/v1/chat/completions/control", ex_wrapper(routes.post_control));
-    ctx_http.post("/v1/responses",             ex_wrapper(routes.post_responses_oai));
-    ctx_http.post("/responses",                ex_wrapper(routes.post_responses_oai));
-    ctx_http.post("/v1/messages",              ex_wrapper(routes.post_anthropic_messages)); // anthropic messages API
-    ctx_http.post("/tokenize",                 ex_wrapper(routes.post_tokenize));
-    ctx_http.post("/detokenize",               ex_wrapper(routes.post_detokenize));
-    ctx_http.post("/apply-template",           ex_wrapper(routes.post_apply_template));
-    // token counting
-    ctx_http.post("/chat/completions/input_tokens",    ex_wrapper(routes.post_chat_completions_tok));
-    ctx_http.post("/v1/chat/completions/input_tokens", ex_wrapper(routes.post_chat_completions_tok));
-    ctx_http.post("/responses/input_tokens",           ex_wrapper(routes.post_responses_tok_oai));
-    ctx_http.post("/v1/responses/input_tokens",        ex_wrapper(routes.post_responses_tok_oai));
-    ctx_http.post("/v1/messages/count_tokens",         ex_wrapper(routes.post_anthropic_count_tokens)); // anthropic token counting
+    ctx_http.get ("/health",              ex_wrapper(routes.get_health)); // public endpoint (no API key check)
+    ctx_http.get ("/v1/models",           ex_wrapper(routes.get_models));
+    ctx_http.post("/completion",          ex_wrapper(routes.post_completions));
+    ctx_http.post("/v1/chat/completions", ex_wrapper(routes.post_chat_completions));
+    ctx_http.post("/tokenize",            ex_wrapper(routes.post_tokenize));
+    ctx_http.post("/detokenize",          ex_wrapper(routes.post_detokenize));
     // Save & load slots
-    ctx_http.get ("/slots",                    ex_wrapper(routes.get_slots));
-    ctx_http.post("/slots/:id_slot",           ex_wrapper(routes.post_slots));
+    ctx_http.post("/slots/:id_slot",      ex_wrapper(routes.post_slots));
 }
 
 // SIGINT and SIGTERM are blocked in all threads and taken by one thread, so the handler may lock mutexes
@@ -116,17 +96,6 @@ static bool server_prepare_params(common_params & params) {
     if (params.model.path.empty()) {
         SRV_ERR("%s", "no model is given, use -m\n");
         return false;
-    }
-
-    if (params.n_parallel < 0) {
-        SRV_TRC("%s", "n_parallel is set to auto, using n_parallel = 4 and kv_unified = true\n");
-        params.n_parallel = 4;
-        params.kv_unified = true;
-    }
-
-    if (params.kv_unified_per_slot > 0 && params.n_ctx == 0) {
-        params.n_ctx = params.n_parallel * params.kv_unified_per_slot;
-        SRV_INF("--kv-unified-per-slot: KV pool size = %d * %d = %d\n", params.n_parallel, params.kv_unified_per_slot, params.n_ctx);
     }
 
     const auto model_name = params.model.get_name();

@@ -93,9 +93,6 @@ std::vector<nano_token> common_sampler_sample_and_accept_n_rejection(struct comm
 // assume idxs == [ 0, 1, 2, ..., draft.size() ]
 std::vector<nano_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct nano_context * ctx, const nano_tokens & draft, bool grammar_first = false);
 
-bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl);
-
-// helpers
 
 // access the internal list of current candidate tokens
 // if do_sort == true, the candidates are guaranteed to be sorted afterwards (in descending order of probability)

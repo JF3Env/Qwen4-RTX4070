@@ -100,8 +100,6 @@ void server_context_impl::update_slots() {
         if (all_idle) {
             SRV_TRC("%s", "all slots are idle\n");
 
-            metrics_flush_idle();
-
             return; // skip further processing
 
         } else {
@@ -319,9 +317,7 @@ void server_context_impl::pre_decode() {
 
     // generate the actual drafts (if any)
     if (!drafting.empty()) {
-        queue_tasks.yield_to_queue([&]() {
-            common_speculative_draft(spec.get());
-        });
+        common_speculative_draft(spec.get());
     }
 
     // make checkpoints if needed
@@ -495,11 +491,6 @@ void server_context_impl::pre_decode() {
                         // reuse any previously computed tokens that are common with the new prompt
                         n_past = slot.prompt.tokens.get_common_prefix(input_tokens);
 
-                        // the children start from the shared prefix, do not go past it
-                        if (slot.task->n_tokens_shared > 0) {
-                            n_past = std::min(n_past, slot.task->n_tokens_shared);
-                        }
-
                         const auto n_cache_reuse = slot.task->params.n_cache_reuse;
 
                             // a shared cell cannot be shifted, it would move for the other slot too
@@ -671,8 +662,6 @@ void server_context_impl::pre_decode() {
                     slot.stats.n_prompt_cached    = n_past;
                     slot.stats.n_prompt_processed = 0;
 
-                    metrics.add_prompt_cached(n_past);
-
                     slot.prompt.tokens.keep_first(n_past);
 
                     // this is to signal the client that the request has started processing
@@ -702,24 +691,6 @@ void server_context_impl::pre_decode() {
                     slot.shares_cells = false;
                 }
 
-                // shared prompt prefix: once it is processed, the children continue from it with their own prompt
-                bool wait_shared = false;
-                if (slot.task->n_tokens_shared > 0) {
-                    const bool is_shared_done = slot.prompt.n_tokens() == slot.task->n_tokens_shared;
-                    for (auto & other : slots) {
-                        if (other.state != SLOT_STATE_WAIT_OTHER || other.task->id_parent != slot.task->id) {
-                            continue;
-                        }
-                        if (is_shared_done) {
-                            SLT_TRC(slot, " - copying shared prompt (%d tokens) to child %d\n", slot.prompt.n_tokens(), other.id);
-                            slot.copy_prompt_to(other);
-                            other.state = SLOT_STATE_STARTED;
-                        } else {
-                            wait_shared = true;
-                        }
-                    }
-                }
-
                 bool do_checkpoint = params_base.n_ctx_checkpoints > 0;
 
                 // make checkpoints only for completion tasks
@@ -744,11 +715,6 @@ void server_context_impl::pre_decode() {
                     nano_token cur_tok = input_tokens[slot.prompt.n_tokens()];
                     if (cur_tok == NANO_TOKEN_NULL) {
                         break; // end of text chunk
-                    }
-
-                    // stop at the end of the shared prefix, the children are started from this state
-                    if (wait_shared && slot.prompt.n_tokens() == slot.task->n_tokens_shared) {
-                        break;
                     }
 
                     // a waiting slot copies the state from here in the next iteration
@@ -913,9 +879,6 @@ bool server_context_impl::preempt_slot(int32_t off) {
         victim->preempt_state  = victim->state == SLOT_STATE_GENERATING ? SLOT_STATE_GENERATING : SLOT_STATE_PROCESSING_PROMPT;
     }
 
-    metrics.n_kv_preempted++;
-    metrics.n_kv_preempted_tokens += victim->prompt.n_tokens();
-
     // cells shared with another slot (see copy_prefix_to) stay with it, only the cells of this request are freed
     // prompt_clear() ends the sharing, the recompute fills cells of its own
     victim->prompt_clear();
@@ -929,8 +892,6 @@ bool server_context_impl::preempt_slot(int32_t off) {
 // throw std::runtime_error on fatal error
 bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
     SRV_DBG("n_batch (effective) = %d, off = %d\n", n_batch, off);
-
-    metrics_pre_decode();
 
     if (batch.size() == 0) {
         SRV_WRN("%s", "no tokens to decode\n");
@@ -949,15 +910,10 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
         has_output |= batch.tokens[i].output;
     }
 
-    // yield to the queue, so we can still handle metrics tasks while decoding
-    // note: the sync is done here too, so that the wait is also covered by the yield
-    int ret = 0;
-    queue_tasks.yield_to_queue([&]() {
-        ret = nano_process(ctx_tgt, NANO_PROCESS_TYPE_DECODE, batch.view.get());
-        if (ret == 0 && has_output) {
-            nano_synchronize(ctx_tgt);
-        }
-    });
+    int ret = nano_process(ctx_tgt, NANO_PROCESS_TYPE_DECODE, batch.view.get());
+    if (ret == 0 && has_output) {
+        nano_synchronize(ctx_tgt);
+    }
 
     if (ret != 0) {
         // a failing batch is retried in halves, so with a single token the one at `off` is the one that cannot
@@ -1020,18 +976,15 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
 
         return false; // retry with the updated n_batch
     } else {
-        // success, apply batch metrics
-        metrics_post_decode(off, batch.view.size(), has_output);
+        // success, update slot prompt stats
+        prompt_stats_post_decode(off, batch.view.size(), has_output);
     }
 
     // TODO: avoid restoring the draft context and re-evaluating the drafted tokens when not needed [TAG_SPEC_AVOID_DRAFT_REEVAL]
     //       for now, always re-evaluate for simplicity
     //       ref: upstream PR #22728
     if (spec) {
-        bool ok = true;
-        queue_tasks.yield_to_queue([&]() {
-            ok = common_speculative_process(spec.get(), batch.view);
-        });
+        const bool ok = common_speculative_process(spec.get(), batch.view);
 
         if (!ok) {
             SRV_ERR("%s", "failed to process speculative batch\n");
@@ -1057,8 +1010,6 @@ bool server_context_impl::decode(int32_t & n_batch, int32_t off) {
                 SLT_TRC(slot, " - copying state to child %d\n", child->id);
 
                 GGML_ASSERT(child->state == SLOT_STATE_WAIT_OTHER);
-                // children with their own prompt are started at the end of the shared prefix
-                GGML_ASSERT(slot.task->n_tokens_shared == 0);
 
                 slot.copy_state_to(*child);
                 child->state = SLOT_STATE_DONE_PROMPT;

@@ -37,7 +37,6 @@ using json = common_json;
 #define SRV_ERR(fmt, ...) LOG_ERR("srv  %12.*s: " fmt, 12, __func__, __VA_ARGS__)
 #define SRV_CNT(fmt, ...) LOG_CNT(""              fmt,               __VA_ARGS__)
 
-using raw_buffer = std::vector<uint8_t>;
 
 template <typename T>
 static T json_value(const json & body, const std::string & key, const T & default_value) {
@@ -57,10 +56,7 @@ static T json_value(const json & body, const std::string & key, const T & defaul
 // https://community.openai.com/t/openai-chat-list-of-error-codes-and-types/357791/11
 enum error_type {
     ERROR_TYPE_INVALID_REQUEST,
-    ERROR_TYPE_AUTHENTICATION,
     ERROR_TYPE_SERVER,
-    ERROR_TYPE_NOT_FOUND,
-    ERROR_TYPE_PERMISSION,
     ERROR_TYPE_UNAVAILABLE, // custom error
     ERROR_TYPE_NOT_SUPPORTED, // custom error
     ERROR_TYPE_EXCEED_CONTEXT_SIZE, // custom error
@@ -95,9 +91,6 @@ struct server_grammar_trigger {
 json format_error_response(const std::string & message, const enum error_type type);
 
 // path of the running nano-server binary, used to spawn siblings. throws on failure
-std::filesystem::path get_server_exec_path();
-
-//
 // random string / id
 //
 
@@ -134,9 +127,6 @@ public:
     explicit server_tokens(const nano_tokens & tokens);
 
     // for debugging
-    std::string str() const;
-
-    // the next position after n_tokens. if n_tokens < 0, return the next position after all tokens.
     nano_pos pos_next(int64_t n_tokens = -1) const;
 
     // number of tokens with position < max_pos
@@ -250,9 +240,6 @@ struct server_chat_params {
 };
 
 // used by /completions endpoint
-json oaicompat_completion_params_parse(const json & body);
-
-// used by /chat/completions endpoint
 json oaicompat_chat_params_parse(
     const nano_vocab * vocab,
     json & body, /* openai api json semantics */
@@ -350,72 +337,6 @@ struct server_slot_stats {
     json to_json() const;
 };
 
-// shared between server_context_impl and server_task_result_*
-// unlike server_slot_stats, server_metrics is server-global and cumulative, not tied to a slot
-struct server_metrics {
-    int64_t t_start = 0;
-
-    struct bucket {
-        uint64_t count = 0; // number of tokens
-        uint64_t steps = 0; // number of decode steps,
-                            // this excludes first generated token (logits from prompt batch)
-        uint64_t time  = 0; // in microseconds
-
-        // the rate uses the decode steps, so that "free" tokens do not inflate it
-        double n_per_second() const {
-            return time > 0 ? (double) steps / (double) time * 1e6 : 0.0;
-        }
-
-        void add(uint64_t n, uint64_t n_steps, uint64_t t_us) {
-            count += n;
-            steps += n_steps;
-            time  += t_us;
-        }
-    };
-
-    // these are reset by reset_bucket(), only the rate is read from them
-    bucket prompt_bucket;
-    bucket predict_bucket;
-
-    // metrics below are cumulative since the server started
-    bucket prompt; // only processed tokens, cached ones are counted separately below
-    bucket predict;
-
-    // tokens reused from the cache need no decode, so they only have a count
-    uint64_t n_prompt_cached = 0;
-
-    uint64_t n_tokens_max = 0;
-
-    uint64_t n_decode     = 0;
-    uint64_t n_busy_slots = 0;
-
-    uint64_t n_kv_preempted        = 0; // Requests paused because the KV cache was full
-    uint64_t n_kv_preempted_tokens = 0; // Tokens whose KV cells were freed by it and must be recomputed
-
-    uint64_t n_draft_tokens      = 0; // Total draft tokens generated
-    uint64_t n_draft_accepted    = 0; // Draft tokens actually accepted
-    uint64_t n_draft_verif_steps = 0; // Total draft token verification steps by the target model
-    std::vector<uint64_t> n_accepted_per_pos; // Accepted tokens per draft position
-
-    void init() {
-        t_start = ggml_time_us();
-    }
-
-    void reset_bucket() {
-        prompt_bucket  = {};
-        predict_bucket = {};
-    }
-
-    void add_prompt(uint64_t n_tokens, uint64_t t_us) {
-        prompt       .add(n_tokens, n_tokens, t_us);
-        prompt_bucket.add(n_tokens, n_tokens, t_us);
-    }
-
-    void add_prompt_cached(uint64_t n_tokens) {
-        n_prompt_cached += n_tokens;
-    }
-};
-
 //
 // other utils
 //
@@ -428,82 +349,10 @@ std::string tokens_to_str(nano_context * ctx, const nano_tokens & tokens);
 std::string tokens_to_str(const nano_vocab * vocab, const nano_tokens & tokens);
 
 // format incomplete utf-8 multibyte character for output
-std::string tokens_to_output_formatted_string(const nano_context * ctx, const nano_token token);
-
-// format server-sent event (SSE), return the formatted string to send
 // note: if data is a json array, it will be sent as multiple events, one per item
 std::string format_oai_sse(const json & data);
 
-std::string format_oai_resp_sse(const json & data);
-
-// format Anthropic-style SSE with event types
-std::string format_anthropic_sse(const json & data);
-
 bool is_valid_utf8(const std::string & str);
-
-// simple implementation of a pipe
-// used for streaming data between threads
-template<typename T>
-struct server_pipe {
-    std::mutex mutex;
-    std::condition_variable cv;
-    std::queue<T> queue;
-    std::atomic<bool> writer_closed{false};
-    std::atomic<bool> reader_closed{false};
-
-    // 0 = unbounded (default)
-    // > 0, write() drops the oldest item once the queue is full
-    size_t max_size = 0;
-
-    void close_write() {
-        writer_closed.store(true, std::memory_order_relaxed);
-        cv.notify_all();
-    }
-
-    void close_read() {
-        reader_closed.store(true, std::memory_order_relaxed);
-        cv.notify_all();
-    }
-
-    // close_on_stop = true: should_stop means the reader is gone for good, so the writer is told the pipe is broken.
-    // close_on_stop = false: should_stop is a per-read deadline and further reads still come, so the pipe stays usable.
-    bool read(T & output, const std::function<bool()> & should_stop, bool close_on_stop = true) {
-        std::unique_lock<std::mutex> lk(mutex);
-        constexpr auto poll_interval = std::chrono::milliseconds(500);
-        while (true) {
-            if (!queue.empty()) {
-                output = std::move(queue.front());
-                queue.pop();
-                return true;
-            }
-            if (writer_closed.load()) {
-                return false; // clean EOF
-            }
-            if (should_stop && should_stop()) { // a null should_stop means "never stop"
-                if (close_on_stop) {
-                    close_read(); // signal broken pipe to writer
-                }
-                return false; // cancelled / deadline reached
-            }
-            cv.wait_for(lk, poll_interval);
-        }
-    }
-
-    bool write(T && data) {
-        std::lock_guard<std::mutex> lk(mutex);
-        if (reader_closed.load()) {
-            return false; // broken pipe
-        }
-        if (max_size > 0) {
-            while (queue.size() >= max_size) {
-                queue.pop(); // drop oldest to stay bounded
-            }
-        }
-        queue.push(std::move(data));
-        cv.notify_one();
-        return true;
-    }
-};
 
 // the model name reported by the server: the first alias, else the model's repo or path
 std::string server_get_model_name(const common_params & params);

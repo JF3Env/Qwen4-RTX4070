@@ -147,35 +147,16 @@ static bool request_origin_is_allowed(const std::string & cors_origins, const ht
 }
 
 bool server_http_context::init(const common_params & params) {
-
-    path_prefix = params.api_prefix;
     port = params.port;
 
-    pimpl->hosts = params.hostnames;
-    size_t n_tcp_hosts = 0;
-    for (const auto & host : pimpl->hosts) {
-        if (!string_ends_with(host, ".sock")) {
-            n_tcp_hosts++;
-        }
-    }
-    if (port == 0 && n_tcp_hosts > 1) {
-        SRV_ERR("%s", "--port 0 is not supported with multiple TCP addresses\n");
+    pimpl->hosts = params.hostnames.empty() ? std::vector<std::string>{"127.0.0.1"} : std::vector<std::string>{params.hostnames.front()};
+    pimpl->servers.emplace_back();
+    if (!init_listener(params)) {
         return false;
-    }
-    for (size_t i = 0; i < pimpl->hosts.size(); ++i) {
-        pimpl->servers.emplace_back();
-        if (!init_listener(params)) {
-            return false;
-        }
-        // with multiple TCP addresses, [::] must not also claim 0.0.0.0
-        if (n_tcp_hosts > 1) {
-            pimpl->servers.back()->set_ipv6_v6only(true);
-        }
     }
 
     pimpl->n_threads_http = params.n_threads_http;
     if (pimpl->n_threads_http < 1) {
-        // +4 threads for monitoring, health and MCP.
         pimpl->n_threads_http = std::max(params.n_parallel + 4, static_cast<int32_t>(std::thread::hardware_concurrency() - 1));
     }
     SRV_TRC("using %d threads for HTTP server\n", pimpl->n_threads_http);
@@ -184,25 +165,7 @@ bool server_http_context::init(const common_params & params) {
 
 bool server_http_context::init_listener(const common_params & params) {
     auto & srv = pimpl->servers.back();
-
-#ifdef CPPHTTPLIB_OPENSSL_SUPPORT
-    if (!params.ssl_file_key.empty() && !params.ssl_file_cert.empty()) {
-        SRV_TRC("running with SSL: key = %s, cert = %s\n", params.ssl_file_key.c_str(), params.ssl_file_cert.c_str());
-        srv = std::make_unique<httplib::SSLServer>(
-            params.ssl_file_cert.c_str(), params.ssl_file_key.c_str()
-        );
-        is_ssl = true;
-    } else {
-        SRV_TRC("%s", "running without SSL\n");
-        srv = std::make_unique<httplib::Server>();
-    }
-#else
-    if (params.ssl_file_key != "" && params.ssl_file_cert != "") {
-        SRV_ERR("%s", "the server is built without SSL support\n");
-        return false;
-    }
-    srv.reset(new httplib::Server());
-#endif
+    srv = std::make_unique<httplib::Server>();
 
     srv->set_default_headers({{"Server", "nano-inference"}});
     // srv->set_logger(log_server_request); // TODO @ngxson : this is too spamy, no very useful; improve it in the future
@@ -268,12 +231,8 @@ bool server_http_context::init_listener(const common_params & params) {
     // Middlewares
     //
 
-    static const std::unordered_set<std::string> frontend_paths = { "/" };
-
     static const std::unordered_set<std::string> get_public_endpoints = {
-        "/",
         "/health",
-        "/v1/health",
     };
 
     auto middleware_validate_api_key = [api_keys = params.api_keys](const httplib::Request & req, httplib::Response & res) {
@@ -282,17 +241,13 @@ bool server_http_context::init_listener(const common_params & params) {
             return true;
         }
 
-        // If path is public or a UI asset, skip validation
+        // If path is public, skip validation
         if (get_public_endpoints.count(req.path)) {
             return true;
         }
 
         // Check for API key in the Authorization header
         std::string req_api_key = req.get_header_value("Authorization");
-        if (req_api_key.empty()) {
-            // retry with anthropic header
-            req_api_key = req.get_header_value("X-Api-Key");
-        }
 
         // remove the "Bearer " prefix if needed
         static std::string prefix = "Bearer ";
@@ -323,11 +278,8 @@ bool server_http_context::init_listener(const common_params & params) {
         return false;
     };
 
-    auto middleware_server_state = [this](const httplib::Request & req, httplib::Response & res) {
+    auto middleware_server_state = [this](const httplib::Request &, httplib::Response & res) {
         if (!is_ready.load()) {
-            if (frontend_paths.count(req.path)) {
-                return true; // frontend asset, allow it to load and show "loading"
-            }
             // no endpoints are allowed to be accessed when the server is not ready
             // this is to prevent any data races or inconsistent states
             res.status = 503;
@@ -373,7 +325,7 @@ bool server_http_context::init_listener(const common_params & params) {
             res.set_content("", "text/html"); // blank response, no data
             return httplib::Server::HandlerResponse::Handled; // skip further processing
         }
-        if (!request_origin_is_allowed(params.cors_origins, req, frontend_paths.count(req.path) > 0)) {
+        if (!request_origin_is_allowed(params.cors_origins, req, false)) {
             SRV_WRN("(CORS) rejected cross-origin request: %s %s, host = '%s', origin = '%s', sec-fetch-site = '%s'\n",
                     req.method.c_str(), req.path.c_str(), req.get_header_value("Host").c_str(),
                     req.get_header_value("Origin").c_str(), req.get_header_value("Sec-Fetch-Site").c_str());
@@ -410,28 +362,11 @@ bool server_http_context::start() {
     // Bind and listen
 
     listening_addresses.clear();
-    for (size_t i = 0; i < pimpl->servers.size(); ++i) {
-        const auto & srv = pimpl->servers[i];
-        const auto & host = pimpl->hosts[i];
-        const bool is_sock = string_ends_with(host, ".sock");
-        bool was_bound;
-        if (is_sock) {
-            SRV_TRC("%s", "setting address family to AF_UNIX\n");
-            srv->set_address_family(AF_UNIX);
-            // AF_UNIX ignores the port, but bind_to_port requires a nonzero value.
-            was_bound = srv->bind_to_port(host, 8080);
-        } else {
-            srv->set_tcp_nodelay(true);
-            if (port == 0) {
-                const auto bound_port = srv->bind_to_any_port(host);
-                was_bound = bound_port >= 0;
-                if (was_bound) {
-                    port = bound_port;
-                }
-            } else {
-                was_bound = srv->bind_to_port(host, port);
-            }
-        }
+    {
+        const auto & srv = pimpl->servers[0];
+        const auto & host = pimpl->hosts[0];
+        srv->set_tcp_nodelay(true);
+        const bool was_bound = srv->bind_to_port(host, port);
         if (!was_bound) {
             SRV_ERR("couldn't bind HTTP server socket, hostname: %s, port: %d\n", host.c_str(), port);
             stop();
@@ -446,8 +381,7 @@ bool server_http_context::start() {
                 display_host = "localhost";
             }
         }
-        listening_addresses.push_back(is_sock ? string_format("unix://%s", host.c_str())
-                                              : string_format("%s://%s:%d", is_ssl ? "https" : "http", display_host.c_str(), port));
+        listening_addresses.push_back(string_format("http://%s:%d", display_host.c_str(), port));
     }
 
     // n_threads_http fixed threads (always alive), plus up to 1024 dynamic threads destroyed after each request
@@ -537,25 +471,6 @@ static std::map<std::string, std::string> get_params(const httplib::Request & re
     return params;
 }
 
-static std::map<std::string, std::string> get_headers(const httplib::Request & req) {
-    std::map<std::string, std::string> headers;
-    for (const auto & [key, value] : req.headers) {
-        headers[key] = value;
-    }
-    return headers;
-}
-
-static std::string build_query_string(const httplib::Request & req) {
-    std::string qs;
-    for (const auto & [key, value] : req.params) {
-        if (!qs.empty()) {
-            qs += '&';
-        }
-        qs += httplib::encode_query_component(key) + "=" + httplib::encode_query_component(value);
-    }
-    return qs;
-}
-
 // using unique_ptr for request to allow safe capturing in lambdas
 using server_http_req_ptr = std::unique_ptr<server_http_req>;
 
@@ -600,94 +515,31 @@ static void process_handler_response(server_http_req_ptr && request, server_http
 }
 
 void server_http_context::get(const std::string & path, const server_http_context::handler_t & handler) const {
-    handlers.emplace(path, handler);
     auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
         server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
             get_params(req),
-            get_headers(req),
-            req.path,
-            build_query_string(req),
             req.body,
-            {},
             req.is_connection_closed
         });
         server_http_res_ptr response = handler(*request);
         process_handler_response(std::move(request), response, res);
     };
-    const std::string full_path = path_prefix + path;
     for (const auto & srv : pimpl->servers) {
-        srv->Get(full_path, callback);
+        srv->Get(path, callback);
     }
 }
 
 void server_http_context::post(const std::string & path, const server_http_context::handler_t & handler) const {
-    handlers.emplace(path, handler);
-    auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
-        std::string body = req.body;
-        std::map<std::string, uploaded_file> files;
-
-        if (req.is_multipart_form_data()) {
-            // translate text fields to a JSON object and use it as the body
-            json form_json = json::object();
-            for (const auto & [key, field] : req.form.fields) {
-                if (form_json.contains(key)) {
-                    // if the key already exists, convert it to an array
-                    if (!form_json[key].is_array()) {
-                        json existing_value = form_json[key];
-                        form_json[key] = json::array({existing_value});
-                    }
-                    form_json[key].push_back(field.content);
-                } else {
-                    form_json[key] = field.content;
-                }
-            }
-            body = form_json.dump();
-
-            // populate files from multipart form
-            for (const auto & [key, file] : req.form.files) {
-                files[key] = uploaded_file{
-                    raw_buffer(file.content.begin(), file.content.end()),
-                    file.filename,
-                    file.content_type,
-                };
-            }
-        }
-
-        server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
-            get_params(req),
-            get_headers(req),
-            req.path,
-            build_query_string(req),
-            body,
-            std::move(files),
-            req.is_connection_closed
-        });
-        server_http_res_ptr response = handler(*request);
-        process_handler_response(std::move(request), response, res);
-    };
-    const std::string full_path = path_prefix + path;
-    for (const auto & srv : pimpl->servers) {
-        srv->Post(full_path, callback);
-    }
-}
-
-void server_http_context::del(const std::string & path, const server_http_context::handler_t & handler) const {
-    handlers.emplace(path, handler);
     auto callback = [handler](const httplib::Request & req, httplib::Response & res) {
         server_http_req_ptr request = std::make_unique<server_http_req>(server_http_req{
             get_params(req),
-            get_headers(req),
-            req.path,
-            build_query_string(req),
             req.body,
-            {},
             req.is_connection_closed
         });
         server_http_res_ptr response = handler(*request);
         process_handler_response(std::move(request), response, res);
     };
-    const std::string full_path = path_prefix + path;
     for (const auto & srv : pimpl->servers) {
-        srv->Delete(full_path, callback);
+        srv->Post(path, callback);
     }
 }

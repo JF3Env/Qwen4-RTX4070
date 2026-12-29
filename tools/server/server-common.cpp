@@ -29,17 +29,6 @@
 #include <poll.h>
 #include <unistd.h>
 
-#include <unistd.h>
-
-std::filesystem::path get_server_exec_path() {
-    char path[FILENAME_MAX];
-    ssize_t count = readlink("/proc/self/exe", path, FILENAME_MAX);
-    if (count <= 0) {
-        throw std::runtime_error("failed to resolve /proc/self/exe");
-    }
-    return std::filesystem::path(std::string(path, count));
-}
-
 json format_error_response(const std::string & message, const enum error_type type) {
     std::string type_str;
     int code = 500;
@@ -48,21 +37,9 @@ json format_error_response(const std::string & message, const enum error_type ty
             type_str = "invalid_request_error";
             code = 400;
             break;
-        case ERROR_TYPE_AUTHENTICATION:
-            type_str = "authentication_error";
-            code = 401;
-            break;
-        case ERROR_TYPE_NOT_FOUND:
-            type_str = "not_found_error";
-            code = 404;
-            break;
         case ERROR_TYPE_SERVER:
             type_str = "server_error";
             code = 500;
-            break;
-        case ERROR_TYPE_PERMISSION:
-            type_str = "permission_error";
-            code = 403;
             break;
         case ERROR_TYPE_NOT_SUPPORTED:
             type_str = "not_supported_error";
@@ -244,15 +221,6 @@ nano_pos server_tokens::pos_next(int64_t n_tokens) const {
 
 size_t server_tokens::size_up_to_pos(nano_pos max_pos) const {
     return std::min((size_t) max_pos, tokens.size());
-}
-
-std::string server_tokens::str() const {
-    std::ostringstream oss;
-    oss << "tokens: ";
-    for (size_t idx = 0; idx < tokens.size(); ++idx) {
-        oss << "idx:" << idx << " " << tokens[idx] << " ";
-    }
-    return oss.str();
 }
 
 void server_tokens::push_back(nano_token tok) {
@@ -549,45 +517,6 @@ std::vector<server_tokens> tokenize_input_prompts(const nano_vocab * vocab, cons
 //
 // OAI utils
 //
-
-// used by /completions endpoint
-json oaicompat_completion_params_parse(const json & body) {
-    json nano_params;
-
-    if (!body.contains("prompt")) {
-        throw std::runtime_error("\"prompt\" is required");
-    }
-
-    // Handle "stop" field
-    if (body.contains("stop") && body.at("stop").is_string()) {
-        nano_params["stop"] = json::array({body.at("stop").get<std::string>()});
-    } else {
-        nano_params["stop"] = json_value(body, "stop", json::array());
-    }
-
-    // Handle "echo" field
-    if (json_value(body, "echo", false)) {
-        throw std::runtime_error("Only no echo is supported");
-    }
-
-    // Params supported by OAI but unsupported by Nano Inference
-    static const std::vector<std::string> unsupported_params { "best_of", "suffix" };
-    for (const auto & param : unsupported_params) {
-        if (body.contains(param)) {
-            throw std::runtime_error("Unsupported param: " + param);
-        }
-    }
-
-    // Copy remaining properties to nano_params
-    for (const auto & item : body.items()) {
-        // Exception: if "n_predict" is present, we overwrite the value specified earlier by "max_tokens"
-        if (!nano_params.contains(item.key()) || item.key() == "n_predict") {
-            nano_params[item.key()] = item.value();
-        }
-    }
-
-    return nano_params;
-}
 
 static void oaicompat_content_validate_text(const json & content) {
     for (const auto & p : content) {
@@ -925,22 +854,6 @@ std::string tokens_to_str(const nano_vocab * vocab, const nano_tokens & tokens) 
     return tokens_to_str(vocab, tokens.begin(), tokens.end());
 }
 
-// format incomplete utf-8 multibyte character for output
-std::string tokens_to_output_formatted_string(const nano_context * ctx, const nano_token token) {
-    std::string out = token == NANO_TOKEN_NULL ? "" : common_token_to_piece(ctx, token);
-
-    // if the size is 1 and first bit is 1, meaning it's a partial character
-    //   (size > 1 meaning it's already a known token)
-    if (out.size() == 1 && (out[0] & 0x80) == 0x80) {
-        std::stringstream ss;
-        ss << std::hex << (out[0] & 0xff);
-        std::string res(ss.str());
-        out = "byte: \\x" + res;
-    }
-
-    return out;
-}
-
 // format server-sent event (SSE), return the formatted string to send
 // note: if data is a json array, it will be sent as multiple events, one per item
 std::string format_oai_sse(const json & data) {
@@ -957,47 +870,6 @@ std::string format_oai_sse(const json & data) {
         }
     } else {
         send_single(data);
-    }
-
-    return ss.str();
-}
-
-std::string format_oai_resp_sse(const json & data) {
-    std::ostringstream ss;
-    auto send_single = [&ss](const json & event_obj) {
-        ss << "event: " << event_obj.at("event").get<std::string>() << "\n";
-        ss << "data: " << safe_json_to_str(event_obj.at("data")) << "\n\n";
-    };
-
-    if (data.is_array()) {
-        for (const auto & item : data) {
-            send_single(item);
-        }
-    } else {
-        send_single(data);
-    }
-
-    return ss.str();
-}
-
-std::string format_anthropic_sse(const json & data) {
-    std::ostringstream ss;
-
-    auto send_event = [&ss](const json & event_obj) {
-        if (event_obj.contains("event") && event_obj.contains("data")) {
-            ss << "event: " << event_obj.at("event").get<std::string>() << "\n";
-            ss << "data: " << safe_json_to_str(event_obj.at("data")) << "\n\n";
-        } else {
-            ss << "data: " << safe_json_to_str(event_obj) << "\n\n";
-        }
-    };
-
-    if (data.is_array()) {
-        for (const auto & event : data) {
-            send_event(event);
-        }
-    } else {
-        send_event(data);
     }
 
     return ss.str();
