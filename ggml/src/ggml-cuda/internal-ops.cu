@@ -2613,15 +2613,15 @@ static void ggml_cuda_internal_dflash2_selector(ggml_backend_cuda_context & ctx,
 //       }
 //   }
 //
-// Phase 2 PTX sm_89: explicit ld.global.cv.s32 + fence.sc.sys wait in thread 0,
-// coalesced 128-bit PCIe burst read (ld.global.nc.v4.u32) into SMEM, then
-// parallel PTX cvt.f32.f16 + vectorized st.global.v4.f32 IQ4_NL->F32 dequantize
+// Phase 2 PTX sm_89: FIFO gpu_done counter (hdr[2]) + ld.global.cv.s32 wait + fence.sc.sys,
+// coherent 128-bit PCIe burst read (ld.global.cv.v4.u32) into SMEM, slot release (st.global.wt.s32),
+// and parallel PTX cvt.f32.f16 + vectorized st.global.v4.f32 IQ4_NL->F32 dequantize
 // directly into device VRAM (eliminating both the synchronous io_uring wait and
 // the CPU get_rows graph split).
 // -----------------------------------------------------------------------------
 static __global__ void ple_sync_dequant_iq4_nl_ptx(
         float * __restrict__ dst,
-        const uint8_t * __restrict__ host_base,
+        uint8_t * __restrict__ host_base,
         const uint32_t n_blocks) {
     __shared__ int32_t s_target;
     __shared__ alignas(16) uint8_t s_raw[16384];
@@ -2631,14 +2631,16 @@ static __global__ void ple_sync_dequant_iq4_nl_ptx(
         s_lut[threadIdx.x] = (float) kvalues_iq4nl[threadIdx.x];
     }
     if (threadIdx.x == 0) {
-        const int32_t * expect_p = (const int32_t *) host_base;
-        const int32_t * bell_p   = expect_p + 1;
-        int32_t target;
-        asm volatile("ld.global.cv.s32 %0, [%1];" : "=r"(target) : "l"(expect_p));
+        int32_t * hdr = (int32_t *) host_base;
+        const int32_t * bell_p = hdr + 1;
+        int32_t * gpu_done_p   = hdr + 2;
+        int32_t prev_done;
+        asm volatile("ld.global.cv.s32 %0, [%1];" : "=r"(prev_done) : "l"(gpu_done_p));
+        const int32_t target = prev_done + 1;
         for (;;) {
             int32_t done;
             asm volatile("ld.global.cv.s32 %0, [%1];" : "=r"(done) : "l"(bell_p));
-            if (done == target) {
+            if ((int32_t) (done - target) >= 0) {
                 break;
             }
             __nanosleep(64);
@@ -2655,7 +2657,7 @@ static __global__ void ple_sync_dequant_iq4_nl_ptx(
         uint32_t v0, v1, v2, v3;
         const uint8_t * sp = src + (idx << 4);
         asm volatile(
-            "ld.global.nc.v4.u32 {%0, %1, %2, %3}, [%4];"
+            "ld.global.cv.v4.u32 {%0, %1, %2, %3}, [%4];"
             : "=r"(v0), "=r"(v1), "=r"(v2), "=r"(v3)
             : "l"(sp));
         uint32_t * dp = (uint32_t *) (s_raw + (idx << 4));
@@ -2665,6 +2667,11 @@ static __global__ void ple_sync_dequant_iq4_nl_ptx(
         dp[3] = v3;
     }
     __syncthreads();
+    if (threadIdx.x == 0) {
+        int32_t * gpu_done_p = ((int32_t *) host_base) + 2;
+        asm volatile("fence.sc.sys;" ::: "memory");
+        asm volatile("st.global.wt.s32 [%0], %1;" :: "l"(gpu_done_p), "r"(s_target) : "memory");
+    }
 
     for (uint32_t b = threadIdx.x; b < n_blocks; b += blockDim.x) {
         const uint8_t * bp = s_raw + b * (uint32_t) sizeof(block_iq4_nl);
@@ -2717,7 +2724,7 @@ static bool ggml_cuda_internal_ple_sync_copy_supported(const ggml_tensor * op) {
 }
 
 static void ggml_cuda_internal_ple_sync_copy(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-    const uint8_t * host = (const uint8_t *) ggml_cuda_internal_address(dst, 0);
+    uint8_t * host = (uint8_t *) const_cast<void *>(ggml_cuda_internal_address(dst, 0));
     GGML_ASSERT(host != nullptr);
     const uint32_t n_blocks = (uint32_t) (ggml_nelements(dst) / QK4_NL);
     ple_sync_dequant_iq4_nl_ptx<<<1, 256, 0, ctx.stream()>>>((float *) dst->data, host, n_blocks);

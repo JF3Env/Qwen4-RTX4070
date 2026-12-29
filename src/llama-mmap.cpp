@@ -1445,7 +1445,12 @@ struct llama_file_row_reader::impl {
                 ((seq & 1) ? llama_file_row_reader::ASYNC_SLOT_BYTES : 0);
         uint8_t * dst = (uint8_t *) async_base + slot_off;
 
+        // Wait until the GPU has consumed the slot being reused (seq - 2) into SMEM.
+        // In single-round decode (sync per round), hdr[2] is already seq - 1 so this does not wait.
         int32_t * hdr = (int32_t *) async_base;
+        while ((int32_t) (__atomic_load_n(&hdr[2], __ATOMIC_ACQUIRE) - (seq - 2)) < 0) {
+            std::this_thread::yield();
+        }
         __atomic_store_n(&hdr[0], seq, __ATOMIC_RELEASE);
 
         const uint32_t smask = *sq_mask;

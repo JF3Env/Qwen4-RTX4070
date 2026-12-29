@@ -77,3 +77,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-053](defects/DEF-053.md) | 2026-12-28 | llama-moe-cache / ggml-cpu / ggml-cuda, CPU-side AVX2 weighted MoE reduction, overlapped GPU moe_weighted_reduction, PTX sm_89 host_add_ptx, and async_reorder fusion fix | FIXED |
 | [DEF-054](defects/DEF-054.md) | 2026-12-29 | negative experiment, PTX sm_89 cache_book_ptx with SMEM head/tail and zero-collision parallel unlink | WONTFIX |
 | [DEF-055](defects/DEF-055.md) | 2026-12-29 | ggml-cpu, x86-64 AVX2/AVX-VNNI inline assembly for quantize_row_q8_K and bulk hid_vec quantization | FIXED |
+| [DEF-056](defects/DEF-056.md) | 2026-12-29 | ggml-cuda / llama-mmap, fix non-coherent ld.global.nc and pipelined multi-ubatch slot race in async PLE (DEF-052) and final 200+ tok/s verification | FIXED |
