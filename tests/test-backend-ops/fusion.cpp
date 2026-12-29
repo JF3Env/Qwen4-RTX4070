@@ -4615,7 +4615,7 @@ struct test_mul_mat_branches : public test_case {
             output(ggml_cont(ctx, ggml_view_2d(ctx, x, 64, n, x->nb[1], 0)), "z");
             ggml_tensor * bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 16);
             output(ggml_add(ctx, ggml_cont(ctx, ggml_view_2d(ctx, x, 16, n, x->nb[1], 144 * f)), bias), "dt");
-            return output(ggml_sqrt(ctx, ggml_view_2d(ctx, x, 80, n, x->nb[1], 64 * f)), "out");
+            return output(ggml_abs(ctx, ggml_view_2d(ctx, x, 80, n, x->nb[1], 64 * f)), "out");
         }
         if (pattern == "heads") {
             // per-head slices of a [128 + 32, n] projection, viewed as strided [32, 4, n] and made contiguous
@@ -4656,7 +4656,7 @@ struct test_mul_mat_branches : public test_case {
             ggml_tensor * o = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, m);
             ggml_tensor * y = ggml_add(ctx, x, o);
             output(ggml_mul(ctx, y, o), "z");
-            return output(ggml_sqrt(ctx, y), "out");
+            return output(ggml_abs(ctx, y), "out");
         }
         GGML_ABORT("unknown pattern %s", pattern.c_str());
     }
