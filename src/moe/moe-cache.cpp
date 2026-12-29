@@ -879,6 +879,3 @@ size_t nano_get_memory_available() {
     return nano_moe_cache_mem_available();
 }
 
-uint32_t nano_model_moe_cache_borrow_n_tokens(const nano_model * model, ggml_backend_dev_t dev) {
-    return nano_moe_cache::borrow_n_tokens(*model, dev);
-}

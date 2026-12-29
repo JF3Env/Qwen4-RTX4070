@@ -1252,64 +1252,6 @@ void nano_batch_allocr::ubatch_print(const nano_ubatch & ubatch, int debug) {
 // interface implementation
 //
 
-struct nano_batch nano_batch_get_one(
-             nano_token * tokens,
-                 int32_t   n_tokens) {
-    return {
-        /*n_tokens =*/ n_tokens,
-        /*tokens   =*/ tokens,
-        /*embd     =*/ nullptr,
-        /*pos      =*/ nullptr,
-        /*n_seq_id =*/ nullptr,
-        /*seq_id   =*/ nullptr,
-        /*logits   =*/ nullptr,
-    };
-}
-
-struct nano_batch nano_batch_init(int32_t n_tokens_alloc, int32_t embd, int32_t n_seq_max) {
-    nano_batch batch = {
-        /*n_tokens =*/ 0,
-        /*tokens   =*/ nullptr,
-        /*embd     =*/ nullptr,
-        /*pos      =*/ nullptr,
-        /*n_seq_id =*/ nullptr,
-        /*seq_id   =*/ nullptr,
-        /*logits   =*/ nullptr,
-    };
-
-    if (embd) {
-        batch.embd = (float *) malloc(sizeof(float) * n_tokens_alloc * embd);
-    } else {
-        batch.token = (nano_token *) malloc(sizeof(nano_token) * n_tokens_alloc);
-    }
-
-    batch.pos      = (nano_pos *)     malloc(sizeof(nano_pos)      * n_tokens_alloc);
-    batch.n_seq_id = (int32_t *)       malloc(sizeof(int32_t)        * n_tokens_alloc);
-    batch.seq_id   = (nano_seq_id **) malloc(sizeof(nano_seq_id *) * (n_tokens_alloc + 1));
-    for (int i = 0; i < n_tokens_alloc; ++i) {
-        batch.seq_id[i] = (nano_seq_id *) malloc(sizeof(nano_seq_id) * n_seq_max);
-    }
-    batch.seq_id[n_tokens_alloc] = nullptr;
-
-    batch.logits   = (int8_t *)        malloc(sizeof(int8_t)         * n_tokens_alloc);
-
-    return batch;
-}
-
-void nano_batch_free(struct nano_batch batch) {
-    if (batch.token)    free(batch.token);
-    if (batch.embd)     free(batch.embd);
-    if (batch.pos)      free(batch.pos);
-    if (batch.n_seq_id) free(batch.n_seq_id);
-    if (batch.seq_id) {
-        for (int i = 0; batch.seq_id[i] != nullptr; ++i) {
-            free(batch.seq_id[i]);
-        }
-        free(batch.seq_id);
-    }
-    if (batch.logits)   free(batch.logits);
-}
-
 // nano_batch_ext
 
 size_t nano_batch_ext_select_n_embd_inp(nano_context_type ctx_type, llm_arch arch, const nano_hparams & hparams) {
@@ -1320,18 +1262,11 @@ size_t nano_batch_ext_select_n_embd_inp(nano_context_type ctx_type, llm_arch arc
     return hparams.n_embd_inp();
 }
 
-size_t nano_batch_ext_select_n_embd_state(nano_context_type ctx_type, const nano_hparams & hparams) {
-    if (ctx_type == NANO_CONTEXT_TYPE_MTP) {
-        return hparams.n_embd_nextn();
-    }
-    return 0;
-}
-
 nano_batch_ext::nano_batch_ext(nano_context * ctx) :
         n_tokens_max(nano_n_batch(ctx)),
-        n_embd_inp(nano_batch_ext_select_n_embd_inp(ctx->get_cparams().ctx_type, nano_get_model(ctx)->arch, nano_get_model(ctx)->hparams)),
+        n_embd_inp(nano_batch_ext_select_n_embd_inp(NANO_CONTEXT_TYPE_DEFAULT, nano_get_model(ctx)->arch, nano_get_model(ctx)->hparams)),
         n_embd_inp_enc(nano_get_model(ctx)->hparams.n_embd_inp_enc()),
-        n_embd_state(nano_batch_ext_select_n_embd_state(ctx->get_cparams().ctx_type, nano_get_model(ctx)->hparams)),
+        n_embd_state(0),
         n_seq_max(nano_n_seq_max(ctx)),
         mem(nano_get_memory(ctx)),
         n_vocab(nano_vocab_n_tokens(nano_model_get_vocab(nano_get_model(ctx)))),
@@ -1587,10 +1522,6 @@ void nano_batch_ext_clear(nano_batch_ext * batch) {
     batch->clear();
 }
 
-int32_t nano_batch_ext_add(nano_batch_ext * batch, nano_seq_id seq_id) {
-    return batch->add_token(seq_id);
-}
-
 int32_t nano_batch_ext_add_token(nano_batch_ext * batch, nano_seq_id seq_id, nano_token id) {
     int32_t idx = batch->add_token(seq_id);
     if (idx < 0) {
@@ -1687,117 +1618,9 @@ bool nano_batch_ext_set_embd_token(nano_batch_ext * batch, int32_t idx, nano_emb
     return batch->set_token_embd(idx, embd);
 }
 
-bool nano_batch_ext_set_embd_state(nano_batch_ext * batch, int32_t idx, nano_embd embd) {
-    return batch->set_token_state(idx, embd);
-}
-
-bool nano_batch_ext_set_embd_state_row(nano_batch_ext * batch, int32_t idx, int32_t row) {
-    return batch->set_token_state_row(idx, row);
-}
-
-bool nano_batch_ext_set_output_embd(nano_batch_ext * batch, int32_t idx, bool value) {
-    return batch->set_output(idx, value);
-}
-
 bool nano_batch_ext_set_output_logits(nano_batch_ext * batch, int32_t idx, bool value) {
     return batch->set_output(idx, value);
 }
 
-bool nano_batch_ext_set_pool_span(nano_batch_ext * batch, int32_t idx, int32_t span) {
-    return batch->set_span(idx, span);
-}
-
-bool nano_batch_ext_set_pool_span_type(nano_batch_ext * batch, int32_t span, nano_pool_span_type type) {
-    return batch->set_span_type(span, type);
-}
-
-bool nano_batch_ext_set_attn_scope(nano_batch_ext * batch, int32_t idx, int32_t scope) {
-    return batch->set_attn_scope(idx, scope);
-}
-
 // nano_batch_compat
 
-void nano_batch_compat::init(nano_batch_ext & dst, const nano_batch & batch_inp, size_t n_embd_row) {
-    nano_batch_ext * batch_ext = &dst;
-
-    if (n_embd_row == 0) {
-        n_embd_row = batch_ext->n_embd_inp;
-    }
-
-    // a batch can carry both, for example the MTP hook batches
-    const bool has_token = batch_inp.token != nullptr;
-    const bool has_embd  = batch_inp.embd  != nullptr;
-
-    static const nano_seq_id default_seq_id    = 0;
-    static const int32_t      default_n_seq_id  = 1;
-
-    // auto-generates positions locally when batch_inp.pos is null, continuing from memory
-    std::vector<nano_pos> pos_next(batch_ext->n_seq_max);
-    for (nano_seq_id s = 0; s < (nano_seq_id) batch_ext->n_seq_max; ++s) {
-        pos_next[s] = nano_memory_seq_pos_max(batch_ext->mem, s) + 1; // assume next pos
-    }
-
-    for (int32_t i = 0; i < batch_inp.n_tokens; ++i) {
-        const int32_t      n_sid = batch_inp.n_seq_id ? batch_inp.n_seq_id[i]    : default_n_seq_id;
-        const nano_seq_id * sids = batch_inp.seq_id  ? batch_inp.seq_id[i]      : &default_seq_id;
-
-        nano_batch_ext::token t;
-
-        // seq_ids
-        for (int32_t s = 0; s < n_sid; ++s) {
-            t.seq_ids.insert(sids[s]);
-        }
-
-        // position(s)
-        if (batch_inp.pos) {
-            if (has_token) {
-                // token batch: one position per token
-                t.pos[0] = batch_inp.pos[i];
-            } else {
-                // embedding batch (M-RoPE): section-major layout pos[j*n_tokens + i]
-                for (uint32_t j = 0; j < batch_ext->n_pos_per_embd; ++j) {
-                    t.pos[j] = batch_inp.pos[(int32_t) j * batch_inp.n_tokens + i];
-                }
-            }
-        } else {
-            // auto-generate position from the first seq_id
-            t.pos[0] = pos_next[sids[0]]++;
-        }
-
-        // token id and/or embeddings
-        if (has_token) {
-            t.id = batch_inp.token[i];
-        }
-
-        // legacy MTP hook batches carry the hidden state next to the token ids
-        if (has_embd && has_token && batch_ext->n_embd_state > 0) {
-            t.has_state = true;
-            t.state_off = batch_ext->state.size();
-            const float * src = batch_inp.embd + (size_t) i * batch_ext->n_embd_state;
-            batch_ext->state.insert(batch_ext->state.end(), src, src + batch_ext->n_embd_state);
-        } else if (has_embd) {
-            t.has_embd = true;
-            t.embd_off = batch_ext->embd.size();
-            const float * src = batch_inp.embd + (size_t) i * n_embd_row;
-            batch_ext->embd.insert(batch_ext->embd.end(), src, src + n_embd_row);
-            batch_ext->n_embd = n_embd_row;
-        }
-
-        // output flag
-        // if no logits array is given, default to only the last token being an output
-        t.output = batch_inp.logits
-            ? (batch_inp.logits[i] != 0)
-            : (i == batch_inp.n_tokens - 1);
-
-        batch_ext->tokens.push_back(t);
-    }
-}
-
-nano_batch_compat::nano_batch_compat(nano_context * ctx, const nano_batch & batch_inp, size_t n_embd_row) {
-    batch_ext = new nano_batch_ext(ctx);
-    init(*batch_ext, batch_inp, n_embd_row);
-}
-
-nano_batch_compat::~nano_batch_compat() {
-    delete batch_ext;
-}

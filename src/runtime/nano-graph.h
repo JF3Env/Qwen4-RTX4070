@@ -38,7 +38,6 @@ enum llm_graph_type {
     LLM_GRAPH_TYPE_DEFAULT,
     LLM_GRAPH_TYPE_ENCODER,
     LLM_GRAPH_TYPE_DECODER,
-    LLM_GRAPH_TYPE_DECODER_MTP,
 };
 
 enum llm_fused_op {
@@ -261,21 +260,10 @@ bool llm_graph_buffer_cpu_only(ggml_backend_buffer_t buf);
 #define NANO_MAX_DECISION_SPANS 1024
 
 // true if the context pools spans instead of sequences
-bool llm_graph_pools_spans(const nano_cparams & cparams);
-
-// max spans accepted in one ubatch, one of the limits above
 uint32_t llm_graph_n_spans_max(const nano_cparams & cparams);
 
 // number of spans a graph for a ubatch of n_tokens is sized for
 // at most n_tokens, since a span has 1 token or more
-uint32_t llm_graph_n_spans(const nano_cparams & cparams, uint32_t n_tokens);
-
-// number of pooled rows, fixed when pooling spans to avoid a realloc
-int64_t llm_graph_n_pooled(const nano_cparams & cparams, const nano_ubatch & ubatch);
-
-// the spans to pool, empty if pooling per sequence
-std::vector<nano_ubatch_span> llm_graph_pooling_spans(const nano_cparams & cparams, const nano_ubatch & ubatch);
-
 class llm_graph_input_mean : public llm_graph_input_i {
 public:
     llm_graph_input_mean(const nano_cparams & cparams) : cparams(cparams) {}
@@ -810,7 +798,6 @@ struct llm_graph_context {
     const int64_t n_outputs;
     const int32_t n_ctx_orig; // yarn
 
-    const enum nano_pooling_type pooling_type;
     const enum nano_rope_type    rope_type;
 
     ggml_backend_sched_t sched;
@@ -1000,8 +987,6 @@ struct llm_graph_context {
     ggml_tensor * build_rope(ggml_tensor * cur, ggml_tensor * pos, int il) const;
 
     ggml_tensor * build_inp_out_ids() const;
-    ggml_tensor * build_inp_mean() const;
-    ggml_tensor * build_inp_cls() const;
     ggml_tensor * build_inp_moe_ids(int64_t n_used, int64_t n_rows) const;
 
     //
@@ -1025,8 +1010,6 @@ struct llm_graph_context {
             ggml_tensor * v_scale = nullptr) const;
 
     void build_attn_gather_file_kv(ggml_tensor *& k, ggml_tensor *& v, ggml_tensor *& kv_rows) const;
-
-    llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
 
     ggml_tensor * build_attn(
             llm_graph_input_attn_no_cache * inp,
@@ -1110,9 +1093,6 @@ struct llm_graph_context {
                    bool   in_place = false,
                    bool   from_cache = true) const;
 
-    llm_graph_input_rs * build_rs_inp() const;
-
-    // the returned states can be a view of the cache, so callers must follow 2 rules:
     // - expand every reader of the returned tensor before the store into s (the rwkv token shift gets this only from the expand order)
     // - call it once per state tensor per graph: a second call would gather rows that the first already moved into [head, head + n_seqs)
     ggml_tensor * build_rs(
@@ -1181,4 +1161,3 @@ struct llm_graph_context {
 };
 
 // TODO: better name
-int32_t nano_relative_position_bucket(nano_pos x, nano_pos y, uint64_t n_buckets, bool bidirectional);

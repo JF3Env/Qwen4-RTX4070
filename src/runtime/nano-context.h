@@ -134,15 +134,6 @@ struct nano_context {
     // whether decode accepts entries whose embd is a row of ctx_other's layer input device buffer
     bool supports_embd_row() const;
 
-    // h_nextn device buffer, see nano_set_embeddings_nextn_dev()
-    bool set_embeddings_nextn_dev(bool value);
-    bool get_h_nextn_rows(int64_t row0, int64_t n_rows, float * out);
-    bool set_h_nextn_rows(int64_t row0, int64_t n_rows, const float * data);
-
-    // state rows read from the h_nextn device buffer of ctx_src, see nano_set_ctx_state_src()
-    bool set_ctx_state_src(nano_context * ctx_src);
-    bool supports_state_row() const;
-    void set_nextn_layer_offset(int32_t offset);
     void set_causal_attn(bool value);
 
     // process a single ubatch with a specific graph type
@@ -155,12 +146,7 @@ struct nano_context {
             nano_memory_context_i * mctx,
                        ggml_status & ret);
 
-    int encode(const nano_batch_ext & batch_inp);
     int decode(const nano_batch_ext & batch_inp);
-
-    // compat version
-    int encode(const nano_batch & batch_inp);
-    int decode(const nano_batch & batch_inp);
 
     //
     // state save/load

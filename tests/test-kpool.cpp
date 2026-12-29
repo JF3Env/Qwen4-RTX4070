@@ -64,7 +64,6 @@ struct test_kpool {
         hparams.indexer_kpool_by_order = opt.by_order;
         hparams.n_head_arr.fill(1);
         hparams.n_head_kv_arr.fill(1);
-        std::iota(hparams.kv_source_impl.begin(), hparams.kv_source_impl.end(), 0);
         model->layers.resize(1);
 
         const auto all  = [](int32_t) { return true;  };

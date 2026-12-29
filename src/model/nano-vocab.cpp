@@ -5069,20 +5069,12 @@ const char * nano_vocab_get_text(const struct nano_vocab * vocab, nano_token tok
     return vocab->token_get_text(token);
 }
 
-float nano_vocab_get_score(const struct nano_vocab * vocab, nano_token token) {
-    return vocab->token_get_score(token);
-}
-
 enum nano_token_attr nano_vocab_get_attr(const struct nano_vocab * vocab, nano_token token) {
     return vocab->token_get_attr(token);
 }
 
 bool nano_vocab_is_eog(const struct nano_vocab * vocab, nano_token token) {
     return vocab->is_eog(token);
-}
-
-bool nano_vocab_is_control(const struct nano_vocab * vocab, nano_token token) {
-    return vocab->is_control(token);
 }
 
 nano_token nano_vocab_bos(const struct nano_vocab * vocab) {
@@ -5093,22 +5085,6 @@ nano_token nano_vocab_eos(const struct nano_vocab * vocab) {
     return vocab->token_eos();
 }
 
-nano_token nano_vocab_eot(const struct nano_vocab * vocab) {
-    return vocab->token_eot();
-}
-
-nano_token nano_vocab_sep(const struct nano_vocab * vocab) {
-    return vocab->token_sep();
-}
-
-nano_token nano_vocab_nl (const struct nano_vocab * vocab) {
-    return vocab->token_nl();
-}
-
-nano_token nano_vocab_pad(const struct nano_vocab * vocab) {
-    return vocab->token_pad();
-}
-
 bool nano_vocab_get_add_bos(const struct nano_vocab * vocab) {
     return vocab->get_add_bos();
 }
@@ -5117,40 +5093,12 @@ bool nano_vocab_get_add_eos(const struct nano_vocab * vocab) {
     return vocab->get_add_eos();
 }
 
-bool nano_vocab_get_add_sep(const struct nano_vocab * vocab) {
-    return vocab->get_add_sep();
-}
-
 const nano_token * nano_vocab_get_suppress_tokens(const struct nano_vocab * vocab, int32_t * n_suppress_tokens) {
     const std::vector<nano_token> & tokens = vocab->get_suppress_tokens();
     if (n_suppress_tokens) {
         *n_suppress_tokens = (int32_t) tokens.size();
     }
     return tokens.data();
-}
-
-nano_token nano_vocab_fim_pre(const struct nano_vocab * vocab) {
-    return vocab->token_fim_pre();
-}
-
-nano_token nano_vocab_fim_suf(const struct nano_vocab * vocab) {
-    return vocab->token_fim_suf();
-}
-
-nano_token nano_vocab_fim_mid(const struct nano_vocab * vocab) {
-    return vocab->token_fim_mid();
-}
-
-nano_token nano_vocab_fim_pad(const struct nano_vocab * vocab) {
-    return vocab->token_fim_pad();
-}
-
-nano_token nano_vocab_fim_rep(const struct nano_vocab * vocab) {
-    return vocab->token_fim_rep();
-}
-
-nano_token nano_vocab_fim_sep(const struct nano_vocab * vocab) {
-    return vocab->token_fim_sep();
 }
 
 nano_token nano_vocab_mask(const struct nano_vocab* vocab) {

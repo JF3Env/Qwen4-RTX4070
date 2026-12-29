@@ -198,30 +198,6 @@ nano_model_qwen4exp::llm_graph_input_kpool * nano_model_qwen4exp::graph::build_i
     return (llm_graph_input_kpool *) res->add_input(std::move(inp));
 }
 
-// same inputs without memory: one block per kpool tokens, new_pool_pos holds the position of each block
-nano_model_qwen4exp::llm_graph_input_kpool * nano_model_qwen4exp::graph::build_inp_kpool_no_mem() {
-    const uint32_t kpool  = hparams.indexer_kpool;
-    const uint32_t n_pool = std::max<uint32_t>(n_tokens / kpool, 1);
-
-    auto inp = std::make_unique<llm_graph_input_kpool>(nullptr, kpool);
-
-    inp->pool_idxs    = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool, n_pool);
-    inp->pool_mask    = ggml_new_tensor_2d(ctx0, GGML_TYPE_F16, n_pool, n_tokens);
-    inp->tail_idxs    = ggml_new_tensor_2d(ctx0, GGML_TYPE_I32, kpool - 1, n_tokens);
-    inp->new_pool_pos = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, 4*n_pool);
-    for (ggml_tensor * t : { inp->pool_idxs, inp->pool_mask, inp->tail_idxs, inp->new_pool_pos }) {
-        ggml_set_input(t);
-        ggml_build_forward_expand(gf, t);
-    }
-
-    inp->n_pool = n_pool;
-    // padded as build_attn_inp_no_cache() does, the padded cells are never selected
-    inp->n_kv  = GGML_PAD(n_tokens, 256);
-    inp->n_sel = kpool*std::min<uint32_t>(n_pool, hparams.indexer_top_k / kpool) + kpool - 1;
-
-    return (llm_graph_input_kpool *) res->add_input(std::move(inp));
-}
-
 // the cells that ggml_top_k_mask keeps, as one list per group of n_group rows for ggml_flash_attn_ext_rows
 // internal op "ggml_internal_top_k_rows", see ggml_compute_forward_top_k_rows in ggml-cpu/ops.cpp
 //

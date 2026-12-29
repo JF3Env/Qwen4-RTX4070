@@ -114,14 +114,6 @@ static void nano_verify_hadamard_graph(
     }
 }
 
-static llm_graph_type ctx_type_to_graph_type(nano_context_type ctx_type) {
-    switch (ctx_type) {
-        case NANO_CONTEXT_TYPE_DEFAULT: return LLM_GRAPH_TYPE_DEFAULT;
-        case NANO_CONTEXT_TYPE_MTP    : return LLM_GRAPH_TYPE_DECODER_MTP;
-    }
-    throw std::runtime_error("Unsupported ctx type");
-}
-
 struct llm_fused_op_probe {
     llm_fused_op op;
     const char * name;
@@ -236,14 +228,10 @@ nano_context::nano_context(
     cparams.embeddings_layer_inp.resize(hparams.n_layer() + 1, false);
     cparams.embeddings_layer_inp_dev  = false;
     cparams.embeddings_layer_inp_attn = false;
-    cparams.embeddings_nextn_dev      = false;
     cparams.logits_on_demand          = false;
-    cparams.ctx_state_src             = nullptr;
     embd_layer_inp.resize(hparams.n_layer() + 1);
 
-    cparams.ctx_type          = params.ctx_type;
     cparams.rope_scaling_type = params.rope_scaling_type;
-    cparams.pooling_type      = params.pooling_type;
 
     cparams.n_ctx            = params.n_ctx           == 0    ? hparams.n_ctx_train           : params.n_ctx;
     cparams.rope_freq_base   = params.rope_freq_base  == 0.0f ? hparams.rope_freq_base_train  : params.rope_freq_base;
@@ -325,13 +313,6 @@ nano_context::nano_context(
     }
     cparams.yarn_attn_factor *= hparams.rope_attn_factor;
 
-    if (cparams.pooling_type == NANO_POOLING_TYPE_UNSPECIFIED) {
-        if (hparams.pooling_type == NANO_POOLING_TYPE_UNSPECIFIED) {
-            cparams.pooling_type = NANO_POOLING_TYPE_NONE;
-        } else {
-            cparams.pooling_type = hparams.pooling_type;
-        }
-    }
 
     if (params.attention_type == NANO_ATTENTION_TYPE_UNSPECIFIED) {
         cparams.causal_attn = hparams.causal_attn;
@@ -372,7 +353,7 @@ nano_context::nano_context(
 
     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
 
-    cparams.n_outputs_max = params.n_outputs_max == 0 || (nano_model_has_encoder(&model) && model.arch != LLM_ARCH_DFLASH) ? cparams.n_batch : params.n_outputs_max;
+    cparams.n_outputs_max = params.n_outputs_max == 0 ? cparams.n_batch : params.n_outputs_max;
     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
             cparams.n_outputs_max : std::min(params.n_outputs_max_per_seq, cparams.n_outputs_max);
 
@@ -428,7 +409,6 @@ nano_context::nano_context(
     }
 
     // initialized later
-    cparams.pipeline_parallel = false;
 
     {
         const char * NANO_GRAPH_REUSE_DISABLE = getenv("NANO_GRAPH_REUSE_DISABLE");
@@ -558,7 +538,7 @@ nano_context::nano_context(
             }
         }
 
-        nano_set_abort_callback(this, params.abort_callback, params.abort_callback_data);
+        set_abort_callback(params.abort_callback, params.abort_callback_data);
 
         // graph outputs buffer
         {
@@ -578,7 +558,6 @@ nano_context::nano_context(
             /*.type_k    =*/ params.type_k,
             /*.type_v    =*/ params.type_v,
             /*.swa_full  =*/ params.swa_full,
-            /*.ctx_type  =*/ cparams.ctx_type,
             /*.mem_other =*/ nano_get_memory(cparams.ctx_other),
             /*.no_alloc  =*/ model.no_alloc(),
         };
@@ -586,7 +565,7 @@ nano_context::nano_context(
         memory.reset(model.create_memory(params_mem, cparams));
 
         // a model whose memory keeps no layer in the file does not support it (the draft heads may have none)
-        if (!cparams.kv_offload_dir.empty() && cparams.ctx_type == NANO_CONTEXT_TYPE_DEFAULT && params.ctx_other == nullptr &&
+        if (!cparams.kv_offload_dir.empty() && params.ctx_other == nullptr &&
                 (!memory || memory->n_layers_in_file() == 0)) {
             throw std::runtime_error(std::string("kv_offload_dir is not supported for ") + llm_arch_name(model.arch));
         }
@@ -619,42 +598,6 @@ nano_context::nano_context(
         }
 
         NANO_LOG_DEBUG("%s: backend_ptrs.size() = %zu\n", __func__, backend_ptrs.size());
-
-        // TODO: move these checks to ggml_backend_sched
-        // enabling pipeline parallelism in the scheduler increases memory usage, so it is only done when necessary
-        bool pipeline_parallel =
-            model.n_devices() > 1 &&
-            model.n_gpu_layers() > nano_model_n_layer_offload(&model) &&
-            model.split_mode() == NANO_SPLIT_MODE_LAYER &&
-            cparams.offload_kqv &&
-            !model.has_tensor_overrides() &&
-            cparams.moe_cache_size == 0; // not supported by the MoE cache
-
-        // pipeline parallelism requires support for async compute and events in all devices
-        if (pipeline_parallel) {
-            for (auto & backend : backends) {
-                auto dev_type = ggml_backend_dev_type(ggml_backend_get_device(backend.get()));
-                if (dev_type == GGML_BACKEND_DEVICE_TYPE_CPU) {
-                    // ignore CPU backend
-                    // TODO: should we ignore ACCEL types too?
-                    continue;
-                }
-                auto * dev = ggml_backend_get_device(backend.get());
-                ggml_backend_dev_props props;
-                ggml_backend_dev_get_props(dev, &props);
-                if (!props.caps.async || !props.caps.events) {
-                    // device does not support async compute or events
-                    pipeline_parallel = false;
-                    break;
-                }
-            }
-        }
-
-        cparams.pipeline_parallel = pipeline_parallel;
-
-        if (cparams.pipeline_parallel) {
-            NANO_LOG_INFO("%s: pipeline parallelism enabled\n", __func__);
-        }
 
         if (cparams.moe_cache_size > 0) {
             moe_cache = std::make_unique<nano_moe_cache>(model, model.no_alloc(), backend_ptrs, backend_buft, cparams.moe_cache_size, cparams.moe_cache_cpu_share);
@@ -1109,8 +1052,7 @@ bool nano_context::sched_shareable() const {
         }
     }
 
-    // pipeline parallelism keeps several copies of the split inputs in flight
-    return !cparams.pipeline_parallel;
+    return true;
 }
 
 // a context with a parent (the target of a draft context: MTP, DFlash, Eagle3, a draft model) never computes at the same
@@ -1197,7 +1139,7 @@ void nano_context::sched_reserve() {
 
     sched_new({
         /*.max_nodes  =*/ max_nodes,
-        /*.parallel   =*/ cparams.pipeline_parallel,
+        /*.parallel   =*/ false,
         /*.op_offload =*/ cparams.op_offload,
     });
 
@@ -1244,7 +1186,7 @@ void nano_context::sched_reserve() {
     // only the main decoder uses the borrowed layers
     // without allocations nothing is borrowed, the cache only tells what it would borrow (see nano_get_moe_cache_borrow_size)
     std::vector<std::pair<ggml_backend_t, size_t>> borrow_need;
-    if (sched_created && !sched_child && moe_cache && memory && cparams.ctx_type == NANO_CONTEXT_TYPE_DEFAULT) {
+    if (sched_created && !sched_child && moe_cache && memory) {
         borrow_need = moe_cache_borrow_reserve(mctx.get());
     }
 
@@ -1266,19 +1208,7 @@ void nano_context::sched_reserve() {
         auto * gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get(),
                 model.no_alloc(), model.no_alloc() ? backend_buf_exp_size.data() : nullptr);
         if (!gf) {
-            if (cparams.pipeline_parallel) {
-                NANO_LOG_WARN("%s: compute buffer allocation failed, retrying without pipeline parallelism\n", __func__);
-                cparams.pipeline_parallel = false;
-                sched_new({
-                    /*.max_nodes  =*/ max_nodes,
-                    /*.parallel   =*/ false,
-                    /*.op_offload =*/ cparams.op_offload,
-                });
-                gf = graph_reserve(n_tokens, n_seqs, n_outputs_pp, mctx.get());
-            }
-            if (!gf) {
-                throw std::runtime_error("failed to allocate compute pp buffers");
-            }
+            throw std::runtime_error("failed to allocate compute pp buffers");
         }
 
         n_splits_pp        = ggml_backend_sched_get_n_splits(sched.get());
@@ -1308,8 +1238,7 @@ void nano_context::sched_reserve() {
     }
 
     // fill the MoE cache after borrowing, before the first graph; no_alloc probes skip it
-    if (sched_created && !sched_child && moe_cache && memory &&
-            cparams.ctx_type == NANO_CONTEXT_TYPE_DEFAULT && !model.no_alloc()) {
+    if (sched_created && !sched_child && moe_cache && memory && !model.no_alloc()) {
         moe_cache->warmup();
     }
 
@@ -1582,7 +1511,7 @@ bool nano_context::memory_update(bool optimize) {
 }
 
 enum nano_pooling_type nano_context::pooling_type() const {
-    return cparams.pooling_type;
+    return NANO_POOLING_TYPE_NONE;
 }
 
 float * nano_context::get_logits() {
@@ -1971,11 +1900,6 @@ void nano_context::set_embeddings_nextn(bool value, bool masked) {
     cparams.embeddings_nextn        = value;
     cparams.embeddings_nextn_masked = masked;
 
-    // the device rows are batch rows of the unmasked extraction
-    if (cparams.embeddings_nextn_dev && (!value || masked)) {
-        cparams.embeddings_nextn_dev = false;
-        h_nextn_dev_alloc();
-    }
 }
 
 void nano_context::set_embeddings_layer_inp(uint32_t lid, bool enable) {
@@ -2194,16 +2118,12 @@ bool nano_context::h_nextn_dev_alloc() {
     const char * func = __func__;
     auto fail = [&](const char * why) {
         NANO_LOG_WARN("%s: %s, extracting the h_nextn rows to host memory\n", func, why);
-        cparams.embeddings_nextn_dev = false;
         reset();
         return false;
     };
 
     reset();
-
-    if (!cparams.embeddings_nextn_dev) {
-        return true;
-    }
+    return true;
 
     h_nextn_dev_dev = model.dev_output();
     h_nextn_backend = h_nextn_dev_dev ? backend_from_dev(h_nextn_dev_dev) : nullptr;
@@ -2238,83 +2158,6 @@ bool nano_context::h_nextn_dev_alloc() {
             ggml_backend_buffer_name(buf_h_nextn_dev.get()), ggml_backend_buffer_get_size(buf_h_nextn_dev.get())/1024.0/1024.0);
 
     return true;
-}
-
-bool nano_context::set_embeddings_nextn_dev(bool value) {
-    NANO_LOG_DEBUG("%s: value = %d\n", __func__, value);
-
-    // the device rows are batch rows, so the extraction must not be masked
-    if (value && (!cparams.embeddings_nextn || cparams.embeddings_nextn_masked)) {
-        return false;
-    }
-
-    if (cparams.embeddings_nextn_dev != value) {
-        sched_need_reserve = true;
-    }
-
-    cparams.embeddings_nextn_dev = value;
-
-    return h_nextn_dev_alloc() && cparams.embeddings_nextn_dev == value;
-}
-
-bool nano_context::get_h_nextn_rows(int64_t row0, int64_t n_rows, float * out) {
-    if (h_nextn_dev == nullptr || row0 < 0 || n_rows < 0 || row0 + n_rows > h_nextn_dev->ne[1]) {
-        return false;
-    }
-    if (ev_h_nextn_written_recorded) {
-        ggml_backend_event_synchronize(ev_h_nextn_written.get());
-    } else {
-        synchronize();
-    }
-    ggml_backend_tensor_get(h_nextn_dev, out, row0*h_nextn_dev->nb[1], n_rows*h_nextn_dev->nb[1]);
-    return true;
-}
-
-bool nano_context::set_h_nextn_rows(int64_t row0, int64_t n_rows, const float * data) {
-    if (h_nextn_dev == nullptr || row0 < 0 || n_rows < 0 || row0 + n_rows > h_nextn_dev->ne[1]) {
-        return false;
-    }
-    // a reader may still read these rows
-    if (ev_h_nextn_read_recorded) {
-        ggml_backend_event_synchronize(ev_h_nextn_read.get());
-    }
-    ggml_backend_tensor_set(h_nextn_dev, data, row0*h_nextn_dev->nb[1], n_rows*h_nextn_dev->nb[1]);
-    return true;
-}
-
-bool nano_context::set_ctx_state_src(nano_context * ctx_src) {
-    if (cparams.ctx_state_src != ctx_src) {
-        sched_need_reserve = true;
-    }
-    cparams.ctx_state_src = ctx_src;
-    return supports_state_row();
-}
-
-bool nano_context::supports_state_row() const {
-    // the MTP graphs read the rows, see llm_graph_context::build_inp_embd_state()
-    if (cparams.ctx_type != NANO_CONTEXT_TYPE_MTP) {
-        return false;
-    }
-
-    // the rows replace the host state rows, so they must have the width the graph takes for those
-    const ggml_tensor * src = cparams.ctx_state_src ? cparams.ctx_state_src->get_h_nextn_dev() : nullptr;
-    if (src == nullptr || src->ne[0] != (int64_t) nano_batch_ext_select_n_embd_state(cparams.ctx_type, model.hparams)) {
-        return false;
-    }
-
-    // one of our backends must be able to read the buffer
-    ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(src->buffer);
-    for (const auto & backend : backends) {
-        if (ggml_backend_supports_buft(backend.get(), buft)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-void nano_context::set_nextn_layer_offset(int32_t offset) {
-    cparams.nextn_layer_offset = offset;
 }
 
 void nano_context::set_causal_attn(bool value) {
@@ -2401,7 +2244,7 @@ nano_context::decode_graph & nano_context::get_decode_graph(const llm_graph_para
         decode_graph g;
         g.res = std::make_unique<llm_graph_result>(max_nodes);
         g.sched.reset(ggml_backend_sched_new_child(
-                    sched.get(), backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), max_nodes, cparams.pipeline_parallel, cparams.op_offload));
+                    sched.get(), backend_ptrs.data(), backend_buft.data(), backend_ptrs.size(), max_nodes, false, cparams.op_offload));
         ggml_backend_sched_set_copy_callback(g.sched.get(), sched_copy_experts, this);
         ggml_backend_sched_set_realloc_callback(g.sched.get(), sched_graph_realloc, this);
 
@@ -2535,197 +2378,6 @@ llm_graph_result * nano_context::process_ubatch(const nano_ubatch & ubatch, llm_
     return res;
 }
 
-int nano_context::encode(const nano_batch_ext & batch_inp) {
-    if (batch_inp.tokens.empty()) {
-        NANO_LOG_ERROR("%s: n_tokens == 0\n", __func__);
-        return -1;
-    }
-
-    const auto & hparams = model.hparams;
-
-    if (batch_inp.n_embd > 0 && batch_inp.n_embd != hparams.n_embd_inp_enc()) {
-        NANO_LOG_ERROR("%s: embd row width %zu does not match the encoder input %u\n",
-                __func__, batch_inp.n_embd, hparams.n_embd_inp_enc());
-        return -1;
-    }
-
-    if (!batch_inp.tokens.empty() && batch_inp.tokens[0].embd_row >= 0) {
-        NANO_LOG_ERROR("%s: embd row batches are not supported by encode\n", __func__);
-        return -1;
-    }
-
-    // eagle3/DFlash: features as encoder input, and non-draft paths fall back to model's input dim
-    const int64_t n_vocab = model.vocab.n_tokens();
-
-    if (!cparams.embeddings_input_dev && batch_inp.has_device_embd()) {
-        cparams.embeddings_input_dev = true;
-        sched_need_reserve = true;
-    }
-
-    // note: during encode, we skip position continuity checks and output all tokens
-    //       a decoder without memory (see decode()) outputs the marked tokens, unless it extracts embeddings
-    if (!balloc->init(batch_inp, model.vocab, memory || cparams.embeddings)) {
-        NANO_LOG_ERROR("%s: failed to initialize batch\n", __func__);
-        return -1;
-    }
-
-    const uint32_t n_spans_max = llm_graph_n_spans_max(cparams);
-    if (balloc->get_n_spans() > n_spans_max) {
-        NANO_LOG_ERROR("%s: too many spans, n_spans = %u > %u\n", __func__, balloc->get_n_spans(), n_spans_max);
-        return -1;
-    }
-
-    const uint32_t n_tokens = balloc->get_n_tokens();
-
-    // [TAG_NO_CACHE_PAD]
-    // TODO: add new split mode where we pad the input sequences so that ubatch.equal_seqs == true
-    const nano_ubatch ubatch = balloc->split_simple(n_tokens);
-
-    // micro-batching is not possible for non-causal encoding, so we process the batch in a single shot
-    if (n_tokens > cparams.n_ubatch) {
-        NANO_LOG_ERROR("%s: the encoder reads the batch in one pass, n_tokens = %u > n_ubatch = %u, increase n_ubatch (-ub)\n",
-                __func__, n_tokens, cparams.n_ubatch);
-        return -1;
-    }
-
-    // TODO: this clear of the buffer can easily be forgotten - need something better
-    // sync first so any in-flight async copies into embd_seq complete before it is freed
-    if (!embd_seq.empty() || !embd_span.empty()) {
-        synchronize();
-    }
-    embd_seq.clear();
-    embd_span.clear();
-
-    if (t_compute_start_us == 0) {
-        t_compute_start_us = ggml_time_us();
-    }
-
-    sched_reserve();
-
-    n_queued_tokens += n_tokens;
-
-    const uint32_t n_outputs_all = balloc->get_n_outputs();
-
-    // reserve output buffer
-    if (output_reserve(n_outputs_all) < n_outputs_all) {
-        NANO_LOG_ERROR("%s: could not reserve space for batch with %u outputs\n", __func__, n_outputs_all);
-        return -2;
-    };
-
-    const auto & out_ids = balloc->get_out_ids();
-    for (uint32_t i = 0; i < n_outputs_all; ++i) {
-        output_ids[out_ids[i]] = i;
-    }
-
-    n_outputs = n_outputs_all;
-
-    const auto causal_attn_org = cparams.causal_attn;
-
-    // always use non-causal attention for encoder graphs
-    // TODO: this is a tmp solution until we have a proper way to support enc-dec models
-    //       ref: upstream PR #12181
-    cparams.causal_attn = false;
-
-    ggml_status status;
-    const auto * res = process_ubatch(ubatch, LLM_GRAPH_TYPE_ENCODER, nullptr, status);
-
-    cparams.causal_attn = causal_attn_org;
-
-    if (!res) {
-        switch (status) {
-            case GGML_STATUS_ABORTED:      return  2;
-            case GGML_STATUS_ALLOC_FAILED: return -2;
-            case GGML_STATUS_FAILED:       return -3;
-            case GGML_STATUS_SUCCESS:      GGML_ABORT("should not happen");
-        }
-    }
-
-    auto * t_logits  = res->get_logits();
-    auto * t_embd    = res->get_embd_pooled() ? res->get_embd_pooled() : res->get_embd();
-    auto * t_h_nextn = cparams.embeddings_nextn ? res->get_h_nextn() : nullptr;
-
-    auto * t_embd_span = ubatch.span ? res->get_embd_span() : nullptr;
-
-    // extract logits
-    if (logits.data && t_logits) {
-        ggml_backend_t backend_res = ggml_backend_sched_get_tensor_backend(get_active_sched(), t_logits);
-        GGML_ASSERT(backend_res != nullptr);
-        GGML_ASSERT(logits.data != nullptr);
-
-        ggml_backend_tensor_get_async(backend_res, t_logits, logits.data, 0, n_outputs*n_vocab*sizeof(float));
-        std::fill_n(logits_done.begin(), n_outputs, true);
-    }
-
-    // extract embeddings
-    if (embd.data && t_embd_span) {
-        output_embd_spans(ubatch, t_embd_span);
-    } else if (embd.data && t_embd) {
-        ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(get_active_sched(), t_embd);
-        GGML_ASSERT(backend_embd != nullptr);
-
-        switch (cparams.pooling_type) {
-            case NANO_POOLING_TYPE_NONE:
-                {
-                    // extract token embeddings
-                    GGML_ASSERT(embd.data != nullptr);
-                    const uint32_t n_embd_out = hparams.n_embd_out();
-
-                    GGML_ASSERT(n_outputs*n_embd_out <= (int64_t) embd.size);
-                    ggml_backend_tensor_get_async(backend_embd, t_embd, embd.data, 0, n_outputs*n_embd_out*sizeof(float));
-                } break;
-            case NANO_POOLING_TYPE_MEAN:
-            case NANO_POOLING_TYPE_CLS:
-            case NANO_POOLING_TYPE_LAST:
-                {
-                    // extract sequence embeddings
-                    auto & embd_seq_out = embd_seq;
-
-                    for (uint32_t s = 0; s < ubatch.n_seqs_unq; ++s) {
-                        const nano_seq_id seq_id  = ubatch.seq_id_unq[s];
-                        const int32_t      seq_idx = ubatch.seq_idx[seq_id];
-
-                        // use n_embd_out (not n_embd_inp) - the pooled embedding has the model's
-                        // output dimension, which differs from input dimension for deepstack models (e.g. qwen3vl)
-                        const uint32_t n_embd_out = hparams.n_embd_out();
-                        embd_seq_out[seq_id].resize(n_embd_out);
-                        ggml_backend_tensor_get_async(backend_embd, t_embd, embd_seq_out[seq_id].data(), (n_embd_out*seq_idx)*sizeof(float), n_embd_out*sizeof(float));
-                    }
-                } break;
-            case NANO_POOLING_TYPE_RANK:
-                {
-                    // extract the rerank score - n_cls_out floats per sequence
-                    auto & embd_seq_out = embd_seq;
-
-                    const uint32_t n_cls_out = hparams.n_cls_out;
-
-                    for (uint32_t s = 0; s < ubatch.n_seqs_unq; ++s) {
-                        const nano_seq_id seq_id  = ubatch.seq_id_unq[s];
-                        const int32_t      seq_idx = ubatch.seq_idx[seq_id];
-
-                        embd_seq_out[seq_id].resize(n_cls_out);
-                        ggml_backend_tensor_get_async(backend_embd, t_embd, embd_seq_out[seq_id].data(), (n_cls_out*seq_idx)*sizeof(float), n_cls_out*sizeof(float));
-                    }
-                } break;
-            case NANO_POOLING_TYPE_UNSPECIFIED:
-                {
-                    GGML_ABORT("unknown pooling type");
-                }
-        }
-    }
-
-    // extract nextn embeddings (hidden state before the final output norm)
-    if (embd_nextn.data && t_h_nextn && cparams.pooling_type == NANO_POOLING_TYPE_NONE) {
-        ggml_backend_t backend_h = ggml_backend_sched_get_tensor_backend(get_active_sched(), t_h_nextn);
-        GGML_ASSERT(backend_h != nullptr);
-
-        const uint32_t n_embd = hparams.n_embd_nextn();
-        GGML_ASSERT(n_outputs*n_embd <= (int64_t) embd_nextn.size);
-        ggml_backend_tensor_get_async(backend_h, t_h_nextn, embd_nextn.data, 0, n_outputs*n_embd*sizeof(float));
-    }
-
-    return 0;
-}
-
 template<typename T>
 static void copy_tensor_async_rows(
     const std::vector<ggml_tensor *> & tensors,
@@ -2784,8 +2436,8 @@ static void copy_tensor_async_2d(
 
 int nano_context::decode(const nano_batch_ext & batch_inp) {
     if (!memory) {
-        NANO_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
-        return encode(batch_inp);
+        NANO_LOG_ERROR("%s: cannot decode batches without a memory module\n", __func__);
+        return -1;
     }
 
     if (batch_inp.tokens.empty()) {
@@ -2806,8 +2458,8 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
     }
 
     const bool has_state_row = !batch_inp.tokens.empty() && batch_inp.tokens[0].state_row >= 0;
-    if (has_state_row && !supports_state_row()) {
-        NANO_LOG_ERROR("%s: this context cannot read state rows (needs an MTP context and an h_nextn device buffer in ctx_state_src)\n", __func__);
+    if (has_state_row) {
+        NANO_LOG_ERROR("%s: this context cannot read state rows\n", __func__);
         return -1;
     }
 
@@ -3009,18 +2661,9 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
         ggml_backend_event_wait(layer_inp_backend, ev_layer_inp_read.get());
     }
 
-    // ordering for the h_nextn device buffer, as for the layer input buffer
-    nano_context * state_src     = has_state_row ? cparams.ctx_state_src : nullptr;
-    ggml_backend_t  state_backend = nullptr;
-    if (state_src) {
-        state_backend = backend_from_dev(state_src->h_nextn_dev_dev);
-        if (state_src->ev_h_nextn_written_recorded) {
-            ggml_backend_event_synchronize(state_src->ev_h_nextn_written.get());
-        } else {
-            state_src->synchronize();
-        }
-    }
-    const bool write_h_nextn = cparams.embeddings_nextn_dev && h_nextn_dev != nullptr;
+    nano_context * state_src     = nullptr;
+    ggml_backend_t state_backend = nullptr;
+    const bool write_h_nextn     = false;
     if (write_h_nextn && ev_h_nextn_read_recorded) {
         ggml_backend_event_wait(h_nextn_backend, ev_h_nextn_read.get());
     }
@@ -3046,7 +2689,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
 
         ggml_status status;
 
-        const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
+        const auto * res = process_ubatch(ubatch, LLM_GRAPH_TYPE_DEFAULT, mctx.get(), status);
 
         if (!res) {
             // the last ubatch failed or was aborted -> remove all positions of that ubatch from the memory module
@@ -3131,58 +2774,14 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
             ggml_backend_t backend_embd = ggml_backend_sched_get_tensor_backend(get_active_sched(), t_embd);
             GGML_ASSERT(backend_embd != nullptr);
 
-            switch (cparams.pooling_type) {
-                case NANO_POOLING_TYPE_NONE:
-                    {
-                        // extract token embeddings
-                        GGML_ASSERT(embd.data != nullptr);
-                        const uint32_t n_embd_out = hparams.n_embd_out();
-                        float * embd_out = embd.data + n_outputs_prev*n_embd_out;
-
-                        if (n_outputs) {
-                            GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
-                            GGML_ASSERT((n_outputs_prev + n_outputs)*n_embd_out <= (int64_t) embd.size);
-                            ggml_backend_tensor_get_async(backend_embd, t_embd, embd_out, 0, n_outputs*n_embd_out*sizeof(float));
-                        }
-                    } break;
-                case NANO_POOLING_TYPE_MEAN:
-                case NANO_POOLING_TYPE_CLS:
-                case NANO_POOLING_TYPE_LAST:
-                    {
-                        // extract sequence embeddings (cleared before processing each batch)
-                        auto & embd_seq_out = embd_seq;
-
-                        // use n_embd_out (not n_embd_inp) - the pooled embedding has the model's
-                        // output dimension, which differs from input dimension for deepstack models (e.g. qwen3vl)
-                        const uint32_t n_embd_out = hparams.n_embd_out();
-
-                        for (uint32_t s = 0; s < ubatch.n_seqs_unq; ++s) {
-                            const nano_seq_id seq_id  = ubatch.seq_id_unq[s];
-                            const int32_t      seq_idx = ubatch.seq_idx[seq_id];
-
-                            embd_seq_out[seq_id].resize(n_embd_out);
-                            ggml_backend_tensor_get_async(backend_embd, t_embd, embd_seq_out[seq_id].data(), (n_embd_out*seq_idx)*sizeof(float), n_embd_out*sizeof(float));
-                        }
-                    } break;
-                case NANO_POOLING_TYPE_RANK:
-                    {
-                        // extract the rerank score - n_cls_out floats per sequence
-                        auto & embd_seq_out = embd_seq;
-
-                        const uint32_t n_cls_out = hparams.n_cls_out;
-
-                        for (uint32_t s = 0; s < ubatch.n_seqs_unq; ++s) {
-                            const nano_seq_id seq_id  = ubatch.seq_id_unq[s];
-                            const int32_t      seq_idx = ubatch.seq_idx[seq_id];
-
-                            embd_seq_out[seq_id].resize(n_cls_out);
-                            ggml_backend_tensor_get_async(backend_embd, t_embd, embd_seq_out[seq_id].data(), (n_cls_out*seq_idx)*sizeof(float), n_cls_out*sizeof(float));
-                        }
-                    } break;
-                case NANO_POOLING_TYPE_UNSPECIFIED:
-                    {
-                        GGML_ABORT("unknown pooling type");
-                    }
+            // extract token embeddings
+            GGML_ASSERT(embd.data != nullptr);
+            const uint32_t n_embd_out = hparams.n_embd_out();
+            float * embd_out = embd.data + n_outputs_prev*n_embd_out;
+            if (n_outputs) {
+                GGML_ASSERT( n_outputs_prev + n_outputs <= n_outputs_all);
+                GGML_ASSERT((n_outputs_prev + n_outputs)*n_embd_out <= (int64_t) embd.size);
+                ggml_backend_tensor_get_async(backend_embd, t_embd, embd_out, 0, n_outputs*n_embd_out*sizeof(float));
             }
         }
 
@@ -3197,7 +2796,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
             const int64_t offset = masked ? n_outputs_prev  : n_tokens_prev;
 
             // the device buffer replaces the host extraction, see build_h_nextn_dev()
-            if (embd_nextn.data && t_h_nextn && n_rows > 0 && cparams.pooling_type == NANO_POOLING_TYPE_NONE && !write_h_nextn) {
+            if (embd_nextn.data && t_h_nextn && n_rows > 0 && !write_h_nextn) {
                 ggml_backend_t backend_h = ggml_backend_sched_get_tensor_backend(get_active_sched(), t_h_nextn);
                 GGML_ASSERT(backend_h != nullptr);
 
@@ -3732,7 +3331,7 @@ ggml_cgraph * nano_context::graph_build_reserve(
 
     auto * res = gf_res_reserve.get();
 
-    const auto gparams = graph_params(res, ubatch, mctx, ctx_type_to_graph_type(cparams.ctx_type));
+    const auto gparams = graph_params(res, ubatch, mctx, LLM_GRAPH_TYPE_DEFAULT);
 
     res->reset();
 
@@ -3815,8 +3414,8 @@ llm_graph_params nano_context::graph_params(
         /*.moe_cache   =*/ moe_cache.get(),
         /*.layer_inp_dev =*/ layer_inp_dev,
         /*.layer_inp_src =*/ supports_embd_row() ? cparams.ctx_other->get_layer_inp_dev() : nullptr,
-        /*.h_nextn_dev   =*/ cparams.embeddings_nextn_dev ? h_nextn_dev : nullptr,
-        /*.h_nextn_src   =*/ supports_state_row() ? cparams.ctx_state_src->get_h_nextn_dev() : nullptr,
+        /*.h_nextn_dev   =*/ nullptr,
+        /*.h_nextn_src   =*/ nullptr,
         /*.w_scales    =*/ &model.w_scales,
         /*.samplers    =*/ sampling.samplers,
         /*.n_outputs   =*/ n_outputs,
@@ -4032,48 +3631,6 @@ public:
     uint64_t hash = 14695981039346656037ULL; // FNV-1a
     size_t size_written = 0;
 };
-
-uint64_t nano_state_seq_compat_id(const nano_context * ctx) {
-    const auto & model   = ctx->get_model();
-    const auto & cparams = ctx->get_cparams();
-
-    nano_io_write_layout io;
-    const auto add = [&io](const auto & value) {
-        io.write(&value, sizeof(value));
-    };
-
-    add((uint32_t) NANO_STATE_SEQ_VERSION);
-    add(model.arch);
-    add(cparams.ctx_type);
-    add(cparams.n_rs_seq);
-    add(cparams.causal_attn);
-    add(cparams.rope_freq_base);
-    add(cparams.rope_freq_scale);
-
-    for (uint32_t il = 0; il < model.layers.size(); ++il) {
-        if (!model.hparams.has_rope(il)) {
-            continue;
-        }
-        const auto rp = model.get_rope_params(cparams, il);
-        add(il);
-        add(rp.n_rot);
-        add(rp.n_offs);
-        add(rp.type);
-        add(rp.n_ctx_orig);
-        add(rp.freq_base);
-        add(rp.freq_scale);
-        add(rp.ext_factor);
-        add(rp.attn_factor);
-        add(rp.beta_fast);
-        add(rp.beta_slow);
-        io.write_string(rp.factors ? ggml_get_name(rp.factors) : "");
-    }
-
-    if (const auto * memory = ctx->get_memory()) {
-        memory->state_write(io, 0);
-    }
-    return io.hash;
-}
 
 class nano_io_write_dummy : public nano_io_write_i {
 public:
@@ -5099,20 +4656,6 @@ nano_context * nano_init_from_model(
         return nullptr;
     }
 
-    if (params.pooling_type != NANO_POOLING_TYPE_UNSPECIFIED &&
-        params.pooling_type != model->hparams.pooling_type) {
-        //user-specified pooling-type is different from the model default
-        NANO_LOG_WARN("%s: model default pooling_type is [%d], but [%d] was specified\n", __func__,
-                       model->hparams.pooling_type, params.pooling_type);
-    }
-
-    // router_layer >= 0 means n_layer_nextn is repurposed for a router layer, not real MTP
-    if (params.ctx_type == NANO_CONTEXT_TYPE_MTP &&
-        (model->hparams.n_layer_nextn == 0 || model->hparams.router_layer >= 0)) {
-        NANO_LOG_WARN("%s: context type MTP requested but model doesn't contain MTP layers\n", __func__);
-        return nullptr;
-    }
-
     try {
         auto * ctx = new nano_context(*model, params);
         const auto & cparams = ctx->get_cparams();
@@ -5167,10 +4710,6 @@ const nano_model * nano_get_model(const nano_context * ctx) {
     return &ctx->get_model();
 }
 
-enum nano_pooling_type nano_pooling_type(const nano_context * ctx) {
-    return ctx->pooling_type();
-}
-
 void nano_attach_threadpool(
             nano_context * ctx,
         ggml_threadpool_t   threadpool,
@@ -5178,36 +4717,8 @@ void nano_attach_threadpool(
     ctx->attach_threadpool(threadpool, threadpool_batch);
 }
 
-void nano_detach_threadpool(nano_context * ctx) {
-    ctx->detach_threadpool();
-}
-
-void nano_set_n_threads(nano_context * ctx, int32_t n_threads, int32_t n_threads_batch) {
-    ctx->set_n_threads(n_threads, n_threads_batch);
-}
-
-int32_t nano_n_threads(nano_context * ctx) {
-    return ctx->n_threads();
-}
-
-int32_t nano_n_threads_batch(nano_context * ctx) {
-    return ctx->n_threads_batch();
-}
-
-void nano_set_abort_callback(nano_context * ctx, bool (*abort_callback)(void * data), void * abort_callback_data) {
-    ctx->set_abort_callback(abort_callback, abort_callback_data);
-}
-
-void nano_set_embeddings(nano_context * ctx, bool embeddings) {
-    ctx->set_embeddings(embeddings);
-}
-
 void nano_set_causal_attn(nano_context * ctx, bool causal_attn) {
     ctx->set_causal_attn(causal_attn);
-}
-
-bool nano_get_causal_attn(const nano_context * ctx) {
-    return ctx->get_causal_attn();
 }
 
 void nano_synchronize(nano_context * ctx) {
@@ -5234,52 +4745,8 @@ float * nano_get_logits_ith(nano_context * ctx, int32_t i) {
     return res;
 }
 
-float * nano_get_embeddings(nano_context * ctx) {
-    ctx->synchronize();
-
-    return ctx->get_embeddings();
-}
-
-float * nano_get_embeddings_ith(nano_context * ctx, int32_t i) {
-    ctx->synchronize();
-
-    return ctx->get_embeddings_ith(i);
-}
-
-float * nano_get_embeddings_seq(nano_context * ctx, nano_seq_id seq_id) {
-    ctx->synchronize();
-
-    return ctx->get_embeddings_seq(seq_id);
-}
-
-uint32_t nano_n_spans_max(const nano_context * ctx) {
-    return llm_graph_n_spans_max(ctx->get_cparams());
-}
-
-float * nano_get_embeddings_pool_span(nano_context * ctx, int32_t span) {
-    ctx->synchronize();
-
-    return ctx->get_embeddings_span(span);
-}
-
 void nano_set_embeddings_nextn(nano_context * ctx, bool value, bool masked) {
     ctx->set_embeddings_nextn(value, masked);
-}
-
-bool nano_set_embeddings_nextn_dev(nano_context * ctx, bool value) {
-    return ctx->set_embeddings_nextn_dev(value);
-}
-
-bool nano_get_embeddings_nextn_rows(nano_context * ctx, int64_t row0, int64_t n_rows, float * out) {
-    return ctx->get_h_nextn_rows(row0, n_rows, out);
-}
-
-bool nano_set_embeddings_nextn_rows(nano_context * ctx, int64_t row0, int64_t n_rows, const float * data) {
-    return ctx->set_h_nextn_rows(row0, n_rows, data);
-}
-
-bool nano_set_ctx_state_src(nano_context * ctx, nano_context * ctx_src) {
-    return ctx->set_ctx_state_src(ctx_src);
 }
 
 bool nano_set_embeddings_layer_inp_attn(nano_context * ctx, bool value) {
@@ -5308,10 +4775,6 @@ void nano_set_embeddings_layer_inp(nano_context * ctx, uint32_t lid, bool value)
     ctx->set_embeddings_layer_inp(lid, value);
 }
 
-void nano_set_nextn_layer_offset(nano_context * ctx, int32_t offset) {
-    ctx->set_nextn_layer_offset(offset);
-}
-
 nano_memory_t nano_get_memory(const struct nano_context * ctx) {
     if (!ctx) {
         return nullptr;
@@ -5324,12 +4787,6 @@ float * nano_get_embeddings_nextn(nano_context * ctx) {
     ctx->synchronize();
 
     return ctx->get_embeddings_nextn();
-}
-
-float * nano_get_embeddings_nextn_ith(nano_context * ctx, int32_t i) {
-    ctx->synchronize();
-
-    return ctx->get_embeddings_nextn_ith(i);
 }
 
 float * nano_get_embeddings_layer_inp(nano_context * ctx, uint32_t lid) {
@@ -5384,19 +4841,6 @@ uint32_t nano_get_sampled_probs_count_ith(nano_context * ctx, int32_t i) {
     return static_cast<uint32_t>(ctx->get_sampled_probs_count(i));
 }
 
-struct ggml_cgraph * nano_graph_reserve(
-        struct nano_context * ctx,
-        uint32_t n_tokens,
-        uint32_t n_seqs,
-        uint32_t n_outputs) {
-    auto memory = ctx->get_memory();
-    nano_memory_context_ptr mctx;
-    if (memory) {
-        mctx = memory->init_full();
-    }
-    return ctx->graph_reserve(n_tokens, n_seqs, n_outputs, mctx.get());
-}
-
 //
 // memory
 //
@@ -5434,16 +4878,6 @@ void nano_memory_seq_cp(
     mem->seq_cp(seq_id_src, seq_id_dst, p0, p1);
 }
 
-void nano_memory_seq_keep(
-        nano_memory_t mem,
-          nano_seq_id seq_id) {
-    if (!mem) {
-        return;
-    }
-
-    mem->seq_keep(seq_id);
-}
-
 void nano_memory_seq_add(
         nano_memory_t mem,
           nano_seq_id seq_id,
@@ -5455,19 +4889,6 @@ void nano_memory_seq_add(
     }
 
     mem->seq_add(seq_id, p0, p1, delta);
-}
-
-void nano_memory_seq_div(
-        nano_memory_t mem,
-          nano_seq_id seq_id,
-             nano_pos p0,
-             nano_pos p1,
-                   int d) {
-    if (!mem) {
-        return;
-    }
-
-    mem->seq_div(seq_id, p0, p1, d);
 }
 
 nano_pos nano_memory_seq_pos_min(
@@ -5500,36 +4921,6 @@ bool nano_memory_can_shift(nano_memory_t mem) {
 
 // nano state API
 
-// Returns the *actual* size of the state.
-// Intended to be used when saving to state to a buffer.
-size_t nano_state_get_size(nano_context * ctx) {
-    return ctx->state_get_size();
-}
-
-size_t nano_state_get_data(nano_context * ctx, uint8_t * dst, size_t size) {
-    ctx->synchronize();
-
-    return ctx->state_get_data(dst, size);
-}
-
-// Sets the state reading from the specified source address
-size_t nano_state_set_data(nano_context * ctx, const uint8_t * src, size_t size) {
-    ctx->synchronize();
-
-    return ctx->state_set_data(src, size);
-}
-
-bool nano_state_load_file(nano_context * ctx, const char * path_session, nano_token * tokens_out, size_t n_token_capacity, size_t * n_token_count_out) {
-    ctx->synchronize();
-
-    try {
-        return ctx->state_load_file(path_session, tokens_out, n_token_capacity, n_token_count_out);
-    } catch (const std::exception & err) {
-        NANO_LOG_ERROR("%s: error loading session file: %s\n", __func__, err.what());
-        return false;
-    }
-}
-
 bool nano_state_save_file(nano_context * ctx, const char * path_session, const nano_token * tokens, size_t n_token_count) {
     ctx->synchronize();
 
@@ -5539,18 +4930,6 @@ bool nano_state_save_file(nano_context * ctx, const char * path_session, const n
         NANO_LOG_ERROR("%s: error saving session file: %s\n", __func__, err.what());
         return false;
     }
-}
-
-size_t nano_state_seq_get_size(nano_context * ctx, nano_seq_id seq_id) {
-    return nano_state_seq_get_size_ext(ctx, seq_id, 0);
-}
-
-size_t nano_state_seq_get_data(nano_context * ctx, uint8_t * dst, size_t size, nano_seq_id seq_id) {
-    return nano_state_seq_get_data_ext(ctx, dst, size, seq_id, 0);
-}
-
-size_t nano_state_seq_set_data(nano_context * ctx, const uint8_t * src, size_t size, nano_seq_id seq_id) {
-    return nano_state_seq_set_data_ext(ctx, src, size, seq_id, 0);
 }
 
 size_t nano_state_seq_get_size_ext(nano_context * ctx, nano_seq_id seq_id, nano_state_seq_flags flags) {
@@ -5590,42 +4969,6 @@ size_t nano_state_seq_load_file(nano_context * ctx, const char * filepath, nano_
     }
 }
 
-// compat: nano_batch -> nano_batch_ext -> encode/decode
-
-int nano_context::encode(const nano_batch & batch_inp) {
-    nano_batch_compat compat(this, batch_inp, model.hparams.n_embd_inp_enc());
-    return encode(*compat.batch_ext);
-}
-
-int nano_context::decode(const nano_batch & batch_inp) {
-    nano_batch_compat compat(this, batch_inp);
-    return decode(*compat.batch_ext);
-}
-
-///
-
-int32_t nano_encode(
-        nano_context * ctx,
-          nano_batch   batch) {
-    const int ret = ctx->encode(batch);
-    if (ret != 0) {
-        NANO_LOG_ERROR("%s: failed to encode, ret = %d\n", __func__, ret);
-    }
-
-    return ret;
-}
-
-int32_t nano_decode(
-        nano_context * ctx,
-          nano_batch   batch) {
-    const int ret = ctx->decode(batch);
-    if (ret != 0 && ret != 1) {
-        NANO_LOG_ERROR("%s: failed to decode, ret = %d\n", __func__, ret);
-    }
-
-    return ret;
-}
-
 //
 // perf
 //
@@ -5663,7 +5006,6 @@ void nano_perf_context_reset(nano_context * ctx) {
 
 int32_t nano_process(nano_context * ctx, nano_process_type type, nano_batch_ext * batch) {
     switch (type) {
-        case NANO_PROCESS_TYPE_ENCODE: return ctx->encode(*batch);
         case NANO_PROCESS_TYPE_DECODE: return ctx->decode(*batch);
     }
     return -1;
@@ -5673,22 +5015,7 @@ int32_t nano_process(nano_context * ctx, nano_process_type type, nano_batch_ext 
 // ext
 //
 
-nano_memory_breakdown nano_get_memory_breakdown(const struct nano_context * ctx) {
-    return ctx->memory_breakdown();
-}
-
 nano_test_moe_cache_borrow_info nano_test_get_moe_cache_borrow_info(const struct nano_context * ctx, ggml_backend_dev_t dev) {
     return ctx->moe_cache_borrow_info(dev);
 }
 
-size_t nano_get_moe_cache_borrow_size(const struct nano_context * ctx, ggml_backend_dev_t dev) {
-    return ctx->moe_cache_borrow_size(dev);
-}
-
-bool nano_get_compute_shareable(const struct nano_context * ctx) {
-    return ctx->sched_shareable();
-}
-
-nano_context * nano_get_ctx_other(struct nano_context * ctx) {
-    return ctx->get_cparams().ctx_other;
-}

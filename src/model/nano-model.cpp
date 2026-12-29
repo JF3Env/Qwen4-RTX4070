@@ -538,7 +538,6 @@ void nano_model_base::load_hparams(nano_model_loader & ml) {
     ml.get_key(LLM_KV_ATTENTION_CAUSAL,        hparams.causal_attn,     false);
     ml.get_key(LLM_KV_POOLING_TYPE,            hparams.pooling_type,    false);
     ml.get_key(LLM_KV_CLASSIFIER_POOLING_TYPE, hparams.pooling_type_cls, false);
-    ml.get_key(LLM_KV_CLASSIFIER_FREE_GUIDANCE, hparams.classifier_free_guidance, false);
     std::string act_cls;
     if (ml.get_key(LLM_KV_CLASSIFIER_ACTIVATION, act_cls, false)) {
         const auto it = LLM_CLS_ACT_TYPES_FROM_STRING.find(act_cls);
@@ -582,23 +581,9 @@ void nano_model_base::load_hparams(nano_model_loader & ml) {
     std::fill(hparams.rope_pattern.begin(),  hparams.rope_pattern.end(), 1);
     std::fill(hparams.is_swa_impl.begin(),   hparams.is_swa_impl.end(), 0);
     std::fill(hparams.is_recr_impl.begin(),  hparams.is_recr_impl.end(),  llm_arch_is_recurrent(ml.get_arch()) ? 1 : 0);
-    std::fill(hparams.is_indexer_full_impl.begin(), hparams.is_indexer_full_impl.end(), 0);
-    std::iota(hparams.kv_source_impl.begin(), hparams.kv_source_impl.end(), 0);
-
-    std::fill(hparams.xielu_alpha_n.begin(), hparams.xielu_alpha_n.end(), 0.0f);
-    std::fill(hparams.xielu_alpha_p.begin(), hparams.xielu_alpha_p.end(), 0.0f);
-    std::fill(hparams.xielu_beta.begin(),    hparams.xielu_beta.end(), 0.0f);
-    std::fill(hparams.xielu_eps.begin(),     hparams.xielu_eps.end(), 0.0f);
-
-    std::fill(hparams.swiglu_clamp_exp.begin(),   hparams.swiglu_clamp_exp.end(),   0.0f);
-    std::fill(hparams.swiglu_clamp_shexp.begin(), hparams.swiglu_clamp_shexp.end(), 0.0f);
-    std::fill(hparams.swiglu_clamp.begin(),       hparams.swiglu_clamp.end(),       0.0f);
 
     ml.get_key_or_arr(LLM_KV_FEED_FORWARD_LENGTH,  hparams.n_ff_arr,   hparams.n_layer_all, false);
     ml.get_key_or_arr(LLM_KV_ATTENTION_HEAD_COUNT, hparams.n_head_arr, hparams.n_layer_all, false);
-
-    // Populate deepstack_mapping_arr - initialized to -1 (no deepstack)
-    std::fill(hparams.deepstack_mapping_arr.begin(), hparams.deepstack_mapping_arr.end(), -1);
 
     // n_head_kv is optional, default to n_head
     hparams.n_head_kv_arr = hparams.n_head_arr;
@@ -684,7 +669,6 @@ void nano_model_base::load_hparams(nano_model_loader & ml) {
     }
 
     // for decision models
-    ml.get_arr(LLM_KV_DECISION_LABELS, decision_labels, false);
     {
         const gguf_context * ctx = ml.metadata;
         const std::string prefix = std::string(llm_arch_name(arch)) + ".decision.calibration.";
@@ -871,7 +855,7 @@ bool nano_model_base::load_tensors(nano_model_loader & ml) {
         for (int i = 0; i < n_layer_all; ++i) {
             auto & layer = layers[i];
 
-            if (hparams.has_kv(i)) {
+            if (true) {
                 layer.k_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_K, "k_scale", i), {1}, TENSOR_NOT_REQUIRED);
                 layer.v_cache_s = create_tensor(tn(LLM_TENSOR_ATTN_V, "v_scale", i), {1}, TENSOR_NOT_REQUIRED);
 
@@ -1229,8 +1213,8 @@ bool nano_model_base::load_tensors(nano_model_loader & ml) {
             output_draft_map.clear();
         }
     } else if (spec_draft_vocab > 0) {
-        NANO_LOG_WARN("%s: skipped FR-Spec output_draft (spec_draft_vocab=%d load_mtp=%d ml_mtp=%d nextn=%u out=%p out_b=%p ne1=%lld)\n",
-            __func__, spec_draft_vocab, (int) params.load_mtp, (int) ml.load_mtp,
+        NANO_LOG_WARN("%s: skipped FR-Spec output_draft (spec_draft_vocab=%d nextn=%u out=%p out_b=%p ne1=%lld)\n",
+            __func__, spec_draft_vocab,
             hparams.n_layer_nextn, (const void *) output, (const void *) output_b,
             output ? (long long) output->ne[1] : -1LL);
     }
@@ -1932,7 +1916,7 @@ nano_rope_params nano_model::get_rope_params(const nano_cparams & cparams, int i
     nano_rope_params res;
 
     res.n_rot       = hparams.has_rope(il) ? hparams.n_rot(il) : 0;
-    res.n_offs      = hparams.n_lora_kv > 0 ? hparams.n_embd_head_k(il) - hparams.n_rot(il) : 0;
+    res.n_offs      = 0;
     res.type        = hparams.rope_type;
     res.n_ctx_orig  = cparams.n_ctx_orig_yarn;
     res.freq_base   = get_rope_freq_base (cparams, il);
@@ -2108,12 +2092,8 @@ nano_memory_i * nano_model::create_memory_attn(const nano_memory_params & params
 
     // don't filter when n_layer_nextn is repurposed for a router layer the trunk attends
     // or when a model is entirely n_layer_nextn layers and has no trunk
-    if (hparams.n_layer_nextn > 0 && hparams.n_layer() > 0 && hparams.router_layer < 0) {
-        if (params.ctx_type == NANO_CONTEXT_TYPE_MTP) {
-            filter = [&](uint32_t il) { return il >= hparams.n_layer(); };
-        } else {
-            filter = [&](uint32_t il) { return il <  hparams.n_layer(); };
-        }
+    if (hparams.n_layer_nextn > 0 && hparams.n_layer() > 0) {
+        filter = [&](uint32_t il) { return il < hparams.n_layer(); };
     }
 
     if (hparams.swa_type != NANO_SWA_TYPE_NONE) {
@@ -2218,7 +2198,6 @@ nano_model_params nano_model_default_params() {
         /*.use_extra_bufts             =*/ true,
         /*.no_host                     =*/ false,
         /*.no_alloc                    =*/ false,
-        /*.load_mtp                    =*/ false,
     };
 
     return result;
@@ -2240,14 +2219,6 @@ int32_t nano_model_n_embd(const nano_model * model) {
     return model->hparams.n_embd;
 }
 
-int32_t nano_model_n_embd_inp(const nano_model * model) {
-    return model->hparams.n_embd_inp();
-}
-
-int32_t nano_model_n_embd_out(const nano_model * model) {
-    return model->hparams.n_embd_out();
-}
-
 int32_t nano_model_n_embd_nextn(const nano_model * model) {
     return model->hparams.n_embd_nextn();
 }
@@ -2258,10 +2229,6 @@ int32_t nano_model_n_layer(const nano_model * model) {
 
 uint32_t nano_model_n_layer_offload(const nano_model * model) {
     return model->hparams.n_layer_all - model->layer_reuse.size();
-}
-
-int32_t nano_model_n_layer_nextn(const nano_model * model) {
-    return model->hparams.n_layer_nextn;
 }
 
 int32_t nano_model_n_layer_swa(const nano_model * model) {
@@ -2282,41 +2249,8 @@ int32_t nano_model_dflash_selector_top_k(const nano_model * model) {
     return model->hparams.dflash_selector_top_k;
 }
 
-int32_t nano_model_n_head(const nano_model * model) {
-    return model->hparams.n_head();
-}
-
-int32_t nano_model_n_head_kv(const nano_model * model) {
-    return model->hparams.n_head_kv();
-}
-
 int32_t nano_model_n_swa(const nano_model * model) {
     return model->hparams.n_swa;
-}
-
-uint32_t nano_model_n_cls_out(const struct nano_model * model) {
-    return model->hparams.n_cls_out;
-}
-
-const char * nano_model_cls_label(const struct nano_model * model, uint32_t i) {
-    if (i < model->classifier_labels.size()) {
-        return model->classifier_labels[i].c_str();
-    }
-
-    return nullptr;
-}
-
-const char * nano_model_decision_label(const struct nano_model * model, uint32_t i) {
-    if (i < model->decision_labels.size()) {
-        return model->decision_labels[i].c_str();
-    }
-
-    return nullptr;
-}
-
-std::vector<float> nano_model_decision_calibration(const struct nano_model * model, const char * name) {
-    const auto it = model->decision_calibration.find(name);
-    return it == model->decision_calibration.end() ? std::vector<float>() : it->second;
 }
 
 nano_rope_type nano_model_rope_type(const nano_model * model) {
@@ -2339,10 +2273,6 @@ nano_rope_type nano_model_rope_type(const nano_model * model) {
     return NANO_ROPE_TYPE_NONE;
 }
 
-float nano_model_rope_freq_scale_train(const nano_model * model) {
-    return model->hparams.rope_freq_scale_train;
-}
-
 int32_t nano_model_meta_val_str(const nano_model * model, const char * key, char * buf, size_t buf_size) {
     const auto & it = model->gguf_kv.find(key);
     if (it == model->gguf_kv.end()) {
@@ -2352,10 +2282,6 @@ int32_t nano_model_meta_val_str(const nano_model * model, const char * key, char
         return -1;
     }
     return snprintf(buf, buf_size, "%s", it->second.c_str());
-}
-
-int32_t nano_model_meta_count(const nano_model * model) {
-    return (int)model->gguf_kv.size();
 }
 
 const char * nano_model_meta_key_str(nano_model_meta_key key) {
@@ -2374,50 +2300,6 @@ const char * nano_model_meta_key_str(nano_model_meta_key key) {
         case NANO_MODEL_META_KEY_SAMPLING_MIROSTAT_ETA:    return "general.sampling.mirostat_eta";
         default:                                            return nullptr;
     }
-}
-
-int32_t nano_model_meta_key_by_index(const nano_model * model, int i, char * buf, size_t buf_size) {
-    if (i < 0 || i >= (int)model->gguf_kv.size()) {
-        if (buf_size > 0) {
-            buf[0] = '\0';
-        }
-        return -1;
-    }
-    auto it = model->gguf_kv.begin();
-    std::advance(it, i);
-    return snprintf(buf, buf_size, "%s", it->first.c_str());
-}
-
-int32_t nano_model_meta_val_str_by_index(const nano_model * model, int32_t i, char * buf, size_t buf_size) {
-    if (i < 0 || i >= (int)model->gguf_kv.size()) {
-        if (buf_size > 0) {
-            buf[0] = '\0';
-        }
-        return -1;
-    }
-    auto it = model->gguf_kv.begin();
-    std::advance(it, i);
-    return snprintf(buf, buf_size, "%s", it->second.c_str());
-}
-
-int32_t nano_model_meta_arr_n(const nano_model * model, const char * key) {
-    const auto it = model->gguf_kv_arr.find(key);
-    if (it == model->gguf_kv_arr.end() || it->second.size() > (size_t) INT32_MAX) {
-        return -1;
-    }
-    return (int32_t) it->second.size();
-}
-
-const char * nano_model_meta_arr_str(const nano_model * model, const char * key, int32_t i) {
-    const auto it = model->gguf_kv_arr.find(key);
-    if (it == model->gguf_kv_arr.end() || i < 0 || (size_t) i >= it->second.size()) {
-        return nullptr;
-    }
-    return it->second[i].c_str();
-}
-
-int32_t nano_model_desc(const nano_model * model, char * buf, size_t buf_size) {
-    return snprintf(buf, buf_size, "%s", model->desc().c_str());
 }
 
 nano_ftype nano_model_ftype(const nano_model * model) {
@@ -2451,21 +2333,10 @@ uint64_t nano_model_n_params(const nano_model * model) {
     return model->n_elements();
 }
 
-bool nano_model_has_encoder(const nano_model * model) {
-    switch (model->arch) {
-        case LLM_ARCH_DFLASH:    return true;
-        default:                 return false;
-    }
-}
-
 bool nano_model_has_decoder(const nano_model * model) {
     switch (model->arch) {
         default:                 return true;
     }
-}
-
-nano_token nano_model_decoder_start_token(const nano_model * model) {
-    return model->hparams.dec_start_token_id;
 }
 
 bool nano_model_is_recurrent(const nano_model * model) {
@@ -2474,37 +2345,6 @@ bool nano_model_is_recurrent(const nano_model * model) {
 
 bool nano_model_is_hybrid(const nano_model * model) {
     return llm_arch_is_hybrid(model->arch);
-}
-
-bool nano_model_is_diffusion(const nano_model * model) {
-    return llm_arch_is_diffusion(model->arch);
-}
-
-const std::vector<std::pair<std::string, ggml_tensor *>> & nano_internal_get_tensor_map(const nano_model * model) {
-    return model->tensors_by_name;
-}
-
-int32_t nano_model_n_expert(const struct nano_model * model) {
-    return model->hparams.n_expert;
-}
-
-size_t nano_model_lazy_size(const struct nano_model * model) {
-    return model->lazy_size();
-}
-
-int32_t nano_model_n_devices(const struct nano_model * model) {
-    return (int32_t)model->devices.size();
-}
-
-ggml_backend_dev_t nano_model_get_device(const struct nano_model * model, int i) {
-    if (i < 0 || i >= (int)model->devices.size()) {
-        return nullptr;
-    }
-    return model->devices[i].dev;
-}
-
-void nano_model_set_attn_rot(struct nano_model * model, bool value) {
-    model->attn_rot = value;
 }
 
 //
@@ -2594,20 +2434,9 @@ nano_model_base::nextn_flags_t nano_model_base::nextn_flags(nano_model_loader & 
         }
     }
 
-    if (!ml.load_mtp) {
-        mtp |= TENSOR_SKIP;
-    }
+    mtp |= TENSOR_SKIP;
 
     return { trunk, mtp };
-}
-
-void nano_model_base::load_swa_pattern(nano_model_loader & ml, uint32_t n_pattern, bool dense_first) {
-    if (ml.get_arr(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, hparams.is_swa_impl, false)) {
-        return;
-    }
-
-    ml.get_key(LLM_KV_ATTENTION_SLIDING_WINDOW_PATTERN, n_pattern, false);
-    hparams.set_swa_pattern(n_pattern, dense_first);
 }
 
 const int32_t * nano_model_target_layer_ids(const struct nano_model * model) {
@@ -2619,70 +2448,3 @@ uint32_t nano_model_target_layer_ids_n(const struct nano_model * model) {
     return (uint32_t) model->target_layer_ids.size();
 }
 
-// read rows [row0, row0 + n_rows) of a 2D tensor as F32
-static void nano_tensor_rows_to_f32(const ggml_tensor * tensor, int64_t row0, int64_t n_rows, float * out) {
-    const size_t   nelements = (size_t) n_rows * tensor->ne[0];
-    const size_t   offset    = (size_t) row0 * tensor->nb[1];
-    const size_t   nbytes    = ggml_row_size(tensor->type, tensor->ne[0]) * n_rows;
-
-    if (tensor->type == GGML_TYPE_F32) {
-        ggml_backend_tensor_get(tensor, out, offset, nbytes);
-        return;
-    }
-
-    std::vector<uint8_t> buf(nbytes);
-    ggml_backend_tensor_get(tensor, buf.data(), offset, nbytes);
-
-    const ggml_type_traits * traits = ggml_get_type_traits(tensor->type);
-    if (tensor->type == GGML_TYPE_F16) {
-        ggml_fp16_to_fp32_row((const ggml_fp16_t *) buf.data(), out, nelements);
-    } else if (tensor->type == GGML_TYPE_BF16) {
-        ggml_bf16_to_fp32_row((const ggml_bf16_t *) buf.data(), out, nelements);
-    } else if (ggml_is_quantized(tensor->type) && traits->to_float != nullptr) {
-        traits->to_float(buf.data(), out, nelements);
-    } else {
-        GGML_ABORT("unsupported tensor type for dequantization: %s", ggml_type_name(tensor->type));
-    }
-}
-
-uint32_t nano_model_get_tok_embd(const struct nano_model * model, float * out) {
-    if (model->vocab.n_tokens() == 0 || model->tok_embd == nullptr) {
-        return 0;
-    }
-
-    const ggml_tensor * tensor = model->tok_embd;
-    const size_t nelements = ggml_nelements(tensor);
-    GGML_ASSERT(nelements <= UINT32_MAX); // for the return type
-
-    if (out == nullptr) {
-        return (uint32_t) nelements;
-    }
-
-    nano_tensor_rows_to_f32(tensor, 0, tensor->ne[1], out);
-
-    return (uint32_t) nelements;
-}
-
-uint32_t nano_model_n_tokens_delay(const struct nano_model * model) {
-    return model->hparams.n_tokens_delay;
-}
-
-bool nano_model_classifier_free_guidance(const struct nano_model * model) {
-    return model->hparams.classifier_free_guidance;
-}
-
-uint32_t nano_model_get_tok_embd_rows(const struct nano_model * model, const nano_token * tokens, uint32_t n_tokens, float * out) {
-    if (model->vocab.n_tokens() == 0 || model->tok_embd == nullptr || tokens == nullptr || out == nullptr) {
-        return 0;
-    }
-
-    const ggml_tensor * tensor = model->tok_embd;
-    for (uint32_t i = 0; i < n_tokens; i++) {
-        if (tokens[i] < 0 || tokens[i] >= tensor->ne[1]) {
-            return 0;
-        }
-        nano_tensor_rows_to_f32(tensor, tokens[i], 1, out + (size_t) i * tensor->ne[0]);
-    }
-
-    return n_tokens * (uint32_t) tensor->ne[0];
-}

@@ -131,23 +131,3 @@ struct nano_memory_tensors_writer : public nano_io_write_i {
     }
 };
 
-std::vector<ggml_backend_buffer_t> nano_memory_get_buffers(const nano_memory_t mem) {
-    std::set<ggml_backend_buffer_t> buffers;
-    for (ggml_tensor * tensor : nano_memory_get_tensors(mem)) {
-        buffers.insert(tensor->buffer);
-    }
-
-    return std::vector<ggml_backend_buffer_t>(buffers.begin(), buffers.end());
-}
-
-std::vector<ggml_tensor *> nano_memory_get_tensors(const nano_memory_t mem) {
-    if (mem == nullptr) {
-        return {};
-    }
-
-    nano_memory_tensors_writer writer;
-
-    mem->state_write(writer);
-
-    return std::vector<ggml_tensor *>(writer.tensors.begin(), writer.tensors.end());
-}

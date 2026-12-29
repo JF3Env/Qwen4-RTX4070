@@ -1212,14 +1212,6 @@ static bool nano_grammar_detect_left_recursion(
     return false;
 }
 
-const nano_grammar_rules & nano_grammar_get_rules(const struct nano_grammar * grammar) {
-    return *grammar->rules;
-}
-
-nano_grammar_stacks & nano_grammar_get_stacks(struct nano_grammar * grammar) {
-    return grammar->stacks;
-}
-
 static void nano_grammar_accept_chr(
         struct nano_grammar       & grammar,
         const nano_grammar_stack  & stack,

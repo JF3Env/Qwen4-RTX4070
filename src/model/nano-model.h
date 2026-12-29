@@ -727,8 +727,6 @@ struct nano_model_base : public nano_model {
     void load_tensors_hadamard();
 
     // helper: read the SWA pattern as one flag per layer, or as a period expanded by set_swa_pattern
-    void load_swa_pattern(nano_model_loader & ml, uint32_t n_pattern, bool dense_first = false);
-
     void load_stats  (nano_model_loader & ml) override;
     void load_hparams(nano_model_loader & ml) override;
     void load_vocab  (nano_model_loader & ml) override;
@@ -767,4 +765,3 @@ const char * llm_type_name(llm_type type);
 
 // For internal test use
 // TODO: remove
-const std::vector<std::pair<std::string, ggml_tensor *>> & nano_internal_get_tensor_map(const nano_model * model);

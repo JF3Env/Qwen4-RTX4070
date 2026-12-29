@@ -1123,16 +1123,6 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
             tmp.push_back(0);
         }
 
-        if (nano_model_has_encoder(model)) {
-            common_batch batch = common_batch_get_one(lctx, tmp);
-            nano_process(lctx, NANO_PROCESS_TYPE_ENCODE, batch.get());
-            nano_token decoder_start_token_id = nano_model_decoder_start_token(model);
-            if (decoder_start_token_id == NANO_TOKEN_NULL) {
-                decoder_start_token_id = bos;
-            }
-            tmp.clear();
-            tmp.push_back(decoder_start_token_id);
-        }
         if (nano_model_has_decoder(model)) {
             tmp.resize(std::min(tmp.size(), (size_t) params.n_batch));
             common_batch batch = common_batch_get_one(lctx, tmp);
@@ -1403,7 +1393,6 @@ struct nano_model_params common_model_params_to_nano(common_params & params) {
     mparams.progress_callback           = params.load_progress_callback;
     mparams.progress_callback_user_data = params.load_progress_callback_user_data;
     mparams.no_alloc                    = params.no_alloc;
-    mparams.load_mtp                    = params.load_mtp;
 
     return mparams;
 }
@@ -1443,7 +1432,6 @@ struct nano_context_params common_context_params_to_nano(const common_params & p
     cparams.yarn_beta_fast    = params.yarn_beta_fast;
     cparams.yarn_beta_slow    = params.yarn_beta_slow;
     cparams.yarn_orig_ctx     = params.yarn_orig_ctx;
-    cparams.pooling_type      = params.pooling_type;
     cparams.attention_type    = params.attention_type;
     cparams.flash_attn_type   = params.flash_attn_type;
     cparams.cb_eval           = params.cb_eval;
@@ -1803,18 +1791,6 @@ nano_batch_ext * common_batch::get_sub_batch(int32_t off, int32_t n) {
         }
         if (t.output) {
             nano_batch_ext_set_output_logits(res, idx, true);
-        }
-        if (t.state.data) {
-            nano_batch_ext_set_embd_state(res, idx, t.state); // contexts without a state input ignore it
-        }
-        if (t.state_row >= 0 && !nano_batch_ext_set_embd_state_row(res, idx, t.state_row)) {
-            GGML_ABORT("%s: failed to set the state row of the entry at index %d\n", __func__, i);
-        }
-        if (t.span != 0 && !(nano_batch_ext_set_pool_span(res, idx, t.span) && nano_batch_ext_set_pool_span_type(res, t.span, (nano_pool_span_type) t.span_type))) {
-            GGML_ABORT("%s: failed to set the span of the entry at index %d\n", __func__, i);
-        }
-        if (t.attn_scope != 0 && !nano_batch_ext_set_attn_scope(res, idx, t.attn_scope)) {
-            GGML_ABORT("%s: failed to set the attention scope of the entry at index %d\n", __func__, i);
         }
     }
 

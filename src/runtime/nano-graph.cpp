@@ -301,39 +301,6 @@ bool llm_graph_input_pos::can_reuse(const llm_graph_params & params) {
     return res;
 }
 
-void llm_graph_input_attn_temp::set_input(const nano_ubatch * ubatch) {
-    if (ubatch->pos && attn_scale) {
-        const int64_t n_tokens = ubatch->n_tokens;
-
-        GGML_ASSERT(f_attn_temp_scale != 0.0f);
-        GGML_ASSERT(n_attn_temp_floor_scale != 0);
-
-        std::vector<float> attn_scale_data(n_tokens, 0.0f);
-        if (attn_temp_pow) {
-            // (1 + (pos + offset) / length) ^ power
-            for (int i = 0; i < n_tokens; ++i) {
-                const double pos = ubatch->pos[i];
-                attn_scale_data[i] = (float) std::exp((double) f_attn_temp_scale *
-                    std::log1p((pos + f_attn_temp_offset) / (double) n_attn_temp_floor_scale));
-            }
-        } else {
-            for (int i = 0; i < n_tokens; ++i) {
-                const float pos = ubatch->pos[i];
-                attn_scale_data[i] = std::log(
-                    std::floor((pos + f_attn_temp_offset) / n_attn_temp_floor_scale) + 1.0
-                ) * f_attn_temp_scale + 1.0;
-            }
-        }
-
-        ggml_backend_tensor_set(attn_scale, attn_scale_data.data(), 0, n_tokens*ggml_element_size(attn_scale));
-    }
-}
-
-bool llm_graph_input_attn_temp::can_reuse(const llm_graph_params & params) {
-    // only the power form opts in; the log form keeps no reuse
-    return attn_temp_pow && attn_scale != nullptr && attn_scale->ne[2] == params.ubatch.n_tokens;
-}
-
 void llm_graph_input_out_ids::set_input(const nano_ubatch * ubatch) {
     GGML_ASSERT(out_ids);
 
@@ -406,145 +373,9 @@ bool llm_graph_buffer_cpu_only(ggml_backend_buffer_t buf) {
     return dev == nullptr || ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU || !ggml_backend_dev_supports_buft(dev, buft);
 }
 
-bool llm_graph_pools_spans(const nano_cparams & cparams) {
-    return cparams.embeddings && (
-        cparams.pooling_type == NANO_POOLING_TYPE_MEAN ||
-        cparams.pooling_type == NANO_POOLING_TYPE_CLS  ||
-        cparams.pooling_type == NANO_POOLING_TYPE_LAST);
-}
-
-uint32_t llm_graph_n_spans_max(const nano_cparams & cparams) {
+uint32_t llm_graph_n_spans_max(const nano_cparams &) {
     // without pooling, only decision heads read spans
-    return llm_graph_pools_spans(cparams) ? NANO_MAX_POOL_SPANS : NANO_MAX_DECISION_SPANS;
-}
-
-uint32_t llm_graph_n_spans(const nano_cparams & cparams, uint32_t n_tokens) {
-    return std::min(n_tokens, llm_graph_n_spans_max(cparams));
-}
-
-int64_t llm_graph_n_pooled(const nano_cparams & cparams, const nano_ubatch & ubatch) {
-    return llm_graph_pools_spans(cparams) ? std::max<int64_t>(llm_graph_n_spans_max(cparams), cparams.n_seq_max) : ubatch.n_seqs_unq;
-}
-
-std::vector<nano_ubatch_span> llm_graph_pooling_spans(const nano_cparams & cparams, const nano_ubatch & ubatch) {
-    return llm_graph_pools_spans(cparams) ? nano_ubatch_get_spans(ubatch) : std::vector<nano_ubatch_span>();
-}
-
-void llm_graph_input_mean::set_input(const nano_ubatch * ubatch) {
-    if (cparams.embeddings   &&
-       (cparams.pooling_type == NANO_POOLING_TYPE_MEAN ||
-        cparams.pooling_type == NANO_POOLING_TYPE_RANK )) {
-
-        const int64_t n_tokens     = ubatch->n_tokens;
-        const int64_t n_seq_tokens = ubatch->n_seq_tokens;
-        const int64_t n_seqs_unq   = ubatch->n_seqs_unq;
-
-        GGML_ASSERT(mean);
-        GGML_ASSERT(ggml_backend_buffer_is_host(mean->buffer));
-
-        float * data = (float *) mean->data;
-
-        memset(mean->data, 0, ggml_nbytes(mean));
-
-        const auto spans = llm_graph_pooling_spans(cparams, *ubatch);
-        if (!spans.empty()) {
-            GGML_ASSERT((int64_t) spans.size() <= mean->ne[1]);
-            for (size_t s = 0; s < spans.size(); ++s) {
-                for (int32_t i = spans[s].start; i < spans[s].end; ++i) {
-                    data[s*n_tokens + i] = 1.0f/float(spans[s].end - spans[s].start);
-                }
-            }
-            return;
-        }
-
-        std::vector<uint64_t> sums(n_seqs_unq, 0);
-        for (int i = 0; i < n_tokens; i += n_seq_tokens) {
-            for (int s = 0; s < ubatch->n_seq_id[i]; ++s) {
-                const nano_seq_id seq_id  = ubatch->seq_id[i][s];
-                const int32_t      seq_idx = ubatch->seq_idx[seq_id];
-
-                sums[seq_idx] += ubatch->n_seq_tokens;
-            }
-        }
-
-        std::vector<float> div(n_seqs_unq, 0.0f);
-        for (int s = 0; s < n_seqs_unq; ++s) {
-            const uint64_t sum = sums[s];
-            if (sum > 0) {
-                div[s] = 1.0f/float(sum);
-            }
-        }
-
-        for (int i = 0; i < n_tokens; i += n_seq_tokens) {
-            for (int s = 0; s < ubatch->n_seq_id[i]; ++s) {
-                const nano_seq_id seq_id  = ubatch->seq_id[i][s];
-                const int32_t      seq_idx = ubatch->seq_idx[seq_id];
-
-                for (int j = 0; j < n_seq_tokens; ++j) {
-                    data[seq_idx*n_tokens + i + j] = div[seq_idx];
-                }
-            }
-        }
-    }
-}
-
-void llm_graph_input_cls::set_input(const nano_ubatch * ubatch) {
-    const int64_t n_tokens     = ubatch->n_tokens;
-    const int64_t n_seqs_unq   = ubatch->n_seqs_unq;
-
-    if (cparams.embeddings && (
-        cparams.pooling_type == NANO_POOLING_TYPE_CLS  ||
-        cparams.pooling_type == NANO_POOLING_TYPE_RANK ||
-        cparams.pooling_type == NANO_POOLING_TYPE_LAST
-    )) {
-        GGML_ASSERT(cls);
-        GGML_ASSERT(ggml_backend_buffer_is_host(cls->buffer));
-
-        uint32_t * data = (uint32_t *) cls->data;
-
-        const bool last = (
-             cparams.pooling_type == NANO_POOLING_TYPE_LAST ||
-            (cparams.pooling_type == NANO_POOLING_TYPE_RANK && cparams.causal_attn)
-        );
-
-        memset(cls->data, 0, ggml_nbytes(cls));
-
-        const auto spans = llm_graph_pooling_spans(cparams, *ubatch);
-        if (!spans.empty()) {
-            GGML_ASSERT((int64_t) spans.size() <= cls->ne[0]);
-            for (size_t s = 0; s < spans.size(); ++s) {
-                data[s] = last ? spans[s].end - 1 : spans[s].start;
-            }
-            return;
-        }
-
-        std::vector<int> target_pos(n_seqs_unq, -1);
-        std::vector<int> target_row(n_seqs_unq, -1);
-
-        for (int i = 0; i < n_tokens; ++i) {
-            const nano_pos pos = ubatch->pos[i];
-
-            for (int s = 0; s < ubatch->n_seq_id[i]; ++s) {
-                const nano_seq_id seq_id  = ubatch->seq_id[i][s];
-                const int32_t      seq_idx = ubatch->seq_idx[seq_id];
-
-                if (
-                    (target_pos[seq_idx] == -1) ||
-                    ( last && pos >= target_pos[seq_idx]) ||
-                    (!last && pos <  target_pos[seq_idx])
-                ) {
-                    target_pos[seq_idx] = pos;
-                    target_row[seq_idx] = i;
-                }
-            }
-        }
-
-        for (int s = 0; s < n_seqs_unq; ++s) {
-            if (target_row[s] >= 0) {
-                data[s] = target_row[s];
-            }
-        }
-    }
+    return NANO_MAX_DECISION_SPANS;
 }
 
 void llm_graph_input_rs::set_input(const nano_ubatch * ubatch) {
@@ -1097,7 +928,6 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     n_tokens         (ubatch.n_tokens),
     n_outputs        (params.n_outputs),
     n_ctx_orig       (cparams.n_ctx_orig_yarn),
-    pooling_type     (cparams.pooling_type),
     rope_type        (hparams.rope_type),
     sched            (params.sched),
     backend_cpu      (params.backend_cpu),
@@ -1524,23 +1354,6 @@ ggml_tensor * llm_graph_context::build_ffn(
     switch (type_op) {
         case LLM_FFN_SILU:
             if (gate && type_gate == LLM_FFN_PAR) {
-                if (il >= 0) {
-                    const float limit = hparams.swiglu_clamp_shexp[il];
-                    constexpr float eps = 1e-6f;
-                    if (limit > eps) {
-                        tmp = ggml_clamp(ctx0, tmp, -limit, limit);
-                        cb(tmp, "ffn_up_clamped", il);
-                        ggml_tensor * gate_act = ggml_silu(ctx0, cur);
-                        cb(gate_act, "ffn_silu", il);
-                        gate_act = ggml_clamp(ctx0, gate_act, -INFINITY, limit);
-                        cb(gate_act, "ffn_silu_clamped", il);
-                        cur = ggml_mul(ctx0, gate_act, tmp);
-                        cb(cur, "ffn_swiglu_limited", il);
-                        type_gate = LLM_FFN_SEQ;
-                        break;
-                    }
-                }
-
                 cur = ggml_swiglu_split(ctx0, cur, tmp);
                 cb(cur, "ffn_swiglu", il);
                 type_gate = LLM_FFN_SEQ;
@@ -1919,24 +1732,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
         switch (type_op) {
             case LLM_FFN_SILU:
-                if (gate_exps) {
-                    if (il >= 0) {
-                        const float limit = hparams.swiglu_clamp_exp[il];
-                        constexpr float eps = 1e-6f;
-                        if (limit > eps) {
-                            up = ggml_clamp(ctx0, up, -limit, limit);
-                            cb(up, "ffn_moe_up_clamped", il);
-                            ggml_tensor * gate_act = ggml_silu(ctx0, cur);
-                            cb(gate_act, "ffn_moe_silu", il);
-                            gate_act = ggml_clamp(ctx0, gate_act, -INFINITY, limit);
-                            cb(gate_act, "ffn_moe_silu_clamped", il);
-                            cur = ggml_mul(ctx0, gate_act, up);
-                            cb(cur, "ffn_moe_swiglu_limited", il);
-                            break;
-                        }
-                    }
-                }
-
                 if (has_gate) {
                     cur = ggml_swiglu_split(ctx0, cur, up);
                     cb(cur, "ffn_moe_swiglu", il);
@@ -2106,7 +1901,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
 
     // mixed path (ubatch.is_mixed()): set_rows the token rows into a copy of the embd rows, with its own inputs as select branches must not share tensors
     // TODO: use inp->tokens and inp->embd once ggml_build_forward_select allows it
-    const bool has_mixed = llm_arch_supports_mixed_batch(model.arch) && cparams.ctx_type == NANO_CONTEXT_TYPE_DEFAULT;
+    const bool has_mixed = llm_arch_supports_mixed_batch(model.arch);
 
     const int64_t n_tok_rows = has_mixed ? llm_graph_n_tok_rows(ubatch) : 0;
 
@@ -2348,34 +2143,6 @@ ggml_tensor * llm_graph_context::build_inp_out_ids() const {
     cur = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_outputs);
     ggml_set_input(cur);
     ggml_set_name(cur, "out_ids");
-
-    res->add_input(std::move(inp));
-
-    return cur;
-}
-
-ggml_tensor * llm_graph_context::build_inp_mean() const {
-    auto inp = std::make_unique<llm_graph_input_mean>(cparams);
-
-    auto & cur = inp->mean;
-
-    cur = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, n_tokens, llm_graph_n_pooled(cparams, ubatch));
-    ggml_set_input(cur);
-    ggml_set_name(cur, "mean");
-
-    res->add_input(std::move(inp));
-
-    return cur;
-}
-
-ggml_tensor * llm_graph_context::build_inp_cls() const {
-    auto inp = std::make_unique<llm_graph_input_cls>(cparams, model.arch);
-
-    auto & cur = inp->cls;
-
-    cur = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, llm_graph_n_pooled(cparams, ubatch));
-    ggml_set_input(cur);
-    ggml_set_name(cur, "cls");
 
     res->add_input(std::move(inp));
 
@@ -2648,29 +2415,6 @@ ggml_tensor * llm_graph_context::build_attn_mha(
     ggml_build_forward_expand(gf, cur);
 
     return cur;
-}
-
-llm_graph_input_attn_no_cache * llm_graph_context::build_attn_inp_no_cache() const {
-    auto inp = std::make_unique<llm_graph_input_attn_no_cache>(hparams, cparams);
-
-    // flash attention requires an f16 mask
-    const auto type_mask = cparams.flash_attn ? GGML_TYPE_F16 : GGML_TYPE_F32;
-
-    // note: there is no KV cache, so the KV values are the tokens of the batch, padded like the KV cache (see nano_kv_cache::get_n_kv)
-    const int64_t n_kv = GGML_PAD(n_tokens, 256);
-
-    inp->self_attn_mask.raw = ggml_new_tensor_4d(ctx0, type_mask, n_kv, n_tokens, 1, 1);
-    ggml_set_input(inp->self_attn_mask.raw);
-    cb(inp->self_attn_mask.raw, "self_kq_mask", -1);
-
-    if (hparams.swa_type != NANO_SWA_TYPE_NONE) {
-        inp->self_attn_mask_swa.raw = ggml_new_tensor_4d(ctx0, type_mask, n_kv, n_tokens, 1, 1);
-        ggml_set_input(inp->self_attn_mask_swa.raw);
-    } else {
-        inp->self_attn_mask_swa.raw = nullptr;
-    }
-
-    return (llm_graph_input_attn_no_cache *) res->add_input(std::move(inp));
 }
 
 ggml_tensor * llm_graph_context::build_attn(
@@ -3201,14 +2945,6 @@ static std::unique_ptr<llm_graph_input_rs> build_rs_inp_impl(
     return inp;
 }
 
-llm_graph_input_rs * llm_graph_context::build_rs_inp() const {
-    const auto * mctx_cur = static_cast<const nano_memory_recurrent_context *>(mctx);
-
-    auto inp = build_rs_inp_impl(ctx0, ubatch, hparams, cparams, mctx_cur);
-
-    return (llm_graph_input_rs *) res->add_input(std::move(inp));
-}
-
 ggml_tensor * llm_graph_context::build_rs(
         llm_graph_input_rs * inp,
         ggml_tensor * s,
@@ -3374,11 +3110,11 @@ void llm_graph_context::build_dense_out(
 }
 
 void llm_graph_context::build_pooling(
-        ggml_tensor * cls,
-        ggml_tensor * cls_b,
-        ggml_tensor * cls_out,
-        ggml_tensor * cls_out_b,
-        ggml_tensor * cls_norm) const {
+        ggml_tensor *,
+        ggml_tensor *,
+        ggml_tensor *,
+        ggml_tensor *,
+        ggml_tensor *) const {
 
     if (!cparams.embeddings) {
         // a graph without logits still computes t_embd, so that it is never empty
@@ -3404,73 +3140,10 @@ void llm_graph_context::build_pooling(
 
     ggml_tensor * cur;
 
-    switch (pooling_type) {
-        case NANO_POOLING_TYPE_NONE:
-            {
-                cur = inp;
-            } break;
-        case NANO_POOLING_TYPE_MEAN:
-            {
-                ggml_tensor * inp_mean = build_inp_mean();
-                cur = ggml_mul_mat(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, inp)), inp_mean);
-            } break;
-        case NANO_POOLING_TYPE_CLS:
-        case NANO_POOLING_TYPE_LAST:
-            {
-                ggml_tensor * inp_cls = build_inp_cls();
-                cur = ggml_get_rows(ctx0, inp, inp_cls);
-            } break;
-        case NANO_POOLING_TYPE_RANK:
-            {
-                if (hparams.pooling_type_cls == NANO_POOLING_TYPE_MEAN) {
-                    // modern bert with classifier_pooling = "mean" builds mean first then applies prediction head and classifier
-                    // https://github.com/huggingface/transformers/blob/main/src/transformers/models/modernbert/modular_modernbert.py#L1404-1411
-                    ggml_tensor * inp_mean = build_inp_mean();
-                    cur = ggml_mul_mat(ctx0, ggml_cont(ctx0, ggml_transpose(ctx0, inp)), inp_mean);
-                } else {
-                    ggml_tensor * inp_cls = build_inp_cls();
-                    cur = ggml_get_rows(ctx0, inp, inp_cls);
-                }
-
-                // classification head
-                // https://github.com/huggingface/transformers/blob/5af7d41e49bbfc8319f462eb45253dcb3863dfb7/src/transformers/models/roberta/modeling_roberta.py#L1566
-                if (cls) {
-                    cur = build_mm(cls, cur);
-                    if (cls_b) {
-                        cur = ggml_add(ctx0, cur, cls_b);
-                    }
-                    cur = ggml_unary(ctx0, cur, hparams.act_cls);
-                    if (cls_norm) {
-                        // head norm
-                        cur = build_norm(cur, cls_norm, NULL, LLM_NORM, -1);
-                    }
-                }
-
-                // some models don't have `cls_out`, for example: https://huggingface.co/jinaai/jina-reranker-v1-tiny-en
-                // https://huggingface.co/jinaai/jina-reranker-v1-tiny-en/blob/cb5347e43979c3084a890e3f99491952603ae1b7/modeling_bert.py#L884-L896
-                // Single layer classification head (direct projection)
-                // https://github.com/huggingface/transformers/blob/f4fc42216cd56ab6b68270bf80d811614d8d59e4/src/transformers/models/bert/modeling_bert.py#L1476
-                if (cls_out) {
-                    cur = build_mm(cls_out, cur);
-                    if (cls_out_b) {
-                        cur = ggml_add(ctx0, cur, cls_out_b);
-                    }
-                }
-
-            } break;
-        default:
-            {
-                GGML_ABORT("unknown pooling type");
-            }
-    }
+    cur = inp;
 
     cb(cur, "result_embd_pooled", -1);
     res->t_embd_pooled = cur;
-
-    // a model with its own head has set it already
-    if (res->t_embd_span == nullptr && !llm_graph_pooling_spans(cparams, ubatch).empty()) {
-        res->t_embd_span = cur;
-    }
 
     ggml_build_forward_expand(gf, cur);
 }
@@ -3479,7 +3152,7 @@ void llm_graph_context::build_logits() const {
     // a pooled embeddings context outputs one vector per sequence, so its graph skips the LM head
     // the dense modules mark an embedding model: its outputs are the projected rows, see build_dense_out()
     const bool has_dense = model.dense_2_out_layers || model.dense_2_out_layers_b || model.dense_3_out_layers;
-    if (cparams.embeddings && (pooling_type != NANO_POOLING_TYPE_NONE || has_dense)) {
+    if (cparams.embeddings && has_dense) {
         res->t_logits = nullptr;
     }
 
@@ -3705,29 +3378,3 @@ void llm_graph_context::build_sampling() const {
     */
 }
 
-int32_t nano_relative_position_bucket(nano_pos x, nano_pos y, uint64_t n_buckets, bool bidirectional) {
-    // TODO move to hparams if a T5 variant appears that uses a different value
-    const int64_t max_distance = 128;
-
-    if (bidirectional) {
-        n_buckets >>= 1;
-    }
-
-    const int64_t max_exact = n_buckets >> 1;
-
-    int32_t relative_position = x - y;
-    int32_t relative_bucket = 0;
-
-    if (bidirectional) {
-        relative_bucket += (relative_position > 0) * n_buckets;
-        relative_position = std::abs(relative_position);
-    } else {
-        relative_position = -std::min<int32_t>(relative_position, 0);
-    }
-
-    int32_t relative_position_if_large = floorf(max_exact + logf(1.0 * relative_position / max_exact) * (n_buckets - max_exact) / log(1.0 * max_distance / max_exact));
-    relative_position_if_large = std::min<int32_t>(relative_position_if_large, n_buckets - 1);
-    relative_bucket += (relative_position < max_exact ? relative_position : relative_position_if_large);
-
-    return relative_bucket;
-}

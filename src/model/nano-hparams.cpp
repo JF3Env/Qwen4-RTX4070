@@ -5,38 +5,6 @@
 #include <algorithm>
 #include <cassert>
 
-void nano_hparams::set_swa_pattern(uint32_t n_pattern, bool dense_first) {
-    if (dense_first) {
-        for (uint32_t il = 0; il < n_layer(); ++il) {
-            is_swa_impl[il] = n_pattern == 0 || (il % n_pattern != 0);
-        }
-    } else {
-        for (uint32_t il = 0; il < n_layer(); ++il) {
-            is_swa_impl[il] = n_pattern == 0 || (il % n_pattern < (n_pattern - 1));
-        }
-    }
-
-    for (uint32_t il = n_layer(); il < n_layer_all; ++il) {
-        is_swa_impl[il] = false;
-    }
-}
-
-void nano_hparams::set_recr_pattern(uint32_t n_pattern, bool dense_first) {
-    if (dense_first) {
-        for (uint32_t il = 0; il < n_layer(); ++il) {
-            is_recr_impl[il] = n_pattern == 0 || (il % n_pattern != 0);
-        }
-    } else {
-        for (uint32_t il = 0; il < n_layer(); ++il) {
-            is_recr_impl[il] = n_pattern == 0 || (il % n_pattern < (n_pattern - 1));
-        }
-    }
-
-    for (uint32_t il = n_layer(); il < n_layer_all; ++il) {
-        is_recr_impl[il] = false;
-    }
-}
-
 bool nano_hparams::is_swa_any() const {
     for (uint32_t il = 0; il < n_layer_all; ++il) {
         if (is_swa_impl[il]) {
@@ -165,17 +133,6 @@ uint32_t nano_hparams::n_embd_v_gqa(uint32_t il) const {
     return n_embd_head_v(il) * n_head_kv;
 }
 
-bool nano_hparams::is_n_embd_k_gqa_variable() const {
-    const uint32_t val = n_embd_k_gqa();
-    for (uint32_t il = 0; il < n_layer_all; ++il) {
-        if (val != n_embd_k_gqa(il)) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
 bool nano_hparams::is_n_embd_v_gqa_variable() const {
     const uint32_t val = n_embd_v_gqa();
     for (uint32_t il = 0; il < n_layer_all; ++il) {
@@ -185,15 +142,6 @@ bool nano_hparams::is_n_embd_v_gqa_variable() const {
     }
 
     return false;
-}
-
-uint32_t nano_hparams::n_embd_k_gqa_max() const {
-    uint32_t val = n_embd_k_gqa();
-    for (uint32_t il = 0; il < n_layer_all; ++il) {
-        val = std::max(val, n_embd_k_gqa(il));
-    }
-
-    return val;
 }
 
 uint32_t nano_hparams::n_embd_v_gqa_max() const {
@@ -270,41 +218,7 @@ bool nano_hparams::is_mla() const {
     return n_embd_head_k_mla_impl != 0 && n_embd_head_v_mla_impl != 0;
 }
 
-bool nano_hparams::is_indexer_full(uint32_t il) const {
-    if (il < n_layer()) {
-        return is_indexer_full_impl[il];
-    }
-
-    GGML_ABORT("%s: il (%u) out of bounds (n_layer: %u)\n", __func__, il, n_layer());
-}
-
-uint32_t nano_hparams::n_embd_head_k_mla() const {
-    return is_mla() ? n_embd_head_k_mla_impl : n_embd_head_k();
-}
-
-uint32_t nano_hparams::n_embd_head_v_mla() const {
-    return is_mla() ? n_embd_head_v_mla_impl : n_embd_head_v();
-}
-
-bool nano_hparams::has_kv(uint32_t il) const {
-    return kv_source(il) == il;
-}
-
-uint32_t nano_hparams::kv_source(uint32_t il) const {
-    if (il < n_layer_all) {
-        return kv_source_impl[il];
-    }
-
-    GGML_ABORT("%s: il (%u) out of bounds (n_layer_all: %u)\n", __func__, il, n_layer_all);
-}
-
 bool nano_hparams::has_rope(uint32_t il) const {
-    // the router layer stores adapter routing signal, not positional info,
-    // so it must not be RoPE-shifted
-    if (router_layer >= 0 && (int32_t) il == router_layer) {
-        return false;
-    }
-
     if (il < n_layer_all) {
         return rope_pattern[il] != 0;
     }
@@ -316,6 +230,3 @@ uint32_t nano_hparams::n_layer() const {
     return n_layer_all - n_layer_nextn;
 }
 
-bool nano_hparams::use_mrope() const {
-    return rope_sections[0] > 0 && rope_sections[1] > 0;
-}

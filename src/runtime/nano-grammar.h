@@ -77,10 +77,6 @@ using nano_grammar_stacks     = std::vector<nano_grammar_stack>;
 using nano_grammar_candidates = std::vector<nano_grammar_candidate>;
 
 // TODO: remove, needed for tests atm
-const nano_grammar_rules  & nano_grammar_get_rules (const struct nano_grammar * grammar);
-      nano_grammar_stacks & nano_grammar_get_stacks(      struct nano_grammar * grammar);
-
-// takes a set of possible pushdown stacks on a grammar, which are required to
 // be positioned at a character range (see `nano_grammar_advance_stack`), and
 // produces the N possible stacks if the given char is accepted at those
 // positions

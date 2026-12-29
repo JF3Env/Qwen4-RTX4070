@@ -74,7 +74,6 @@ void nano_model_qwen4exp::load_arch_hparams(nano_model_loader & ml) {
     // the reference groups the visible tokens in cache order and always keeps the tail
     hparams.indexer_kpool_row         = 1; // raw key
     hparams.indexer_kpool_by_order    = true;
-    hparams.indexer_kpool_select_tail = true;
 
     // PLE n-gram hash embeddings; if the key group is absent every field stays zero
     hparams.is_ple_impl.reset();
@@ -345,21 +344,12 @@ void nano_model_qwen4exp::load_arch_tensors(nano_model_loader & ml) {
     }
 }
 
-nano_model::memory_layers nano_model_qwen4exp::get_memory_layers(const nano_memory_params & params, const nano_cparams &) const {
+nano_model::memory_layers nano_model_qwen4exp::get_memory_layers(const nano_memory_params &, const nano_cparams &) const {
     memory_layers res = get_memory_layers_trunk();
 
     if (hparams.indexer_head_size > 0) {
         // QSA runs on the dense-attention layers only
         res.idx = [this](uint32_t il) { return il < hparams.n_layer() && !hparams.is_recr(il); };
-    }
-
-    // the MTP draft context holds the MTP block alone: its attention and indexer, no recurrent layer
-    if (params.ctx_type == NANO_CONTEXT_TYPE_MTP) {
-        res.attn = [this](uint32_t il) { return il >= hparams.n_layer(); };
-        res.recr = [](uint32_t)        { return false; };
-        if (res.idx) {
-            res.idx = [this](uint32_t il) { return il >= hparams.n_layer(); };
-        }
     }
 
     // a null idx filter means the GGUF has no indexer tensors
@@ -369,8 +359,5 @@ nano_model::memory_layers nano_model_qwen4exp::get_memory_layers(const nano_memo
 }
 
 std::unique_ptr<llm_graph_context> nano_model_qwen4exp::build_arch_graph(const llm_graph_params & params) const {
-    if (params.gtype == LLM_GRAPH_TYPE_DECODER_MTP) {
-        return std::make_unique<graph_mtp>(params);
-    }
     return std::make_unique<graph>(params);
 }

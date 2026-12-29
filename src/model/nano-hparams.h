@@ -61,14 +61,10 @@ struct nano_hparams {
 
     // granite-switch: index of the single-head "router" KV layer that encodes
     // per-token adapter selection. -1 when the model has no such layer.
-    int32_t  router_layer = -1;
     uint32_t n_expert = 0;
-    uint32_t n_rel_attn_bkts = 0;
 
     // TODO: this needs to be reworked
 
-    // layer il reads the KV cache of layer kv_source_impl[il] (own cache if equal to il)
-    std::array<uint32_t, NANO_MAX_LAYERS> kv_source_impl;
 
     // different head size for full_attention and SWA layers
     uint32_t n_embd_head_k_full; // dimension of keys (d_k). d_q is assumed to be the same, but there are n_head q heads, and only n_head_kv k-v heads
@@ -95,7 +91,6 @@ struct nano_hparams {
     // per-layer top-k expert routing count
     std::array<uint32_t, NANO_MAX_LAYERS> n_expert_used_arr;
 
-    uint32_t n_lora_kv          = 0;
     uint32_t n_ff_shexp         = 0;
     uint32_t n_expert_groups    = 0;
     uint32_t n_group_used       = 0;
@@ -232,34 +227,23 @@ struct nano_hparams {
     bool     dflash_softcap_post     = false; // DFlash2 softcaps the selector scores instead of the logits
 
     // nano4 smallthinker
-    uint32_t n_attn_temp_floor_scale = 0;
-    float    f_attn_temp_scale       = 0.0f;
-    float    f_attn_temp_offset      = 0.0f; // offset position index
     // use (1 + (pos + offset) / floor_scale) ^ scale instead of the nano4 log form
-    bool     attn_temp_pow           = false;
 
     // realtime models: number of tokens the output lags behind the audio input
-    uint32_t n_tokens_delay          = 0;
 
     // each sequence is paired with an unconditional one
-    bool     classifier_free_guidance = false;
 
     // gemma3n altup
 
     // needed for sentence-transformers dense layers
 
     // xIELU
-    std::array<float, NANO_MAX_LAYERS> xielu_alpha_n;
-    std::array<float, NANO_MAX_LAYERS> xielu_alpha_p;
-    std::array<float, NANO_MAX_LAYERS> xielu_beta;
-    std::array<float, NANO_MAX_LAYERS> xielu_eps;
 
     // DSA (deepseek sparse attention)
     uint32_t indexer_n_head    = 0;
     uint32_t indexer_head_size = 0;
     uint32_t indexer_top_k     = 0;
     uint32_t indexer_kpool     = 0; // k-pool size
-    bool     indexer_kpool_select_tail = true;
     // head-size parts of the cached indexer row of a token (key | gate), the pooled keys are not cached per token
     uint32_t indexer_kpool_row = 2;
     // pools are consecutive cells in sequence order, not runs of consecutive positions
@@ -268,7 +252,6 @@ struct nano_hparams {
 
     // Indexer is "full" (1) or "shared" (0)
     // Shared indexers reuse top-k from previous full layer
-    std::array<uint32_t, NANO_MAX_LAYERS> is_indexer_full_impl;
 
     // DeepSeek-V4
     uint32_t dsv4_hc_mult              = 0;
@@ -318,14 +301,12 @@ struct nano_hparams {
     // deepstack layer array (Granite4 Vision)
     // -1  => no deepstack
     // >=0 => input embedding index for deepstack injection
-    std::array<int32_t, NANO_MAX_LAYERS> deepstack_mapping_arr;
 
     // gemma4 per-layer embedding
     uint32_t n_embd_per_layer = 0;
 
     // needed by encoder-decoder models (e.g. T5, FLAN-T5)
     // ref: upstream PR #8141
-    nano_token dec_start_token_id = NANO_TOKEN_NULL;
 
     enum nano_pooling_type      pooling_type            = NANO_POOLING_TYPE_NONE;
     enum nano_pooling_type      pooling_type_cls        = NANO_POOLING_TYPE_UNSPECIFIED; // pooling before the classifier head (RANK)
@@ -342,9 +323,6 @@ struct nano_hparams {
     enum ggml_unary_op   act_cls = GGML_UNARY_OP_TANH; // activation of the classifier head (RANK)
 
     // Step35: optional per-layer clamps for (Swi)GLU
-    std::array<float, NANO_MAX_LAYERS> swiglu_clamp_exp; // clamping for expert FFN
-    std::array<float, NANO_MAX_LAYERS> swiglu_clamp_shexp; // shared expert
-    std::array<float, NANO_MAX_LAYERS> swiglu_clamp;       // dense FFN
 
     // this value n_pattern means that every nth layer is dense (i.e. non-SWA)
     // dense_first means whether the pattern is start with a dense layer
@@ -365,18 +343,10 @@ struct nano_hparams {
     //   il == 2: dense
     //   il == 3: swa
     //   etc ...
-    void set_swa_pattern(uint32_t n_pattern, bool dense_first = false);
-
-    // return true if one of the layers is SWA
     bool is_swa_any() const;
 
     bool is_swa(uint32_t il) const;
 
-    bool is_indexer_full(uint32_t il) const;
-
-    void set_recr_pattern(uint32_t n_pattern, bool dense_first = false);
-
-    // whether or not the given layer is recurrent (for hybrid models)
     bool is_recr(uint32_t il) const;
 
     uint32_t n_head(uint32_t il = 0) const;
@@ -419,11 +389,9 @@ struct nano_hparams {
     uint32_t n_embd_v_gqa(uint32_t il = 0) const;
 
     // true if any layer has a different n_embd_k_gqa/n_embd_v_gqa
-    bool is_n_embd_k_gqa_variable() const;
     bool is_n_embd_v_gqa_variable() const;
 
     // return the maximum n_embd_k_gqa/n_embd_v_gqa across all layers
-    uint32_t n_embd_k_gqa_max() const;
     uint32_t n_embd_v_gqa_max() const;
 
     // dimension of the rolling state embeddings
@@ -437,13 +405,6 @@ struct nano_hparams {
 
     // note: currently only support if either all or none of the layers are MLA
     bool is_mla() const;
-
-    uint32_t n_embd_head_k_mla() const;
-    uint32_t n_embd_head_v_mla() const;
-
-    bool has_kv(uint32_t il) const;
-
-    uint32_t kv_source(uint32_t il) const;
 
     bool has_rope(uint32_t il) const;
 
@@ -490,7 +451,6 @@ struct nano_hparams {
         return false;
     }
 
-    bool use_mrope() const;
 };
 
 static_assert(std::is_trivially_copyable<nano_hparams>::value, "nano_hparams must be trivially copyable");

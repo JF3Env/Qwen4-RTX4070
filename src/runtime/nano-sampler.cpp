@@ -947,76 +947,6 @@ uint32_t nano_sampler_backend_n_nodes(const nano_sampler * sampler) {
     return chain->n_nodes;
 }
 
-nano_token nano_sampler_sample(struct nano_sampler * smpl, struct nano_context * ctx, int32_t idx) {
-    const nano_token   sampled_token  = nano_get_sampled_token_ith     (ctx, idx);
-    const float *       sampled_probs  = nano_get_sampled_probs_ith     (ctx, idx);
-    const float *       sampled_logits = nano_get_sampled_logits_ith    (ctx, idx);
-    const nano_token * sampled_ids    = nano_get_sampled_candidates_ith(ctx, idx);
-
-    // If a backend sampler has already sampled a token, return it.
-    if (sampled_token != NANO_TOKEN_NULL) {
-        NANO_LOG_DEBUG("%s: Backend sampler selected token for idx %d. Skipping CPU samplers\n", __func__, idx);
-        nano_sampler_accept(smpl, sampled_token);
-        return sampled_token;
-    }
-
-    const nano_model * model = nano_get_model(ctx);
-    const nano_vocab * vocab = nano_model_get_vocab(model);
-
-    const int n_vocab = nano_vocab_n_tokens(vocab);
-
-    // use pre-allocated buffer from chain if available, otherwise allocate locally
-    std::vector<nano_token_data> * cur_ptr;
-    std::vector<nano_token_data> cur_local;
-
-    if (smpl->iface == &nano_sampler_chain_i) {
-        auto * chain = (nano_sampler_chain *) smpl->ctx;
-        cur_ptr = &chain->cur;
-    } else {
-        cur_ptr = &cur_local;
-    }
-
-    auto & cur = *cur_ptr;
-
-    if (sampled_probs) {
-        const uint32_t sampled_probs_count = nano_get_sampled_probs_count_ith(ctx, idx);
-        cur.resize(sampled_probs_count);
-        for (uint32_t i = 0; i < sampled_probs_count; ++i) {
-            cur[i] = nano_token_data{sampled_ids[i], sampled_logits[i], sampled_probs[i]};
-        }
-    } else if (sampled_logits) {
-        const uint32_t sampled_logits_count = nano_get_sampled_logits_count_ith(ctx, idx);
-        cur.resize(sampled_logits_count);
-        for (nano_token i = 0; i < (int)sampled_logits_count; i++) {
-            cur[i] = nano_token_data{sampled_ids[i], sampled_logits[i], 0.0f};
-        }
-    } else {
-        const auto * logits = nano_get_logits_ith(ctx, idx);
-        GGML_ASSERT(logits != nullptr);
-        cur.resize(n_vocab);
-        for (nano_token token_id = 0; token_id < n_vocab; token_id++) {
-            cur[token_id] = nano_token_data{token_id, logits[token_id], 0.0f};
-        }
-    }
-
-    nano_token_data_array cur_p = {
-        /* .data       = */ cur.data(),
-        /* .size       = */ cur.size(),
-        /* .selected   = */ -1,
-        /* .sorted     = */ false,
-    };
-
-    nano_sampler_apply(smpl, &cur_p);
-
-    GGML_ASSERT(cur_p.selected >= 0 && cur_p.selected < (int32_t) cur_p.size);
-
-    auto token = cur_p.data[cur_p.selected].id;
-
-    nano_sampler_accept(smpl, token);
-
-    return token;
-}
-
 
 void nano_sampler_chain_add(struct nano_sampler * chain, struct nano_sampler * smpl) {
     auto * p = (nano_sampler_chain *) chain->ctx;
@@ -1046,19 +976,6 @@ struct nano_sampler * nano_sampler_chain_get(struct nano_sampler * chain, int32_
     }
 
     return p->samplers[i].ptr;
-}
-
-struct nano_sampler * nano_sampler_chain_remove(struct nano_sampler * chain, int32_t i) {
-    auto * p = (nano_sampler_chain *) chain->ctx;
-
-    if (i < 0 || (size_t) i >= p->samplers.size()) {
-        return nullptr;
-    }
-
-    auto * result = p->samplers[i].ptr;
-    p->samplers.erase(p->samplers.begin() + i);
-
-    return result;
 }
 
 int32_t nano_sampler_chain_n(const struct nano_sampler * chain) {
@@ -4433,19 +4350,3 @@ struct nano_perf_sampler_data nano_perf_sampler(const struct nano_sampler * chai
     return data;
 }
 
-void nano_perf_sampler_print(const struct nano_sampler * chain) {
-    const auto data = nano_perf_sampler(chain);
-
-    NANO_LOG_INFO("%s:    samplers time = %10.2f ms / %5d runs\n", __func__, data.t_sample_ms, data.n_sample);
-}
-
-void nano_perf_sampler_reset(struct nano_sampler * chain) {
-    if (chain == nullptr || chain->iface != &nano_sampler_chain_i) {
-        GGML_ABORT("%s: invalid sampler passed - requires a sampler created with nano_sampler_chain_init()\n", __func__);
-    }
-
-    auto * ctx = (struct nano_sampler_chain *) chain->ctx;
-
-    ctx->t_sample_us = 0;
-    ctx->n_sample    = 0;
-}

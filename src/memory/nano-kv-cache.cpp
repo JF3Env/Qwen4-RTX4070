@@ -170,11 +170,6 @@ nano_kv_cache::nano_kv_cache(
     ggml_context_ptr ctx_file;
 
     for (uint32_t il = 0; il < n_layer; il++) {
-        if (!hparams.has_kv(il)) {
-            NANO_LOG_DEBUG("%s: layer %3d: does not have KV cache\n", __func__, il);
-            continue;
-        }
-
         if (filter && !filter(il)) {
             NANO_LOG_DEBUG("%s: layer %3d: filtered\n", __func__, il);
             continue;
@@ -2617,31 +2612,6 @@ void nano_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const n
     }
 }
 
-void nano_kv_cache::set_input_pos_bucket(ggml_tensor * dst, const nano_ubatch * ubatch) const {
-    const int64_t n_tokens = ubatch->n_tokens;
-
-    GGML_ASSERT(n_stream == 1 && "TODO: support multiple streams");
-    const auto & cells = v_cells[0];
-
-    GGML_ASSERT(ggml_backend_buffer_is_host(dst->buffer));
-    GGML_ASSERT(!ubatch->equal_seqs()); // TODO: use ubatch->n_seqs instead of failing
-
-    int32_t * data = (int32_t *) dst->data;
-
-    const int32_t n_kv = dst->ne[0];
-
-    for (int h = 0; h < 1; ++h) {
-        for (int i = 0; i < n_tokens; ++i) {
-            for (int j = 0; j < n_kv; ++j) {
-                // the position when the cells is empty is irrelevant - it will be masked out later in the attention
-                const nano_pos p0 = cells.is_empty(j) ? -1 : cells.pos_get(j);
-
-                data[h*(n_kv*n_tokens) + i*n_kv + j] = nano_relative_position_bucket(p0, ubatch->pos[i], hparams.n_rel_attn_bkts, false);
-            }
-        }
-    }
-}
-
 void nano_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool_pos, ggml_tensor * pool_mask, ggml_tensor * tail_idxs,
         const nano_ubatch * ubatch, const slot_info & sinfo, uint32_t kpool, uint32_t n_kv) const {
     GGML_ASSERT(n_stream == 1 && "TODO: support multiple streams");
@@ -2765,20 +2735,6 @@ void nano_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool_
 bool nano_kv_cache::has_cell_ext() const {
     // M-RoPE needs the 2D position, the PLE / Engram n-gram hashes need the token id
     return hparams.n_pos_per_embd() > 1 || hparams.ple_n_heads > 0;
-}
-
-void nano_kv_cache::set_input_relative_pos(ggml_tensor * dst, const nano_ubatch * ubatch, uint32_t extent) const {
-    GGML_ASSERT(dst->type == GGML_TYPE_I32);
-    const int64_t n_kv = dst->ne[0];
-    std::vector<int32_t> data(n_kv * ubatch->n_tokens);
-    for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
-        const auto & cells = v_cells.at(seq_to_stream.at(ubatch->seq_id[i][0]));
-        for (int64_t j = 0; j < n_kv; ++j) {
-            const int64_t distance = cells.is_empty(j) ? -1 : int64_t(ubatch->pos[i]) - cells.pos_get(j);
-            data[i*n_kv + j] = distance >= 0 && distance < extent ? distance : extent;
-        }
-    }
-    ggml_backend_tensor_set(dst, data.data(), 0, ggml_nbytes(dst));
 }
 
 void nano_kv_cache::get_prev_tokens(const nano_ubatch & ubatch, uint32_t n, std::vector<nano_token> & res) const {
@@ -3908,17 +3864,9 @@ void nano_kv_cache_context::set_input_attn_mask(const llm_attn_mask & attn_mask,
     kv->set_input_attn_mask(attn_mask, ubatch, causal_attn);
 }
 
-void nano_kv_cache_context::set_input_pos_bucket(ggml_tensor * dst, const nano_ubatch * ubatch) const {
-    kv->set_input_pos_bucket(dst, ubatch);
-}
-
 void nano_kv_cache_context::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool_pos, ggml_tensor * pool_mask, ggml_tensor * tail_idxs,
         const nano_ubatch * ubatch, uint32_t kpool) const {
     kv->set_input_kpool(pool_idxs, pool_pos, pool_mask, tail_idxs, ubatch, sinfos[i_cur], kpool, n_kv);
-}
-
-void nano_kv_cache_context::set_input_relative_pos(ggml_tensor * dst, const nano_ubatch * ubatch, uint32_t extent) const {
-    kv->set_input_relative_pos(dst, ubatch, extent);
 }
 
 void nano_kv_cache_context::get_prev_tokens(const nano_ubatch & ubatch, uint32_t n, std::vector<nano_token> & res) const {

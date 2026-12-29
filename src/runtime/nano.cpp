@@ -60,16 +60,6 @@ const char * nano_load_mode_name(enum nano_load_mode load_mode) {
     GGML_ABORT("fatal error");
 }
 
-enum nano_load_mode nano_load_mode_from_str(const char * str) {
-    if (std::strcmp(str, "auto")       == 0) { return NANO_LOAD_MODE_AUTO;       }
-    if (std::strcmp(str, "none")       == 0) { return NANO_LOAD_MODE_NONE;       }
-    if (std::strcmp(str, "mmap")       == 0) { return NANO_LOAD_MODE_MMAP;       }
-    if (std::strcmp(str, "mlock")      == 0) { return NANO_LOAD_MODE_MLOCK;      }
-    if (std::strcmp(str, "mmap+mlock") == 0) { return NANO_LOAD_MODE_MMAP_MLOCK; }
-    if (std::strcmp(str, "dio")        == 0) { return NANO_LOAD_MODE_DIRECT_IO;  }
-    GGML_ABORT("unknown load mode: %s", str);
-}
-
 struct nano_sampler_chain_params nano_sampler_chain_default_params() {
     struct nano_sampler_chain_params result = {
         /*.no_perf =*/ true,
@@ -86,28 +76,13 @@ size_t nano_max_tensor_buft_overrides() {
     return 4096;
 }
 
-bool nano_supports_mmap(void) {
-    return nano_mmap::SUPPORTED;
-}
-
-bool nano_supports_mlock(void) {
-    return nano_mlock::SUPPORTED;
-}
-
 bool nano_supports_gpu_offload(void) {
     if (!ggml_backend_reg_count()) {
         ggml_backend_load_all();
     }
     return ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_GPU) != nullptr ||
            ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_IGPU) != nullptr ||
-           nano_supports_rpc();
-}
-
-bool nano_supports_rpc(void) {
-    if (!ggml_backend_reg_count()) {
-        ggml_backend_load_all();
-    }
-    return ggml_backend_reg_by_name("RPC") != nullptr;
+           ggml_backend_reg_by_name("RPC") != nullptr;
 }
 
 const char * nano_version(void) {
@@ -143,10 +118,6 @@ void nano_numa_init(enum ggml_numa_strategy numa) {
 
 void nano_backend_free(void) {
     ggml_quantize_free();
-}
-
-int64_t nano_time_us(void) {
-    return ggml_time_us();
 }
 
 // returns true on success
@@ -199,7 +170,7 @@ static std::pair<int, nano_model *> nano_model_load(struct gguf_context * metada
         const std::string & fname, std::vector<std::string> & splits, FILE * file, nano_model_params & params) {
     try {
         nano_model_loader ml(metadata, set_tensor_data, set_tensor_data_ud, fname, splits, file, params.load_mode,
-            params.check_tensors, params.no_alloc, params.load_mtp, params.kv_overrides, params.tensor_buft_overrides);
+            params.check_tensors, params.no_alloc, params.kv_overrides, params.tensor_buft_overrides);
 
         ml.lazy.mode = params.lazy_mode;
 
@@ -356,16 +327,6 @@ struct nano_model * nano_model_load_from_splits(
         splits.push_back(paths[i]);
     }
     return nano_model_load_from_file_impl(nullptr, nullptr, nullptr, splits.front(), splits, /*file*/ nullptr, params);
-}
-
-struct nano_model * nano_model_load_from_file_ptr(FILE * file, struct nano_model_params params) {
-    if (!file) {
-        NANO_LOG_ERROR("%s: file is NULL\n", __func__);
-        return nullptr;
-    }
-    std::string path_model;
-    std::vector<std::string> splits = {};
-    return nano_model_load_from_file_impl(nullptr, nullptr, nullptr, path_model, splits, file, params);
 }
 
 //

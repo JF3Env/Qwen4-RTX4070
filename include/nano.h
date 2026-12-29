@@ -199,8 +199,6 @@ extern "C" {
     };
 
     NANO_API const char * nano_load_mode_name(enum nano_load_mode load_mode);
-    NANO_API enum nano_load_mode nano_load_mode_from_str(const char * str);
-
     enum nano_lazy_mode {
         NANO_LAZY_MODE_OFF  = 0, // always read the whole tensor up front
         NANO_LAZY_MODE_AUTO = 1, // lazy only for marked tensors larger than 4 GiB (requires mmap)
@@ -287,7 +285,6 @@ extern "C" {
     };
 
     enum nano_process_type {
-        NANO_PROCESS_TYPE_ENCODE,
         NANO_PROCESS_TYPE_DECODE,
     };
 
@@ -345,7 +342,6 @@ extern "C" {
         bool use_extra_bufts; // use extra buffer types (used for weight repacking)
         bool no_host;         // bypass host buffer allowing extra buffers to be used
         bool no_alloc;        // only load metadata and simulate memory allocations
-        bool load_mtp;        // whether to load MTP layers
     };
 
     struct nano_sampler_seq_config {
@@ -481,8 +477,6 @@ extern "C" {
                ggml_threadpool_t   threadpool,
                ggml_threadpool_t   threadpool_batch);
 
-    NANO_API void nano_detach_threadpool(struct nano_context * ctx);
-
     typedef void (*nano_model_set_tensor_data_t)(struct ggml_tensor * tensor, void * userdata);
 
     // Create a new model from GGUF metadata as well as a function to set the tensor data
@@ -504,11 +498,6 @@ extern "C" {
     // Load a model from an open FILE pointer
     // The GGUF is read from the current position, so it can be embedded in a larger file
     // mmap needs the GGUF data section at a file offset to be aligned to the CPU tensor alignment (32 bytes)
-    NANO_API struct nano_model * nano_model_load_from_file_ptr(
-                                   FILE * file,
-              struct nano_model_params   params);
-
-    // Load a model from multiple splits (support custom naming scheme)
     // The paths must be in the correct order
     NANO_API struct nano_model * nano_model_load_from_splits(
                              const char ** paths,
@@ -524,18 +513,10 @@ extern "C" {
     // Frees all allocated memory
     NANO_API void nano_free(struct nano_context * ctx);
 
-    NANO_API int64_t nano_time_us(void);
-
     NANO_API size_t nano_max_devices(void);
-    NANO_API size_t nano_max_parallel_sequences(void);
     NANO_API size_t nano_max_tensor_buft_overrides(void);
 
-    NANO_API bool nano_supports_mmap       (void);
-    NANO_API bool nano_supports_mlock      (void);
     NANO_API bool nano_supports_gpu_offload(void);
-    NANO_API bool nano_supports_rpc        (void);
-
-    // NOTE: After creating a nano_context, it is recommended to query the actual values using these functions
     //       In some cases the requested values via nano_context_params may differ from the actual values used by the context
     //       ref: upstream PR #17046
     NANO_API uint32_t nano_n_ctx      (const struct nano_context * ctx);
@@ -547,34 +528,19 @@ extern "C" {
 
     NANO_API const struct nano_model * nano_get_model   (const struct nano_context * ctx);
     NANO_API           nano_memory_t   nano_get_memory  (const struct nano_context * ctx);
-    NANO_API  enum nano_pooling_type   nano_pooling_type(const struct nano_context * ctx); // TODO: rename to nano_get_pooling_type
 
     NANO_API const struct nano_vocab * nano_model_get_vocab(const struct nano_model * model);
     NANO_API enum nano_rope_type       nano_model_rope_type(const struct nano_model * model);
 
     NANO_API int32_t nano_model_n_ctx_train  (const struct nano_model * model);
     NANO_API int32_t nano_model_n_embd       (const struct nano_model * model);
-    NANO_API int32_t nano_model_n_embd_inp   (const struct nano_model * model);
-    NANO_API int32_t nano_model_n_embd_out   (const struct nano_model * model);
-    // row width of the NextN/MTP hidden state, see nano_get_embeddings_nextn()
     NANO_API int32_t nano_model_n_embd_nextn (const struct nano_model * model);
     NANO_API int32_t nano_model_n_layer      (const struct nano_model * model);
-    NANO_API int32_t nano_model_n_layer_nextn(const struct nano_model * model);
     NANO_API int32_t nano_model_n_layer_swa  (const struct nano_model * model);
-    NANO_API int32_t nano_model_n_head       (const struct nano_model * model);
-    NANO_API int32_t nano_model_n_head_kv    (const struct nano_model * model);
     NANO_API int32_t nano_model_n_swa        (const struct nano_model * model);
 
     // Get the model's RoPE frequency scaling factor
-    NANO_API float nano_model_rope_freq_scale_train(const struct nano_model * model);
-
-    // Returns the number of classifier outputs (only valid for classifier models)
     // Undefined behavior for non-classifier models
-    NANO_API uint32_t nano_model_n_cls_out(const struct nano_model * model);
-
-    // Returns label of classifier output by index (<n_cls_out). Returns nullptr if no label provided
-    NANO_API const char * nano_model_cls_label(const struct nano_model * model, uint32_t i);
-
     NANO_API enum nano_vocab_type nano_vocab_type(const struct nano_vocab * vocab);
 
     NANO_API int32_t nano_vocab_n_tokens(const struct nano_vocab * vocab);
@@ -589,32 +555,14 @@ extern "C" {
     NANO_API int32_t nano_model_meta_val_str(const struct nano_model * model, const char * key, char * buf, size_t buf_size);
 
     // Get the number of metadata key/value pairs
-    NANO_API int32_t nano_model_meta_count(const struct nano_model * model);
-
-    // Get sampling metadata key name. Returns nullptr if the key is invalid
     NANO_API const char * nano_model_meta_key_str(enum nano_model_meta_key key);
 
     // Get metadata key name by index
-    NANO_API int32_t nano_model_meta_key_by_index(const struct nano_model * model, int32_t i, char * buf, size_t buf_size);
-
-    // Get metadata value as a string by index
-    NANO_API int32_t nano_model_meta_val_str_by_index(const struct nano_model * model, int32_t i, char * buf, size_t buf_size);
-
-    // GGUF metadata arrays of strings
     // currently, only these keys are support:
     // - tokenizer.tts_dicts
     // - tokenizer.tts_dict.*
 
     // Get the number of elements, or -1 if there is no such array
-    NANO_API int32_t nano_model_meta_arr_n(const struct nano_model * model, const char * key);
-
-    // Get element i, owned by the model; nullptr if not found
-    NANO_API const char * nano_model_meta_arr_str(const struct nano_model * model, const char * key, int32_t i);
-
-    // Get a string describing the model type
-    NANO_API int32_t nano_model_desc(const struct nano_model * model, char * buf, size_t buf_size);
-
-    // Get the model file type (quantization), e.g. NANO_FTYPE_MOSTLY_Q8_0
     NANO_API enum nano_ftype nano_model_ftype(const struct nano_model * model);
 
     // Returns the total size of all the tensors in the model in bytes
@@ -628,14 +576,9 @@ extern "C" {
     NANO_API uint64_t nano_model_n_params(const struct nano_model * model);
 
     // Returns true if the model contains an encoder that requires nano_encode() call
-    NANO_API bool nano_model_has_encoder(const struct nano_model * model);
 
     // Returns true if the model contains a decoder that requires nano_decode() call
     NANO_API bool nano_model_has_decoder(const struct nano_model * model);
-
-    // For encoder-decoder models, this function returns id of the token that must be provided
-    // to the decoder to start generating output sequence. For other models, it returns -1.
-    NANO_API nano_token nano_model_decoder_start_token(const struct nano_model * model);
 
     // Returns true if the model is recurrent (like Mamba, RWKV, etc.)
     NANO_API bool nano_model_is_recurrent(const struct nano_model * model);
@@ -644,9 +587,6 @@ extern "C" {
     NANO_API bool nano_model_is_hybrid(const struct nano_model * model);
 
     // Returns true if the model is diffusion-based (like LLaDA, Dream, etc.)
-    NANO_API bool nano_model_is_diffusion(const struct nano_model * model);
-
-    //
     // NextN / speculative draft model queries
     //
 
@@ -694,11 +634,6 @@ extern "C" {
                  nano_pos p1);
 
     // Removes all tokens that do not belong to the specified sequence
-    NANO_API void nano_memory_seq_keep(
-            nano_memory_t mem,
-              nano_seq_id seq_id);
-
-    // Adds relative position "delta" to all tokens that belong to the specified sequence and have positions in [p0, p1)
     // p0 < 0 : [0,  p1]
     // p1 < 0 : [p0, inf)
     NANO_API void nano_memory_seq_add(
@@ -711,14 +646,6 @@ extern "C" {
     // Integer division of the positions by factor of `d > 1`
     // p0 < 0 : [0,  p1]
     // p1 < 0 : [p0, inf)
-    NANO_API void nano_memory_seq_div(
-            nano_memory_t mem,
-              nano_seq_id seq_id,
-                 nano_pos p0,
-                 nano_pos p1,
-                       int d);
-
-    // Returns the smallest position present in the memory for the specified sequence
     // This is typically non-zero only for SWA caches
     // Note that all positions in the range [pos_min, pos_max] are guaranteed to be present in the memory
     // Return -1 if the sequence is empty
@@ -743,31 +670,9 @@ extern "C" {
     // Returns the *actual* size in bytes of the state
     // (logits, embedding and memory)
     // Only use when saving the state, not when restoring it, otherwise the size may be too small.
-    NANO_API size_t nano_state_get_size(struct nano_context * ctx);
-
-    // Copies the state to the specified destination address.
     // Destination needs to have allocated enough memory.
     // Returns the number of bytes copied
-    NANO_API size_t nano_state_get_data(
-            struct nano_context * ctx,
-                         uint8_t * dst,
-                          size_t   size);
-
-    // Set the state reading from the specified address
     // Returns the number of bytes read
-    NANO_API size_t nano_state_set_data(
-            struct nano_context * ctx,
-                   const uint8_t * src,
-                          size_t   size);
-
-    // Save/load session file
-    NANO_API bool nano_state_load_file(
-            struct nano_context * ctx,
-                      const char * path_session,
-                     nano_token * tokens_out,
-                          size_t   n_token_capacity,
-                          size_t * n_token_count_out);
-
     NANO_API bool nano_state_save_file(
             struct nano_context * ctx,
                       const char * path_session,
@@ -775,27 +680,9 @@ extern "C" {
                           size_t   n_token_count);
 
     // Get the exact size needed to copy the state of a single sequence
-    NANO_API size_t nano_state_seq_get_size(
-            struct nano_context * ctx,
-                    nano_seq_id   seq_id);
-
-    // Copy the state of a single sequence into the specified buffer
-    NANO_API size_t nano_state_seq_get_data(
-            struct nano_context * ctx,
-                         uint8_t * dst,
-                          size_t   size,
-                    nano_seq_id   seq_id);
-
-    // Copy the sequence data (originally copied with `nano_state_seq_get_data`) into the specified sequence
     // Returns:
     //  - Positive: Ok
     //  - Zero: Failed to load
-    NANO_API size_t nano_state_seq_set_data(
-            struct nano_context * ctx,
-                   const uint8_t * src,
-                          size_t   size,
-                    nano_seq_id   dest_seq_id);
-
     NANO_API size_t nano_state_seq_save_file(
             struct nano_context * ctx,
                       const char * filepath,
@@ -855,10 +742,6 @@ extern "C" {
     //
     // NOTE: this is a helper function to facilitate transition to the new batch API - avoid using it
     //
-    DEPRECATED(NANO_API struct nano_batch nano_batch_get_one(
-                  nano_token * tokens,
-                      int32_t   n_tokens),
-            "use nano_batch_ext_init and nano_batch_ext_add_token instead");
 
     // Allocates a batch of tokens on the heap that can hold a maximum of n_tokens
     // Each token can be assigned up to n_seq_max sequence ids
@@ -867,15 +750,8 @@ extern "C" {
     // Otherwise, nano_batch.token will be allocated to store n_tokens nano_token
     // The rest of the nano_batch members are allocated with size n_tokens
     // All members are left uninitialized
-    DEPRECATED(NANO_API struct nano_batch nano_batch_init(
-            int32_t n_tokens,
-            int32_t embd,
-            int32_t n_seq_max),
-            "use nano_batch_ext_init instead");
 
     // Frees a batch of tokens allocated with nano_batch_init()
-    DEPRECATED(NANO_API void nano_batch_free(struct nano_batch batch),
-            "use nano_batch_ext_free instead");
 
     // Process a batch of tokens.
     // In contrast to nano_decode() - this call does not use KV cache.
@@ -883,10 +759,6 @@ extern "C" {
     // Can store the encoder output internally for later use by the decoder's cross-attention layers.
     //   0 - success
     // < 0 - error. the memory state is restored to the state before this call
-    DEPRECATED(NANO_API int32_t nano_encode(
-            struct nano_context * ctx,
-              struct nano_batch   batch),
-            "use nano_process with NANO_PROCESS_TYPE_ENCODE instead");
 
     // Process a batch of tokens.
     // Requires the context to have a memory.
@@ -900,10 +772,6 @@ extern "C" {
     //    2 - aborted     (processed ubatches will remain in the context's memory)
     //   -1 - invalid input batch
     // < -1 - fatal error (processed ubatches will remain in the context's memory)
-    DEPRECATED(NANO_API int32_t nano_decode(
-            struct nano_context * ctx,
-              struct nano_batch   batch),
-            "use nano_process with NANO_PROCESS_TYPE_DECODE instead");
 
     //
     // Extended batch API
@@ -930,7 +798,6 @@ extern "C" {
     //     -1: batch is full
     //     -2: token is invalid (id == NANO_TOKEN_NULL or invalid embd)
     //     -3: invalid sequence id
-    NANO_API int32_t nano_batch_ext_add      (struct nano_batch_ext * batch, nano_seq_id seq_id);
 
     // Add an input token to the batch, with a specified token ID or token embedding
     NANO_API int32_t nano_batch_ext_add_token(struct nano_batch_ext * batch, nano_seq_id seq_id, nano_token id);
@@ -956,10 +823,6 @@ extern "C" {
     //   - Qwen3 VL (deepstack): state from N layers of the vision encoder
     //   - LiliCorr: context embeddings for the transformers
     // Returns false if the context does not take a state embedding (MTP and LiliCorr contexts do)
-    NANO_API bool nano_batch_ext_set_embd_state(
-                                struct nano_batch_ext * batch,
-                                               int32_t   idx,
-                                     struct nano_embd   embd);
 
     // Add an entry whose embedding is row `row` of the layer input device buffer of ctx_other.
     // All entries of the batch must be of this kind. Positions are set with nano_batch_ext_set_pos(), n_pos_per_embd of them.
@@ -968,16 +831,9 @@ extern "C" {
 
     // The state of entry idx is row `row` of the h_nextn device buffer of the context set with nano_set_ctx_state_src().
     // All entries of a batch have a state row, or none.
-    NANO_API bool nano_batch_ext_set_embd_state_row(struct nano_batch_ext * batch, int32_t idx, int32_t row);
 
     // Set if output embeddings should be available for the token at index idx in the batch
     // Note: for now, this is equivalent to setting the output logits
-    NANO_API bool nano_batch_ext_set_output_embd(
-                                struct nano_batch_ext * batch,
-                                               int32_t  idx,
-                                                  bool  value);
-
-    // Set output logits for the token at index idx in the batch
     // Note: for now, this is equivalent to setting the output embd
     NANO_API bool nano_batch_ext_set_output_logits(
                                 struct nano_batch_ext * batch,
@@ -1004,29 +860,11 @@ extern "C" {
     // Set the number of threads used for decoding
     // n_threads is the number of threads used for generation (single token)
     // n_threads_batch is the number of threads used for prompt and batch processing (multiple tokens)
-    NANO_API void nano_set_n_threads(struct nano_context * ctx, int32_t n_threads, int32_t n_threads_batch);
-
-    // Get the number of threads used for generation of a single token.
-    NANO_API int32_t nano_n_threads(struct nano_context * ctx);
-
-    // Get the number of threads used for prompt and batch processing (multiple token).
-    NANO_API int32_t nano_n_threads_batch(struct nano_context * ctx);
-
-    // Set whether the context outputs embeddings or not
     // TODO: rename to avoid confusion with nano_get_embeddings()
-    NANO_API void nano_set_embeddings(struct nano_context * ctx, bool embeddings);
-
-    // Set whether to use causal attention or not
     // If set to true, the model will only attend to the past tokens
     NANO_API void nano_set_causal_attn(struct nano_context * ctx, bool causal_attn);
 
     // Returns whether the context is currently using causal attention
-    NANO_API bool nano_get_causal_attn(const struct nano_context * ctx);
-
-    // Set abort callback
-    NANO_API void nano_set_abort_callback(struct nano_context * ctx, ggml_abort_callback abort_callback, void * abort_callback_data);
-
-    // Wait until all computations are finished
     // This is automatically done when using one of the functions below to obtain the computation results
     // and is not necessary to call it explicitly in most cases
     NANO_API void nano_synchronize(struct nano_context * ctx);
@@ -1052,22 +890,13 @@ extern "C" {
     // shape: [n_outputs*n_embd]
     // Otherwise, returns NULL.
     // TODO: deprecate in favor of nano_get_embeddings_ith() (ref: upstream PR #14853)
-    NANO_API float * nano_get_embeddings(struct nano_context * ctx);
-
-    // Get the embeddings for the ith token. For positive indices, Equivalent to:
     // nano_get_embeddings(ctx) + ctx->output_ids[i]*n_embd
     // Negative indices can be used to access embeddings in reverse order, -1 is the last embedding.
     // shape: [n_embd] (1-dimensional)
     // returns NULL for invalid ids.
-    NANO_API float * nano_get_embeddings_ith(struct nano_context * ctx, int32_t i);
-
-    // Get the embeddings for a sequence id
     // Returns NULL if pooling_type is NANO_POOLING_TYPE_NONE
     // when pooling_type == NANO_POOLING_TYPE_RANK, returns float[n_cls_out] with the rank(s) of the sequence
     // otherwise: float[n_embd] (1-dimensional)
-    NANO_API float * nano_get_embeddings_seq(struct nano_context * ctx, nano_seq_id seq_id);
-
-    //
     // NextN / speculative decoding API
     //
 
@@ -1079,15 +908,9 @@ extern "C" {
     // Select which appended NextN block the DECODER_MTP graph runs (offset past
     // the trunk: il = n_layer() + offset). Used by the speculative NextN driver to
     // chain multiple trained NextN heads. Default 0 (first head).
-    NANO_API void nano_set_nextn_layer_offset(struct nano_context * ctx, int32_t offset);
-
-    // Get all nextn embeddings, mirroring nano_get_embeddings()
     NANO_API float * nano_get_embeddings_nextn(struct nano_context * ctx);
 
     // Get the nextn embeddings for the ith token, mirroring nano_get_embeddings_ith()
-    NANO_API float * nano_get_embeddings_nextn_ith(struct nano_context * ctx, int32_t i);
-
-    // Set whether the context outputs the input embeddings of a specific layer
     NANO_API void nano_set_embeddings_layer_inp(struct nano_context * ctx, uint32_t lid, bool value);
 
     // Get the input embeddings of a specific layer, mirroring nano_get_embeddings()
@@ -1105,20 +928,11 @@ extern "C" {
     // [n_embd_nextn, n_batch + n_seq_max] instead of host memory: row r < n_batch is the token at batch index r of the last decode,
     // row n_batch + s is free for the caller, e.g. for seq s (see nano_set_embeddings_nextn_rows()).
     // Returns false if the buffer cannot be used, the rows are then extracted to host memory.
-    NANO_API bool nano_set_embeddings_nextn_dev(struct nano_context * ctx, bool value);
 
     // Copy rows of the h_nextn device buffer to or from host memory, ordered after the last decode and its readers
-    NANO_API bool nano_get_embeddings_nextn_rows(struct nano_context * ctx, int64_t row0, int64_t n_rows, float * out);
-    NANO_API bool nano_set_embeddings_nextn_rows(struct nano_context * ctx, int64_t row0, int64_t n_rows, const float * data);
-
-    // Read the state rows of batches (see nano_batch_ext_set_embd_state_row()) from the h_nextn device buffer of ctx_src.
     // Returns whether decode accepts batches with state rows.
-    NANO_API bool nano_set_ctx_state_src(struct nano_context * ctx, struct nano_context * ctx_src);
 
     // The paired context (nano_context_params::ctx_other), e.g. the target context of a draft context; may be nullptr
-    NANO_API struct nano_context * nano_get_ctx_other(struct nano_context * ctx);
-
-    //
     // backend sampling API [EXPERIMENTAL]
     // note: use only if the nano_context was created with at least one nano_sampler_seq_config
     //
@@ -1153,41 +967,20 @@ extern "C" {
 
     NANO_API const char * nano_vocab_get_text(const struct nano_vocab * vocab, nano_token token);
 
-    NANO_API float nano_vocab_get_score(const struct nano_vocab * vocab, nano_token token);
-
     NANO_API enum nano_token_attr nano_vocab_get_attr(const struct nano_vocab * vocab, nano_token token);
 
     // Check if the token is supposed to end generation (end-of-generation, eg. EOS, EOT, etc.)
     NANO_API bool nano_vocab_is_eog(const struct nano_vocab * vocab, nano_token token);
 
     // Identify if Token Id is a control token or a render-able token
-    NANO_API bool nano_vocab_is_control(const struct nano_vocab * vocab, nano_token token);
-
-    // Special tokens
     NANO_API nano_token nano_vocab_bos(const struct nano_vocab * vocab); // beginning-of-sentence
     NANO_API nano_token nano_vocab_eos(const struct nano_vocab * vocab); // end-of-sentence
-    NANO_API nano_token nano_vocab_eot(const struct nano_vocab * vocab); // end-of-turn
-    NANO_API nano_token nano_vocab_sep(const struct nano_vocab * vocab); // sentence separator
-    NANO_API nano_token nano_vocab_nl (const struct nano_vocab * vocab); // next-line
-    NANO_API nano_token nano_vocab_pad(const struct nano_vocab * vocab); // padding
     NANO_API nano_token nano_vocab_mask(const struct nano_vocab * vocab); // mask
 
     NANO_API bool nano_vocab_get_add_bos(const struct nano_vocab * vocab);
     NANO_API bool nano_vocab_get_add_eos(const struct nano_vocab * vocab);
-    NANO_API bool nano_vocab_get_add_sep(const struct nano_vocab * vocab);
-
-    // model-specific suppress tokens (gguf key: tokenizer.ggml.suppress_tokens)
     NANO_API const nano_token * nano_vocab_get_suppress_tokens(const struct nano_vocab * vocab, int32_t * n_suppress_tokens);
 
-    NANO_API nano_token nano_vocab_fim_pre(const struct nano_vocab * vocab);
-    NANO_API nano_token nano_vocab_fim_suf(const struct nano_vocab * vocab);
-    NANO_API nano_token nano_vocab_fim_mid(const struct nano_vocab * vocab);
-    NANO_API nano_token nano_vocab_fim_pad(const struct nano_vocab * vocab);
-    NANO_API nano_token nano_vocab_fim_rep(const struct nano_vocab * vocab);
-    NANO_API nano_token nano_vocab_fim_sep(const struct nano_vocab * vocab);
-
-    //
-    // Tokenization
     //
     // The API is thread-safe.
     //
@@ -1392,9 +1185,6 @@ extern "C" {
     NANO_API int32_t                nano_sampler_chain_n  (const struct nano_sampler * chain);
 
     // after removing a sampler, the chain will no longer own it, and it will not be freed when the chain is freed
-    NANO_API struct nano_sampler * nano_sampler_chain_remove(   struct nano_sampler * chain, int32_t i);
-
-    // available samplers:
 
     NANO_API struct nano_sampler * nano_sampler_init_greedy(void);
 
@@ -1561,7 +1351,6 @@ extern "C" {
     //    nano_sampler_accept(smpl, token);
     //    return token;
     // Returns the sampled token
-    NANO_API nano_token nano_sampler_sample(struct nano_sampler * smpl, struct nano_context * ctx, int32_t idx);
 
     // TODO: extend in the future
     //NANO_API void nano_decode_with_sampler(struct nano_context * ctx, struct nano_sampler * smpl, struct nano_batch batch, ...);
@@ -1586,7 +1375,6 @@ extern "C" {
     // Set callback for all future logging events.
     // If this is not called, or NULL is supplied, everything is output on stderr.
     // The logger state is global so these functions are NOT thread safe.
-    NANO_API void nano_log_get(ggml_log_callback * log_callback, void ** user_data);
     NANO_API void nano_log_set(ggml_log_callback   log_callback, void *  user_data);
 
     //
@@ -1621,9 +1409,6 @@ extern "C" {
 
     // NOTE: the following work only with samplers constructed via nano_sampler_chain_init
     NANO_API struct nano_perf_sampler_data nano_perf_sampler      (const struct nano_sampler * chain);
-    NANO_API void                           nano_perf_sampler_print(const struct nano_sampler * chain);
-    NANO_API void                           nano_perf_sampler_reset(      struct nano_sampler * chain);
-
 #ifdef __cplusplus
 }
 #endif

@@ -958,7 +958,6 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
     ggml_backend_dev_t cpu[] = { nullptr };
     nano_model_params mp = nano_model_default_params();
     mp.devices  = cpu;
-    mp.load_mtp = true;
     nano_model_ptr model_cpu(nano_model_init_from_user(meta.get(), set_borrow_tensor, nullptr, mp));
 
     ggml_backend_dev_t devs[] = { dev, nullptr };
@@ -990,21 +989,6 @@ static test_result test_borrow(ggml_backend_dev_t dev, std::string & err) {
     const uint32_t n_small = nano_test_get_moe_cache_borrow_info(ctx.get(), dev).n_tokens;
     if (n_small == 0) {
         return TEST_NOT_SUPPORTED;
-    }
-
-    // an MTP context with its own cache never runs the main layers
-    {
-        nano_context_params cp_mtp = cp;
-        cp_mtp.ctx_type = NANO_CONTEXT_TYPE_MTP;
-        nano_context_ptr mtp(nano_init_from_model(model.get(), cp_mtp));
-        if (!mtp) {
-            err = "failed to create MTP context";
-            return TEST_FAIL;
-        }
-        if (nano_test_get_moe_cache_borrow_info(mtp.get(), dev).n_layers != 0) {
-            err = "MTP context borrowed main layers";
-            return TEST_FAIL;
-        }
     }
 
     nano_context_params cp_draft = cp;

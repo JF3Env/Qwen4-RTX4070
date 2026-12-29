@@ -23,7 +23,6 @@ struct nano_memory_params {
     // use full-size SWA cache
     bool swa_full;
 
-    nano_context_type ctx_type;
 
     nano_memory_t mem_other;
 

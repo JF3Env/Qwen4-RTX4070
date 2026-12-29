@@ -331,8 +331,6 @@ struct llm_tensor_info {
     ggml_op op;
 };
 
-std::vector<llm_arch> llm_arch_all();
-
 const char * llm_arch_name(llm_arch arch);
 
 llm_arch llm_arch_from_string(const std::string & name);
@@ -341,7 +339,6 @@ const llm_tensor_info & llm_tensor_info_for(llm_tensor tensor);
 
 bool llm_arch_is_recurrent      (const llm_arch & arch);
 bool llm_arch_is_hybrid         (const llm_arch & arch);
-bool llm_arch_is_diffusion      (const llm_arch & arch);
 bool llm_arch_supports_rs_rollback(const llm_arch & arch);
 bool llm_arch_supports_mixed_batch(const llm_arch & arch);
 bool llm_arch_supports_act_bf16(const llm_arch & arch); // tested with BF16 activations, the other architectures use F32

@@ -25,8 +25,6 @@ enum nano_fver {
     GGUF_FILE_VERSION_V3 = 3,
 };
 
-const char * nano_file_version_name(nano_fver version);
-
 struct nano_model_loader {
     // Holds information on a model weight
     struct nano_tensor_weight {
@@ -81,7 +79,6 @@ struct nano_model_loader {
     bool use_direct_io = false;
     bool check_tensors;
     bool no_alloc;
-    bool load_mtp;
 
     // handle TENSOR_READ_LAZY
     // use case: keep PLE / engrams embd tensors on disk, read them on demand
@@ -209,7 +206,6 @@ struct nano_model_loader {
         nano_load_mode load_mode,
         bool check_tensors,
         bool no_alloc,
-        bool load_mtp,
         const nano_model_kv_override * param_overrides_p,
         const nano_model_tensor_buft_override * param_tensor_buft_overrides_p);
 
@@ -282,13 +278,7 @@ struct nano_model_loader {
     std::vector<mapping_range> get_mapping_ranges(uint32_t idx, ggml_context * ctx) const;
 
     // release a weight's mmap pages
-    void unmap_weight(const nano_tensor_weight & w) const;
-
-    // read a byte range of a weight's data
     // with mmap, returns a pointer into the mapping, otherwise reads into buf and returns buf
-    const void * load_data_range(const nano_tensor_weight & w, size_t offs, size_t size, void * buf) const;
-
-    // Returns false if cancelled by progress_callback
     bool load_all_data(
             struct ggml_context * ctx,
             std::vector<ggml_backend_buffer_t> & bufs,

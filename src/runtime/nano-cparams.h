@@ -64,7 +64,6 @@ struct nano_cparams {
     bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output
     ggml_type act_type_req;  // activation type requested by the user
     ggml_type act_type;      // activation type of the graph: act_type_req if the checks pass, else F32, see resolve_act_type()
-    bool pipeline_parallel;
     bool moe_random_routing; // benchmark only: random expert ids in the MoE GEMMs
 
     size_t moe_cache_size;
@@ -75,18 +74,12 @@ struct nano_cparams {
     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
     bool embeddings_layer_inp_dev;  // write enabled layer inputs to a device buffer instead of host
     bool embeddings_layer_inp_attn; // extract the input of the layer's attention instead of the layer input
-    bool embeddings_nextn_dev;      // write the unmasked h_nextn rows to a device buffer instead of host, see nano_set_embeddings_nextn_dev()
     bool logits_on_demand;          // keep the input of the output layer if only backend samplers read the logits, see nano_set_logits_on_demand()
 
-    enum nano_context_type ctx_type;
     enum nano_rope_scaling_type rope_scaling_type;
-    enum nano_pooling_type pooling_type;
 
     ggml_backend_sched_eval_callback cb_eval;
     void * cb_eval_user_data;
 
     nano_context * ctx_other;
-
-    // context whose h_nextn device buffer holds the state rows of a batch, see nano_set_ctx_state_src()
-    nano_context * ctx_state_src;
 };

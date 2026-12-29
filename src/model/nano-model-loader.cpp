@@ -19,16 +19,6 @@ static const size_t kiB = 1024;
 static const size_t MiB = 1024*kiB;
 static const size_t GiB = 1024*MiB;
 
-const char * nano_file_version_name(nano_fver version) {
-    switch (version) {
-        case GGUF_FILE_VERSION_V1: return "GGUF V1 (support until nov 2023)";
-        case GGUF_FILE_VERSION_V2: return "GGUF V2";
-        case GGUF_FILE_VERSION_V3: return "GGUF V3 (latest)";
-    }
-
-    return "unknown";
-}
-
 #define NANO_FTYPE_PREFIX "(guessed) "
 
 const char * nano_ftype_name(nano_ftype ftype) {
@@ -107,6 +97,16 @@ static std::vector<std::string> nano_get_list_splits(const std::string & path, c
     return paths;
 }
 
+static const char * nano_file_version_name(nano_fver version) {
+    switch (version) {
+        case GGUF_FILE_VERSION_V1: return "GGUF V1 (support until nov 2023)";
+        case GGUF_FILE_VERSION_V2: return "GGUF V2";
+        case GGUF_FILE_VERSION_V3: return "GGUF V3 (latest)";
+    }
+
+    return "unknown";
+}
+
 namespace GGUFMeta {
     template <typename T, gguf_type gt_, T (*gfun)(const gguf_context *, const int64_t)>
     struct GKV_Base_Type {
@@ -120,16 +120,10 @@ namespace GGUFMeta {
     template<typename T> struct GKV_Base;
 
     template<> struct GKV_Base<bool        >: GKV_Base_Type<bool,         GGUF_TYPE_BOOL,    gguf_get_val_bool> {};
-    template<> struct GKV_Base<uint8_t     >: GKV_Base_Type<uint8_t,      GGUF_TYPE_UINT8,   gguf_get_val_u8  > {};
     template<> struct GKV_Base<uint16_t    >: GKV_Base_Type<uint16_t,     GGUF_TYPE_UINT16,  gguf_get_val_u16 > {};
     template<> struct GKV_Base<uint32_t    >: GKV_Base_Type<uint32_t,     GGUF_TYPE_UINT32,  gguf_get_val_u32 > {};
-    template<> struct GKV_Base<uint64_t    >: GKV_Base_Type<uint64_t,     GGUF_TYPE_UINT64,  gguf_get_val_u64 > {};
-    template<> struct GKV_Base<int8_t      >: GKV_Base_Type<int8_t,       GGUF_TYPE_INT8,    gguf_get_val_i8  > {};
-    template<> struct GKV_Base<int16_t     >: GKV_Base_Type<int16_t,      GGUF_TYPE_INT16,   gguf_get_val_i16 > {};
     template<> struct GKV_Base<int32_t     >: GKV_Base_Type<int32_t,      GGUF_TYPE_INT32,   gguf_get_val_i32 > {};
-    template<> struct GKV_Base<int64_t     >: GKV_Base_Type<int64_t,      GGUF_TYPE_INT64,   gguf_get_val_i64 > {};
     template<> struct GKV_Base<float       >: GKV_Base_Type<float,        GGUF_TYPE_FLOAT32, gguf_get_val_f32 > {};
-    template<> struct GKV_Base<double      >: GKV_Base_Type<double,       GGUF_TYPE_FLOAT64, gguf_get_val_f64 > {};
     template<> struct GKV_Base<const char *>: GKV_Base_Type<const char *, GGUF_TYPE_STRING,  gguf_get_val_str > {};
 
     template<> struct GKV_Base<std::string> {
@@ -550,7 +544,6 @@ nano_model_loader::nano_model_loader(
         nano_load_mode load_mode,
         bool check_tensors,
         bool no_alloc,
-        bool load_mtp,
         const nano_model_kv_override * param_overrides_p,
         const nano_model_tensor_buft_override * param_tensor_buft_overrides_p)
         : metadata(meta), set_tensor_data(set_tensor_data), set_tensor_data_ud(set_tensor_data_ud) {
@@ -931,7 +924,6 @@ nano_model_loader::nano_model_loader(
 
     this->check_tensors = check_tensors;
     this->no_alloc = no_alloc;
-    this->load_mtp = load_mtp;
 }
 
 std::string nano_model_loader::get_arch_name() const {
@@ -1064,7 +1056,7 @@ static bool weight_buft_supported(const nano_hparams & hparams, ggml_tensor * w,
         case GGML_OP_MUL_MAT_ID:
             {
                 // Used for either MoE expert routing or embedded adapter routing
-                const int n_ids_used = hparams.router_layer >= 0 ? 1 : hparams.n_expert_used_max();
+                const int n_ids_used = hparams.n_expert_used_max();
                 GGML_ASSERT(n_ids_used > 0);
                 ggml_tensor * b = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, w->ne[0], n_ids_used, 512);
                 ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_ids_used, 512);
@@ -1292,9 +1284,6 @@ struct ggml_tensor * nano_model_loader::create_tensor(
         } else if (is_matmul_scale) {
             // scale without a weight
             op = GGML_OP_MUL;
-        } else if (hparams.router_layer >= 0 && tn.suffix != nullptr &&
-                (strcmp(tn.suffix, "lora_a") == 0 || strcmp(tn.suffix, "lora_b") == 0)) {
-            op = GGML_OP_MUL_MAT_ID;
         } else {
             op = info.op;
         }
@@ -1443,7 +1432,7 @@ struct ggml_tensor * nano_model_loader::create_tensor(
     };
 
     if (files.empty()) {
-        if (flags & TENSOR_SKIP_IF_VIRTUAL) {
+        if (flags & (TENSOR_SKIP_IF_VIRTUAL | TENSOR_SKIP)) {
             return nullptr;
         }
         ggml_type type = GGML_TYPE_F32;
@@ -1709,33 +1698,6 @@ std::vector<nano_model_loader::mapping_range> nano_model_loader::get_mapping_ran
     }
 
     return sub_ranges(merge_ranges(std::move(own_ranges)), merge_ranges(std::move(other)));
-}
-
-void nano_model_loader::unmap_weight(const nano_tensor_weight & w) const {
-    if (!use_mmap) { return; }
-    mappings.at(w.idx)->unmap_fragment(w.offs, w.offs + ggml_nbytes(w.tensor));
-}
-
-const void * nano_model_loader::load_data_range(const nano_tensor_weight & w, size_t offs, size_t size, void * buf) const {
-    GGML_ASSERT(offs + size <= ggml_nbytes(w.tensor));
-
-    const void * data = buf;
-
-    if (use_mmap) {
-        data = (const uint8_t *) mappings.at(w.idx)->addr() + w.offs + offs;
-    } else {
-        GGML_ASSERT(buf != nullptr);
-        GGML_ASSERT(w.idx < files.size());
-        const auto & file = files.at(w.idx);
-        file->seek(w.offs + offs, SEEK_SET);
-        file->read_raw(buf, size);
-    }
-
-    if (check_tensors && !ggml_validate_row_data(w.tensor->type, data, size)) {
-        throw std::runtime_error(format("tensor '%s' has invalid data", ggml_get_name(w.tensor)));
-    }
-
-    return data;
 }
 
 bool nano_model_loader::load_all_data(

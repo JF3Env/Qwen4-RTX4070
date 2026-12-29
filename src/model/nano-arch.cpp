@@ -389,15 +389,6 @@ std::string LLM_TN_IMPL::str() const {
     return name;
 }
 
-std::vector<llm_arch> llm_arch_all() {
-    std::vector<llm_arch> ret;
-    ret.reserve(LLM_ARCH_NAMES.size());
-    for (const auto & [arch, _] : LLM_ARCH_NAMES) {
-        ret.push_back(arch);
-    }
-    return ret;
-}
-
 const char * llm_arch_name(llm_arch arch) {
     auto it = LLM_ARCH_NAMES.find(arch);
     if (it == LLM_ARCH_NAMES.end()) {
@@ -436,13 +427,6 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
     }
 }
 
-bool llm_arch_is_diffusion(const llm_arch & arch) {
-    switch (arch) {
-        default:
-            return false;
-    }
-}
-
 bool llm_arch_supports_rs_rollback(const llm_arch & arch) {
     switch (arch) {
         case LLM_ARCH_QWEN4EXP:
@@ -471,29 +455,7 @@ bool llm_arch_supports_act_bf16(const llm_arch & arch) {
     }
 }
 
-bool nano_arch_supports_save(llm_arch arch) {
-    switch (arch) {
-        default:
-            return true;
-    }
-}
-
-std::vector<llm_arch> nano_arch_all() {
-    return llm_arch_all();
-}
-
-const char * nano_arch_name(llm_arch arch) {
-    return llm_arch_name(arch);
-}
-
 llm_arch nano_arch_from_string(const std::string & name) {
     return llm_arch_from_string(name);
 }
 
-std::string nano_arch_kv_name(llm_arch arch, llm_kv key) {
-    return LLM_KV(arch)(key);
-}
-
-bool nano_arch_supports_mixed_batch(llm_arch arch) {
-    return llm_arch_supports_mixed_batch(arch);
-}

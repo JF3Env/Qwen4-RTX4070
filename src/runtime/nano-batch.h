@@ -117,9 +117,6 @@ struct nano_hparams;
 // Other batches carry token embeddings (n_embd_inp size).
 size_t nano_batch_ext_select_n_embd_inp(nano_context_type ctx_type, llm_arch arch, const nano_hparams & hparams);
 
-// MTP contexts also take the target model's hidden state (n_embd_nextn size), 0 = no state input
-size_t nano_batch_ext_select_n_embd_state(nano_context_type ctx_type, const nano_hparams & hparams);
-
 struct nano_batch_ext {
     const size_t n_tokens_max;     // max number of tokens that can be stored in the batch
     const size_t n_embd_inp;       // decoder embd row width
@@ -309,17 +306,4 @@ private:
     std::vector<bool> used;
 
     int debug;
-};
-
-// RAII translation layer: converts a nano_batch (old API) into a nano_batch_ext
-struct nano_batch_compat {
-    nano_batch_ext * batch_ext;
-
-    // n_embd_row is the embd row width of batch_inp, 0 = use the decoder width
-    nano_batch_compat(nano_context * ctx, const nano_batch & batch_inp, size_t n_embd_row = 0);
-    ~nano_batch_compat();
-
-    // fill an existing nano_batch_ext from a nano_batch (old API)
-    // note: this is called directly by the tests, skipping nano_context creation
-    static void init(nano_batch_ext & batch_ext, const nano_batch & batch_inp, size_t n_embd_row = 0);
 };

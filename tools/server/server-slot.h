@@ -24,7 +24,6 @@ struct server_batch {
         nano_pos pos;
         bool output;
         bool is_prompt; // for stats tracking
-        int32_t attn_scope = 0;
     };
     std::vector<token> tokens;
     int32_t n_tokens_alloc = 0;
@@ -74,11 +73,6 @@ struct server_batch {
         tokens[idx].output = output;
     }
 
-    void set_attn_scope(int32_t idx, int32_t scope) {
-        GGML_ASSERT(idx >= 0 && idx < (int32_t)tokens.size());
-        tokens[idx].attn_scope = scope;
-    }
-
     // render the sub-batch [off, off + n_tokens) into view, index i in view is index off + i here
     void render(int32_t off, int32_t n_tokens) {
         GGML_ASSERT(off >= 0 && off < size());
@@ -88,7 +82,6 @@ struct server_batch {
         for (int32_t i = off; i < off + n_tokens; i++) {
             const auto & t = tokens[i];
             view.add(t.token, t.pos, t.id_slot, t.output);
-            view.tokens.back().attn_scope = t.attn_scope;
         }
     }
 };

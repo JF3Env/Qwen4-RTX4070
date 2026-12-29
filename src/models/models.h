@@ -137,11 +137,6 @@ struct nano_model_qwen4exp : public nano_model_base {
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
     protected:
-        // the helpers alone, graph_mtp builds its own body
-        struct no_build {};
-        graph(const llm_graph_params & params, no_build) :
-            llm_build_delta_net_base(params) {}
-
         // HC replaces every layer norm: residual is [n_embd, hc, n_tokens]
         struct hc_mix {
             ggml_tensor * cur;     // the mixed [n_embd, T] stream
@@ -185,9 +180,6 @@ struct nano_model_qwen4exp : public nano_model_base {
 
         // the QSA layers share one set of k-pool inputs, see nano_memory_hybrid_idx
         llm_graph_input_kpool * build_inp_kpool(const nano_memory_hybrid_idx_context * mctx_hyb);
-
-        // without memory: the ubatch holds the whole sequence, the cells are its tokens
-        llm_graph_input_kpool * build_inp_kpool_no_mem();
 
         // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail
         // with inp_kpool->n_group > 0: the selected cells per group of n_group tokens in sel_rows [n_res, n_groups]
@@ -265,11 +257,6 @@ struct nano_model_qwen4exp : public nano_model_base {
                         int64_t   n_seq_tokens,
                         int64_t   n_seqs,
                             int   il);
-    };
-
-    // MTP draft head: one QSA block after the trunk, fed by the trunk's hc-wide residual
-    struct graph_mtp : public graph {
-        graph_mtp(const llm_graph_params & params);
     };
 
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;

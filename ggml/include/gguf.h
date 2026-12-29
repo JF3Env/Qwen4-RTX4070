@@ -104,16 +104,10 @@ extern "C" {
     GGML_API enum gguf_type gguf_get_arr_type(const struct gguf_context * ctx, int64_t key_id);
 
     // will abort if the wrong type is used for the key
-    GGML_API uint8_t      gguf_get_val_u8  (const struct gguf_context * ctx, int64_t key_id);
-    GGML_API int8_t       gguf_get_val_i8  (const struct gguf_context * ctx, int64_t key_id);
     GGML_API uint16_t     gguf_get_val_u16 (const struct gguf_context * ctx, int64_t key_id);
-    GGML_API int16_t      gguf_get_val_i16 (const struct gguf_context * ctx, int64_t key_id);
     GGML_API uint32_t     gguf_get_val_u32 (const struct gguf_context * ctx, int64_t key_id);
     GGML_API int32_t      gguf_get_val_i32 (const struct gguf_context * ctx, int64_t key_id);
     GGML_API float        gguf_get_val_f32 (const struct gguf_context * ctx, int64_t key_id);
-    GGML_API uint64_t     gguf_get_val_u64 (const struct gguf_context * ctx, int64_t key_id);
-    GGML_API int64_t      gguf_get_val_i64 (const struct gguf_context * ctx, int64_t key_id);
-    GGML_API double       gguf_get_val_f64 (const struct gguf_context * ctx, int64_t key_id);
     GGML_API bool         gguf_get_val_bool(const struct gguf_context * ctx, int64_t key_id);
     GGML_API const char * gguf_get_val_str (const struct gguf_context * ctx, int64_t key_id);
     GGML_API const void * gguf_get_val_data(const struct gguf_context * ctx, int64_t key_id);
