@@ -12,10 +12,6 @@
 #include <string.h>
 #include <assert.h>
 
-#if !defined(__AVX2__) || !defined(__FMA__)
-#error "x86-64 AVX2 + FMA is required for Nano Inference CPU kernels"
-#endif
-
 #define UNUSED GGML_UNUSED
 #define MM256_SET_M128I(a, b) _mm256_insertf128_si256(_mm256_castsi128_si256(b), (a), 1)
 
@@ -44,15 +40,9 @@ static inline __m256i mul_add_epi8(const __m256i x, const __m256i y) {
 }
 
 static inline __m256 mul_sum_us8_pairs_float(const __m256i ax, const __m256i sy) {
-#if defined(__AVXVNNI__)
     const __m256i zero = _mm256_setzero_si256();
     const __m256i summed_pairs = _mm256_dpbusd_avx_epi32(zero, ax, sy);
     return _mm256_cvtepi32_ps(summed_pairs);
-#else
-    const __m256i dot = _mm256_maddubs_epi16(ax, sy);
-    const __m256i ones = _mm256_set1_epi16(1);
-    return _mm256_cvtepi32_ps(_mm256_madd_epi16(ones, dot));
-#endif
 }
 
 static inline __m256 mul_sum_i8_pairs_float(const __m256i x, const __m256i y) {
@@ -264,15 +254,9 @@ void quantize_row_q8_K(const float * GGML_RESTRICT x, void * GGML_RESTRICT vy, i
     // Scratch for 8-block batch: [0..7]=amax, [8..15]=iscale, [16..23]=d.
     _Alignas(32) float buf[24];
 
-#if defined(__AVXVNNI__)
     #define Q8K_SUM4(B_REG) \
         "vpxor " B_REG ", " B_REG ", " B_REG "\n\t" \
         "%{vex%} vpdpbusd %%ymm0, %%ymm13, " B_REG "\n\t"
-#else
-    #define Q8K_SUM4(B_REG) \
-        "vpmaddubsw %%ymm0, %%ymm13, " B_REG "\n\t" \
-        "vpmaddwd 96(%[c]), " B_REG ", " B_REG "\n\t"
-#endif
 
     // Quantize 32 floats, sum 4-byte groups before vpermd so vpdpbusd overlaps vpermd.
     #define Q8K_Q32(X_OFF, QS_OFF, B_REG) \

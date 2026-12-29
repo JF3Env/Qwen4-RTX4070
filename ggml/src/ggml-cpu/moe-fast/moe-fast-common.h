@@ -20,8 +20,6 @@
 //     15 exp, 40 pairs: q4_K 0.490 ms (54.2 GB/s), q5_K 0.586 ms (55.4 GB/s), q6_K 0.676 ms (57.2 GB/s)
 //      6 exp,  8 pairs: q4_K 0.190 ms (56.0 GB/s), q5_K 0.229 ms (56.6 GB/s), q6_K 0.276 ms (56.2 GB/s)
 
-#if defined(__AVX2__)
-
 #include "ggml-common.h"
 #include "ggml-impl.h"
 
@@ -51,32 +49,19 @@ static_assert(offsetof(block_q8_K, qs)    == 4,   "block_q8_K::qs offset mismatc
 static_assert(offsetof(block_q8_K, bsums) == 260, "block_q8_K::bsums offset mismatch");
 
 static inline float moe_fast_f16_to_f32(ggml_half h) {
-#if defined(__F16C__)
     return _cvtsh_ss(h);
-#else
-    return GGML_FP16_TO_FP32(h);
-#endif
 }
 
 static inline void moe_fast_load_dm(const void * dm_ptr, float & d_out, float & dmin_out) {
     uint32_t raw;
     memcpy(&raw, dm_ptr, sizeof(raw));
-#if defined(__F16C__)
     const __m128 f = _mm_cvtph_ps(_mm_cvtsi32_si128((int) raw));
     d_out    = _mm_cvtss_f32(f);
     dmin_out = _mm_cvtss_f32(_mm_movehdup_ps(f));
-#else
-    d_out    = GGML_FP16_TO_FP32((ggml_half) (raw & 0xFFFFu));
-    dmin_out = GGML_FP16_TO_FP32((ggml_half) (raw >> 16));
-#endif
 }
 
 static inline __m256i moe_fast_dpwssd(__m256i acc, __m256i a, __m256i b) {
-#if defined(__AVXVNNI__)
     return _mm256_dpwssd_epi32(acc, a, b);
-#else
-    return _mm256_add_epi32(acc, _mm256_madd_epi16(a, b));
-#endif
 }
 
 static inline float moe_fast_hsum_f32_8(__m256 v) {
@@ -166,8 +151,6 @@ static inline __m128i moe_fast_q6_scale_shuf(int i) {
 // (Same structure for Phase 1 q5_K_n_cpp, q6_K_n_cpp, and dot2_q{4,5,6}_K_cpp.)
 // ============================================================================
 
-#if defined(__AVXVNNI__) && defined(__F16C__)
-
 // Aligned constant tables shared by the x86-64 inline assembly kernels.
 struct moe_fast_x86_consts {
     alignas(32) uint8_t m0f[32];
@@ -224,5 +207,3 @@ static_assert(offsetof(moe_fast_x86_consts, neg_mask) == 192, "neg_mask offset")
 static_assert(offsetof(moe_fast_x86_consts, k4_shuf)  == 224, "k4_shuf offset");
 static_assert(offsetof(moe_fast_x86_consts, q6_shuf)  == 480, "q6_shuf offset");
 
-#endif // defined(__AVXVNNI__) && defined(__F16C__)
-#endif // defined(__AVX2__)

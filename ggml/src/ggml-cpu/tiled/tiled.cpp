@@ -209,12 +209,6 @@ static bool ggml_tiled_matmul_forced(void) {
 // hard constraints shared by the MUL_MAT and MUL_MAT_ID entries; the src0 type gate is the
 // entries' type switch
 
-#if !defined(__AVX512VNNI__) && !defined(__AVX2__) && !defined(__AVX__)
-static bool ggml_tiled_supported(const ggml_tensor * dst) {
-    UNUSED(dst);
-    return false;
-}
-#else
 static bool ggml_tiled_supported(const ggml_tensor * dst) {
     const ggml_tensor * src0 = dst->src[0];
     const ggml_tensor * src1 = dst->src[1];
@@ -246,7 +240,6 @@ static bool ggml_tiled_supported(const ggml_tensor * dst) {
     }
     return true;
 }
-#endif
 
 // per-thread workspace slot size (0 when tiled is disabled or unsupported on this arch)
 static size_t ggml_tiled_ws_size(void) {

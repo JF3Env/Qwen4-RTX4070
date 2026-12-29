@@ -1,6 +1,5 @@
 #pragma once
 #include "moe-fast-common.h"
-#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__F16C__)
 
 // ---- Q6_K x86-64 AVX2 + AVX-VNNI assembly (zero inner-loop spills) ----
 // Register map (NT=4):
@@ -419,4 +418,3 @@ static inline void moe_fast_dot2_q6_K_q8_K(
     *out1 = moe_fast_hsum_f32_8(_mm256_load_ps(acc_out[1]));
 }
 
-#endif

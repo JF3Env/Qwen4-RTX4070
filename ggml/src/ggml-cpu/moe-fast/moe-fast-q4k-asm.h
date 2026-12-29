@@ -1,6 +1,5 @@
 #pragma once
 #include "moe-fast-common.h"
-#if defined(__AVX2__) && defined(__AVXVNNI__) && defined(__F16C__)
 
 // ---- Q4_K x86-64 AVX2 + AVX-VNNI assembly (zero inner-loop spills) ----
 // Accumulates one superblock of Q4_K against NT in {1,2,3,4} Q8_K tokens.
@@ -619,4 +618,3 @@ static inline void moe_fast_dot2_q4_K_q8_K(
     *out1 = moe_fast_hsum_f32_8(_mm256_load_ps(acc_out[1])) + moe_fast_hsum_f32_4(_mm_load_ps(accm_out[1]));
 }
 
-#endif

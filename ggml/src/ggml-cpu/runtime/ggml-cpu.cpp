@@ -16,9 +16,7 @@
 #include <vector>
 
 #include <immintrin.h>
-#if defined(__AVX2__)
 #    include "moe-fast-x86.h"
-#endif
 
 #include <pthread.h>
 #include <sched.h>
@@ -504,9 +502,7 @@ static ggml_backend_feature * ggml_backend_cpu_get_features(ggml_backend_reg_t r
         if (ggml_cpu_has_bmi2()) {
             features.push_back({ "BMI2", "1" });
         }
-    #ifdef GGML_USE_OPENMP
         features.push_back({ "OPENMP", "1" });
-    #endif
 
         features.push_back({ nullptr, nullptr });
 
@@ -800,7 +796,6 @@ static void moe_fast_phase1(int chunk, const void * ptr) {
     const int na = j->first[g + 1] - a0;
     const uint8_t * wg = j->w_gate + (size_t) e * j->gate_nb2 + (size_t) r * j->gate_nb1;
     const uint8_t * wu = j->w_up   + (size_t) e * j->up_nb2   + (size_t) r * j->up_nb1;
-#if defined(__AVX2__)
     if (moe_fast_is_k_quant(j->gate_type) && moe_fast_is_k_quant(j->up_type) && j->n_embd % QK_K == 0) {
         const block_q8_K * ys[MOE_FAST_MAX_TOKENS];
         for (int a = 0; a < na; ++a) {
@@ -831,7 +826,6 @@ static void moe_fast_phase1(int chunk, const void * ptr) {
         }
         return;
     }
-#endif
     for (int k = 0; k < n; k += MOE_FAST_SWIGLU_N) {
         const int n_k = std::min(MOE_FAST_SWIGLU_N, n - k);
         float gv[MOE_FAST_MAX_TOKENS][MOE_FAST_SWIGLU_N], uv[MOE_FAST_MAX_TOKENS][MOE_FAST_SWIGLU_N];
@@ -858,7 +852,6 @@ static void moe_fast_phase2(int chunk, const void * ptr) {
     const int na = j->first[g + 1] - a0;
     const uint8_t * wd = j->w_down + (size_t) j->items[a0].exp * j->down_nb2 + (size_t) r * j->down_nb1;
     const bool compact = j->weights != nullptr;
-#if defined(__AVX2__)
     if (moe_fast_is_k_quant(j->down_type) && j->n_ff % QK_K == 0) {
         const block_q8_K * ys[MOE_FAST_MAX_TOKENS];
         float * dsts[MOE_FAST_MAX_TOKENS];
@@ -874,7 +867,6 @@ static void moe_fast_phase2(int chunk, const void * ptr) {
         moe_fast_dot_rows_k(j->down_type, j->n_ff, n, wd, j->down_nb1, ys, na, dsts);
         return;
     }
-#endif
     for (int k = 0; k < n; ++k) {
         for (int a = a0; a < a0 + na; ++a) {
             float * dst_p = compact
@@ -911,17 +903,7 @@ static void moe_fast_phase3_reduce(int chunk, const void * ptr) {
         ws[m]   = j->weights[tok * j->n_used + j->items[a].slot];
     }
     float * dst = j->out + (size_t) tok * j->n_embd + r;
-#if defined(__AVX2__)
     moe_fast_weighted_reduce_avx2(dst, srcs, ws, cnt, n);
-#else
-    for (int i = 0; i < n; ++i) {
-        float s = ws[0] * srcs[0][i];
-        for (int m = 1; m < cnt; ++m) {
-            s = fmaf(ws[m], srcs[m][i], s);
-        }
-        dst[i] = s;
-    }
-#endif
 }
 
 static void moe_fast_quant_hid(int chunk, const void * ptr) {

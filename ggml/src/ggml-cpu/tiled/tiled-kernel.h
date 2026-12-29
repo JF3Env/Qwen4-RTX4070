@@ -15,9 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(__AVX2__)
 #include <immintrin.h>
-#endif
 
 #define TILED_TILE_K    256 // one QK_K block
 #define TILED_TILE_ROWS 256 // max window rows, ragged at edges

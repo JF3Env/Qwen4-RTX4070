@@ -9,13 +9,8 @@
 
 // TODO: untested on avx512
 // These are in units of GGML_F32_EPR
-#if   defined(__AVX2__) || defined(__AVX__)
     static constexpr int GEMM_RM = 6;
     static constexpr int GEMM_RN = 2; // 12+2+1 = 15/16
-#else
-    static constexpr int GEMM_RM = 2;
-    static constexpr int GEMM_RN = 2;
-#endif
 
 template <int RM, int RN>
 static inline void simd_gemm_ukernel(
@@ -60,7 +55,6 @@ static inline void simd_gemm_ukernel_tail(
     const float * GGML_RESTRICT B,
     int K, int N, int cols)
 {
-#if   defined(__AVX2__)
     const __m256i mask = _mm256_cmpgt_epi32(_mm256_set1_epi32(cols), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
     __m256 acc[RM];
     for (int64_t i = 0; i < RM; i++) {
@@ -75,17 +69,6 @@ static inline void simd_gemm_ukernel_tail(
     for (int64_t i = 0; i < RM; i++) {
         _mm256_maskstore_ps(C + i * N, mask, acc[i]);
     }
-#else
-    for (int64_t j = 0; j < cols; j++) {
-        for (int64_t i = 0; i < RM; i++) {
-            float a = C[i * N + j];
-            for (int64_t kk = 0; kk < K; kk++) {
-                a += A[i * K + kk] * B[kk * N + j];
-            }
-            C[i * N + j] = a;
-        }
-    }
-#endif
 }
 
 // C[M x N] += A[M x K] * B[K x N]

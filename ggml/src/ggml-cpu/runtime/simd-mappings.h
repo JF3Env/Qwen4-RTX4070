@@ -4,8 +4,8 @@
 
 // x86-64 AVX2 + FMA + F16C SIMD mappings
 
-#if !defined(__AVX2__) || !defined(__FMA__) || !defined(__F16C__)
-#error "AVX2, FMA, and F16C are required for Nano Inference CPU SIMD mappings"
+#if !defined(__AVX2__) || !defined(__FMA__) || !defined(__F16C__) || !defined(__AVXVNNI__)
+#error "Nano Inference CPU kernels require x86-64 AVX2 + FMA + F16C + AVX-VNNI (build with GGML_NATIVE=ON on the target)"
 #endif
 
 #ifdef __cplusplus
