@@ -1,6 +1,5 @@
 #include "server-context.h"
 #include "server-http.h"
-#include "server-stream.h"
 
 #include "arg.h"
 #include "common.h"
@@ -72,14 +71,6 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     ctx_http.post("/v1/responses",             ex_wrapper(routes.post_responses_oai));
     ctx_http.post("/responses",                ex_wrapper(routes.post_responses_oai));
     ctx_http.post("/v1/messages",              ex_wrapper(routes.post_anthropic_messages)); // anthropic messages API
-    ctx_http.post("/infill",                   ex_wrapper(routes.post_infill));
-    ctx_http.post("/embedding",                ex_wrapper(routes.post_embeddings)); // legacy
-    ctx_http.post("/embeddings",               ex_wrapper(routes.post_embeddings));
-    ctx_http.post("/v1/embeddings",            ex_wrapper(routes.post_embeddings_oai));
-    ctx_http.post("/rerank",                   ex_wrapper(routes.post_rerank));
-    ctx_http.post("/reranking",                ex_wrapper(routes.post_rerank));
-    ctx_http.post("/v1/rerank",                ex_wrapper(routes.post_rerank));
-    ctx_http.post("/v1/reranking",             ex_wrapper(routes.post_rerank));
     ctx_http.post("/tokenize",                 ex_wrapper(routes.post_tokenize));
     ctx_http.post("/detokenize",               ex_wrapper(routes.post_detokenize));
     ctx_http.post("/apply-template",           ex_wrapper(routes.post_apply_template));
@@ -89,17 +80,9 @@ static void server_register_routes(server_http_context & ctx_http, server_routes
     ctx_http.post("/responses/input_tokens",           ex_wrapper(routes.post_responses_tok_oai));
     ctx_http.post("/v1/responses/input_tokens",        ex_wrapper(routes.post_responses_tok_oai));
     ctx_http.post("/v1/messages/count_tokens",         ex_wrapper(routes.post_anthropic_count_tokens)); // anthropic token counting
-    // LoRA adapters hotswap
-    ctx_http.get ("/lora-adapters",            ex_wrapper(routes.get_lora_adapters));
-    ctx_http.post("/lora-adapters",            ex_wrapper(routes.post_lora_adapters));
     // Save & load slots
     ctx_http.get ("/slots",                    ex_wrapper(routes.get_slots));
     ctx_http.post("/slots/:id_slot",           ex_wrapper(routes.post_slots));
-
-    // resumable streaming, see server-stream.h
-    ctx_http.get ("/v1/stream",                ex_wrapper(server_stream_make_get_handler()));
-    ctx_http.post("/v1/streams/lookup",        ex_wrapper(server_stream_make_lookup_handler()));
-    ctx_http.del ("/v1/stream",                ex_wrapper(server_stream_make_delete_handler()));
 }
 
 // SIGINT and SIGTERM are blocked in all threads and taken by one thread, so the handler may lock mutexes
@@ -133,12 +116,6 @@ static bool server_prepare_params(common_params & params) {
     if (params.model.path.empty()) {
         SRV_ERR("%s", "no model is given, use -m\n");
         return false;
-    }
-
-    // all tokens of an embedding must be processed in a single ubatch
-    if (params.embedding && params.n_batch > params.n_ubatch) {
-        SRV_WRN("embeddings enabled, setting n_batch = n_ubatch = %d\n", params.n_ubatch);
-        params.n_batch = params.n_ubatch;
     }
 
     if (params.n_parallel < 0) {
@@ -176,8 +153,6 @@ static int server_run(common_params & params, server_signal_thread & signals) {
 
     auto clean_up = [&]() {
         SRV_INF("%s", "cleaning up before exit...\n");
-        // stop the session GC first, it finalizes live sessions and wakes pending readers
-        server_stream_session_manager_stop();
         ctx_http.stop();
         ctx_server.terminate();
         ctx_http.join();
@@ -223,7 +198,6 @@ int main(int argc, char ** argv) {
 
     common_params params;
     common_init();
-    server_stream_session_manager_start();
 
     if (!common_params_parse(argc, argv, params, LLAMA_EXAMPLE_SERVER)) {
         return 1;

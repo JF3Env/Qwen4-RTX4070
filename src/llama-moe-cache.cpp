@@ -3352,8 +3352,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
         g.res->add_input(std::move(input));
     }
 
-    // part of the misses may be computed from the host experts, but not with weights before the FFN, LoRAs or rotated experts
-    bool cpu_part = g.loras->empty();
+    // part of the misses may be computed from the host experts, but not with rotated experts
+    bool cpu_part = true;
     for (ggml_tensor * w : { layer.up_exps, layer.gate_exps, layer.down_exps, layer.gate_up_exps }) {
         cpu_part = cpu_part && !(w != nullptr && g.hdmd != nullptr && g.hdmd->rot.count(w) > 0);
     }
@@ -3389,9 +3389,8 @@ llama_moe_cache_lookup llama_moe_cache::build_lookup(const llm_graph_context & g
 
     if (in_graph) {
         // two passes: the cached experts are computed while the missing ones are copied, then the copied ones
-        // the rows of the experts that a pass skips must be zero: a bias would make them count for the input scale of the down projection,
-        // and a LoRA adds its delta for all the selected experts
-        const bool two_pass = !layer.biases && g.loras->empty();
+        // the rows of the experts that a pass skips must be zero: a bias would make them count for the input scale of the down projection
+        const bool two_pass = !layer.biases;
 
         // the host computes all the misses of the layers that can have a CPU part, and no pass reads the slots of the copied ones
         const bool share = two_pass && cpu_map != nullptr && pimpl->groups[ig].dev.carry != nullptr;

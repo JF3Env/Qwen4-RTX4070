@@ -35,11 +35,6 @@ json task_params::to_json(bool only_metrics) const {
         samplers.emplace_back(common_sampler_type_to_str(sampler));
     }
 
-    json lora = json::array();
-    for (auto & it : this->lora) {
-        lora.push_back({{"id", it.first}, {"scale", it.second}});
-    }
-
     if (only_metrics) {
         return json {
             {"seed",                      sampling.seed},
@@ -83,7 +78,6 @@ json task_params::to_json(bool only_metrics) const {
             {"timings_per_token",         timings_per_token},
             {"post_sampling_probs",       post_sampling_probs},
             {"backend_sampling",          sampling.backend_sampling},
-            {"lora",                      lora},
         };
     }
 
@@ -142,7 +136,6 @@ json task_params::to_json(bool only_metrics) const {
         {"timings_per_token",         timings_per_token},
         {"post_sampling_probs",       post_sampling_probs},
         {"backend_sampling",          sampling.backend_sampling},
-        {"lora",                      lora},
     };
 }
 
@@ -1528,41 +1521,6 @@ json server_task_result_cmpl_partial::to_json_anthropic() {
 }
 
 //
-// server_task_result_embd
-//
-json server_task_result_embd::to_json() {
-    return res_type == TASK_RESPONSE_TYPE_OAI_EMBD
-        ? to_json_oaicompat()
-        : to_json_non_oaicompat();
-}
-
-json server_task_result_embd::to_json_non_oaicompat() {
-    return json {
-        {"index",     index},
-        {"embedding", embedding},
-    };
-}
-
-json server_task_result_embd::to_json_oaicompat() {
-    return json {
-        {"index",            index},
-        {"embedding",        embedding[0]},
-        {"tokens_evaluated", n_tokens},
-    };
-}
-
-//
-// server_task_result_rerank
-//
-json server_task_result_rerank::to_json() {
-    return json {
-        {"index",            index},
-        {"score",            score},
-        {"tokens_evaluated", n_tokens},
-    };
-}
-
-//
 // server_task_result_error
 //
 json server_task_result_error::to_json() {
@@ -1737,36 +1695,4 @@ json server_task_result_slot_erase::to_json() {
         { "id_slot",  id_slot },
         { "n_erased", n_erased },
     };
-}
-
-//
-// server_task_result_get_lora
-//
-
-json server_task_result_get_lora::to_json() {
-    json result = json::array();
-    for (size_t i = 0; i < loras.size(); ++i) {
-        auto & lora = loras[i];
-        json entry = {
-            {"id",            i},
-            {"path",          lora.info.path},
-            {"scale",         lora.info.scale},
-            {"task_name",     lora.info.task_name},
-            {"prompt_prefix", lora.info.prompt_prefix},
-        };
-        if (!lora.alora_invocation_tokens.empty()) {
-            entry["alora_invocation_string"] = lora.alora_invocation_string;
-            entry["alora_invocation_tokens"] = lora.alora_invocation_tokens;
-        }
-        result.push_back(std::move(entry));
-    }
-    return result;
-}
-
-//
-// server_task_result_apply_lora
-//
-
-json server_task_result_apply_lora::to_json() {
-    return json {{ "success", true }};
 }

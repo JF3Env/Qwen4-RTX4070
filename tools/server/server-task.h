@@ -12,9 +12,6 @@
 
 enum server_task_type {
     SERVER_TASK_TYPE_COMPLETION,
-    SERVER_TASK_TYPE_EMBEDDING,
-    SERVER_TASK_TYPE_RERANK,
-    SERVER_TASK_TYPE_INFILL,
     SERVER_TASK_TYPE_CANCEL,
     SERVER_TASK_TYPE_CONTROL,
     SERVER_TASK_TYPE_NEXT_RESPONSE,
@@ -23,8 +20,6 @@ enum server_task_type {
     SERVER_TASK_TYPE_SLOT_SAVE,
     SERVER_TASK_TYPE_SLOT_RESTORE,
     SERVER_TASK_TYPE_SLOT_ERASE,
-    SERVER_TASK_TYPE_GET_LORA,
-    SERVER_TASK_TYPE_SET_LORA,
 };
 
 // TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
@@ -33,7 +28,6 @@ enum task_response_type {
     TASK_RESPONSE_TYPE_OAI_CHAT,
     TASK_RESPONSE_TYPE_OAI_CMPL,
     TASK_RESPONSE_TYPE_OAI_RESP,
-    TASK_RESPONSE_TYPE_OAI_EMBD,
     TASK_RESPONSE_TYPE_ANTHROPIC,
 };
 
@@ -72,8 +66,6 @@ struct task_params {
     int64_t t_max_prompt_ms  = -1; // TODO: implement
     int64_t t_max_predict_ms = -1; // if positive, limit the generation phase to this time limit
 
-    std::map<int, float> lora; // mapping adapter ID -> scale
-
     std::vector<std::string> antiprompt;
     std::vector<std::string> response_fields;
 
@@ -99,9 +91,6 @@ struct task_params {
 
     // message spans for checkpointing
     common_chat_msg_spans message_spans;
-
-    // Embeddings
-    int32_t embd_normalize = 2; // (-1=none, 0=max absolute int16, 1=taxicab, 2=Euclidean/L2, >2=p-norm)
 
     json format_logit_bias(const std::vector<llama_logit_bias> & logit_bias) const;
     json to_json(bool only_metrics = false) const;
@@ -173,16 +162,6 @@ struct server_task {
     // used by SERVER_TASK_TYPE_METRICS
     bool metrics_reset_bucket = false;
 
-    // used by SERVER_TASK_TYPE_EMBEDDING with pool_groups
-    struct pool {
-        std::vector<int32_t>              span;   // span id of each prompt token, 0 = none, see llama_batch_ext_set_pool_span()
-        std::vector<std::vector<int32_t>> groups; // span ids of each output
-    };
-    pool pool;
-
-    // used by SERVER_TASK_TYPE_SET_LORA
-    std::map<int, float> set_lora; // mapping adapter ID -> scale
-
     server_task() = default;
 
     server_task(server_task_type type) : type(type) {}
@@ -191,34 +170,12 @@ struct server_task {
         return tokens.size();
     }
 
-    bool need_embd() const {
-        switch (type) {
-            case SERVER_TASK_TYPE_EMBEDDING:
-            case SERVER_TASK_TYPE_RERANK:
-                return true;
-            default:
-                return false;
-        }
-    }
-
     bool need_logits() const {
-        switch (type) {
-            case SERVER_TASK_TYPE_COMPLETION:
-            case SERVER_TASK_TYPE_INFILL:
-                return true;
-            default:
-                return false;
-        }
+        return type == SERVER_TASK_TYPE_COMPLETION;
     }
 
     bool need_sampling() const {
-        switch (type) {
-            case SERVER_TASK_TYPE_COMPLETION:
-            case SERVER_TASK_TYPE_INFILL:
-                return true;
-            default:
-                return false;
-        }
+        return type == SERVER_TASK_TYPE_COMPLETION;
     }
 
     // utility function
@@ -269,11 +226,6 @@ struct server_task {
 
     bool is_child() const {
         return id_parent != -1;
-    }
-
-    // embedding and rerank tasks always process their whole prompt, their state is never reused
-    bool is_stateless() const {
-        return type == SERVER_TASK_TYPE_EMBEDDING || type == SERVER_TASK_TYPE_RERANK;
     }
 };
 
@@ -465,29 +417,6 @@ struct server_task_result_cmpl_partial : server_task_result {
     json to_json_anthropic();
 };
 
-struct server_task_result_embd : server_task_result {
-    std::vector<std::vector<float>> embedding;
-
-    int32_t n_tokens;
-
-    // response formatting
-    task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
-
-    virtual json to_json() override;
-
-    json to_json_non_oaicompat();
-
-    json to_json_oaicompat();
-};
-
-struct server_task_result_rerank : server_task_result {
-    float score = -1e6;
-
-    int32_t n_tokens;
-
-    virtual json to_json() override;
-};
-
 struct server_task_result_error : server_task_result {
     error_type err_type = ERROR_TYPE_SERVER;
     std::string err_msg;
@@ -559,29 +488,5 @@ struct server_task_result_control : server_task_result {
             out["message"] = message;
         }
         return out;
-    }
-};
-
-struct server_task_result_get_lora : server_task_result {
-    struct lora {
-        common_adapter_lora_info info;
-        std::string  alora_invocation_string;
-        llama_tokens alora_invocation_tokens;
-    };
-    std::vector<lora> loras;
-
-    virtual json to_json() override;
-};
-
-struct server_task_result_apply_lora : server_task_result {
-    virtual json to_json() override;
-};
-
-// used exclusively by router mode
-struct server_task_result_router : server_task_result {
-    json data;
-    virtual json to_json() override { return data; }
-    virtual server_task_result * clone() const override {
-        return new server_task_result_router(*this);
     }
 };

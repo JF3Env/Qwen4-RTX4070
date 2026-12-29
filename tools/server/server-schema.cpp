@@ -198,16 +198,6 @@ std::vector<std::unique_ptr<field>> make_llama_cmpl_schema(const common_params &
 
     // TODO: to keep things simple, we disable speculative parameter adjustments for now
 
-    add((new field_json("lora"))
-        ->set_desc("A list of LoRA adapters to apply to this request. Each entry must have `id` and `scale` fields. Adapters not listed default to scale 0.0")
-        ->set_handler([&](field_eval_context & ctx, const json & data) {
-            const auto & lora = data.at("lora");
-            if (!lora.is_array()) {
-                throw std::runtime_error("Error: 'lora' must be an array of objects with 'id' and 'scale' fields");
-            }
-            ctx.params.lora = parse_lora_request(lora);
-        }));
-
     // sequence breakers for DRY
     // Currently, this is not compatible with TextGen WebUI, Koboldcpp and SillyTavern format
     // Ref: https://github.com/oobabooga/text-generation-webui/blob/d1af7a41ade7bd3c3a463bfa640725edb818ebaf/extensions/openai/typing.py#L39

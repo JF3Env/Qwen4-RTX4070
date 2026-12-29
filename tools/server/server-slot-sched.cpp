@@ -96,7 +96,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     for (auto it = states.begin(); it != states.end(); ++it) {
         const int cur_lcp_len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (cur_lcp_len == (int) prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora)) {
+        if (cur_lcp_len == (int) prompt.tokens.size()) {
             SRV_TRC("%s", " - prompt is already in the cache, skipping\n");
             return nullptr;
         }
@@ -121,7 +121,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
     for (auto it = states.begin(); it != states.end();) {
         const int len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 
-        if (len == (int) it->prompt.tokens.size() && are_lora_equal(it->prompt.lora, prompt.lora)) {
+        if (len == (int) it->prompt.tokens.size()) {
             SRV_TRC(" - removing obsolete cached prompt with length %d\n", len);
 
             it = states.erase(it);
@@ -174,9 +174,8 @@ void server_prompt_cache::pop_oldest() {
     states.pop_front();
 }
 
-std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, int & lcp, float & f_keep_best) const {
-    // a prompt made with another lora config is cleared before the new one starts, so it counts as empty
-    const bool is_empty = prompt.tokens.empty() || lora_should_clear_cache(prompt.lora, lora_new);
+std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_better(const server_prompt & prompt, const server_tokens & tokens_new, int & lcp, float & f_keep_best) const {
+    const bool is_empty = prompt.tokens.empty();
 
     lcp = is_empty ? 0 : prompt.tokens.get_common_prefix(tokens_new);
 
@@ -189,11 +188,6 @@ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_b
 
     // find the most similar cached prompt, that would also preserve the most context
     for (auto it = states.cbegin(); it != states.cend(); ++it) {
-        if (lora_should_clear_cache(it->prompt.lora, lora_new)) {
-            SRV_TRC("   - prompt with length %7zu, skipping, other lora config\n", it->prompt.tokens.size());
-            continue;
-        }
-
         const int lcp_cur = it->prompt.tokens.get_common_prefix(tokens_new);
 
         const float f_keep_cur = float(lcp_cur) / it->prompt.tokens.size();
@@ -217,16 +211,16 @@ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_b
     return it_best;
 }
 
-bool server_prompt_cache::has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new) const {
+bool server_prompt_cache::has_better(const server_prompt & prompt, const server_tokens & tokens_new) const {
     int lcp = 0;
     float f_keep = -1.0f;
-    return find_better(prompt, tokens_new, lora_new, lcp, f_keep) != states.cend();
+    return find_better(prompt, tokens_new, lcp, f_keep) != states.cend();
 }
 
-bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
+bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
     int lcp_best = 0;
     float f_keep_best = -1.0f;
-    auto it_found = find_better(prompt, tokens_new, lora_new, lcp_best, f_keep_best);
+    auto it_found = find_better(prompt, tokens_new, lcp_best, f_keep_best);
 
     // an empty erase gives a mutable iterator to the same entry, its prompt is moved out below
     const auto it_best = states.erase(it_found, it_found);
@@ -350,7 +344,7 @@ std::vector<int> server_slot_sched::get_free_slots(const std::vector<server_slot
     return res;
 }
 
-server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> & slots, const server_task & task, const std::vector<common_adapter_lora_info> & lora, const server_prompt_cache * prompt_cache) const {
+server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> & slots, const server_task & task, const server_prompt_cache * prompt_cache) const {
     const server_slot_info * ret = nullptr;
 
     bool update_cache = false;
@@ -407,12 +401,6 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
                 continue;
             }
 
-            // the task would clear this slot, its state cannot be reused with another lora config
-            if (lora_should_clear_cache(slot.prompt->lora, lora)) {
-                SLT_TRC(slot, "%s", " - skipping, other lora config\n");
-                continue;
-            }
-
             // fraction of the Longest Common Prefix length with respect to the input prompt length
             const size_t lcp_len = tokens.get_common_prefix(task.tokens);
             const float f_sim_cur = float(lcp_len) / task.tokens.size();
@@ -461,14 +449,13 @@ server_slot_plan server_slot_sched::select(const std::vector<server_slot_info> &
         return {};
     }
 
-    // cache prompts only for the tasks that reuse them
-    if (prompt_cache == nullptr || task.is_stateless()) {
+    if (prompt_cache == nullptr) {
         return { ret->id, false };
     }
 
     // the checks above only tell if the outgoing state is worth saving
     // the cache can still hold a better start for this task, so ask it
-    update_cache = update_cache || prompt_cache->has_better(*ret->prompt, task.tokens, lora);
+    update_cache = update_cache || prompt_cache->has_better(*ret->prompt, task.tokens);
 
     return { ret->id, update_cache };
 }
@@ -538,11 +525,6 @@ static bool can_preempt(const server_slot_info & slot) {
     // parallel completions (several outputs from one prompt): the children wait for the shared prefix of the parent and share its cells, pausing either side could break that hand-over
     // requests that only reuse a cached prefix are fine
     if (slot.task->is_parent() || slot.task->is_child() || slot.task->n_tokens_shared > 0) {
-        return false;
-    }
-
-    // the tokens before the invocation of an aLoRA are processed without the adapter, the recompute does not
-    if (slot.is_alora) {
         return false;
     }
 

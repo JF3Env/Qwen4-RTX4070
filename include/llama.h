@@ -471,9 +471,6 @@ extern "C" {
         const char * content;
     } llama_chat_message;
 
-    // lora adapter
-    struct llama_adapter_lora;
-
     LLAMA_API const char * llama_version(void);
 
     // Helpers for getting default parameters
@@ -679,70 +676,6 @@ extern "C" {
     LLAMA_API const int32_t * llama_model_target_layer_ids  (const struct llama_model * model);
     // returns the number of extracted layers from target model
     LLAMA_API uint32_t        llama_model_target_layer_ids_n(const struct llama_model * model);
-
-    //
-    // Adapters
-    //
-
-    // Load a LoRA adapter from file
-    // The adapter is valid as long as the associated model is not freed
-    LLAMA_API struct llama_adapter_lora * llama_adapter_lora_init(
-            struct llama_model * model,
-            const char * path_lora);
-
-    // Load a LoRA adapter from an open FILE pointer, reading from its current position
-    LLAMA_API struct llama_adapter_lora * llama_adapter_lora_init_from_file_ptr(
-            struct llama_model * model,
-            FILE * file);
-
-    // Functions to access the adapter's GGUF metadata scalar values
-    // - The functions return the length of the string on success, or -1 on failure
-    // - The output string is always null-terminated and cleared on failure
-    // - When retrieving a string, an extra byte must be allocated to account for the null terminator
-    // - GGUF array values are not supported by these functions
-
-    // Get metadata value as a string by key name
-    LLAMA_API int32_t llama_adapter_meta_val_str(const struct llama_adapter_lora * adapter, const char * key, char * buf, size_t buf_size);
-
-    // Get the number of metadata key/value pairs
-    LLAMA_API int32_t llama_adapter_meta_count(const struct llama_adapter_lora * adapter);
-
-    // Get metadata key name by index
-    LLAMA_API int32_t llama_adapter_meta_key_by_index(const struct llama_adapter_lora * adapter, int32_t i, char * buf, size_t buf_size);
-
-    // Get metadata value as a string by index
-    LLAMA_API int32_t llama_adapter_meta_val_str_by_index(const struct llama_adapter_lora * adapter, int32_t i, char * buf, size_t buf_size);
-
-    // Manually free a LoRA adapter
-    // NOTE: loaded adapters that are not manually freed will be freed when the associated model is deleted
-    LLAMA_API void llama_adapter_lora_free(struct llama_adapter_lora * adapter);
-
-    // Get the invocation tokens if the current lora is an alora
-    LLAMA_API uint64_t            llama_adapter_get_alora_n_invocation_tokens(const struct llama_adapter_lora * adapter);
-    LLAMA_API const llama_token * llama_adapter_get_alora_invocation_tokens  (const struct llama_adapter_lora * adapter);
-
-    // The following functions operate on a llama_context, hence the naming: llama_verb_...
-
-    // Set LoRa adapters on the context. Will only modify if the adapters currently in context are different.
-    LLAMA_API int32_t llama_set_adapters_lora(
-            struct llama_context * ctx,
-            struct llama_adapter_lora ** adapters,
-            size_t n_adapters,
-            float * scales);
-
-    // Apply a loaded control vector to a llama_context, or if data is NULL, clear
-    // the currently loaded vector.
-    // n_embd should be the size of a single layer's control, and data should point
-    // to an n_embd x n_layers buffer starting from layer 1.
-    // il_start and il_end are the layer range the vector should apply to (both inclusive)
-    // See llama_control_vector_load in common to load a control vector.
-    LLAMA_API int32_t llama_set_adapter_cvec(
-            struct llama_context * ctx,
-                     const float * data,
-                          size_t   len,
-                         int32_t   n_embd,
-                         int32_t   il_start,
-                         int32_t   il_end);
 
     //
     // Memory

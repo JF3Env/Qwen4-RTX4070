@@ -1281,8 +1281,6 @@ llm_graph_context::llm_graph_context(const llm_graph_params & params) :
     rope_type        (hparams.rope_type),
     sched            (params.sched),
     backend_cpu      (params.backend_cpu),
-    cvec             (params.cvec),
-    loras            (params.loras),
     mctx             (params.mctx),
     cross            (params.cross),
     moe_cache        (params.moe_cache),
@@ -1310,12 +1308,6 @@ void llm_graph_context::cb(ggml_tensor * cur, const char * name, int il) const {
     if (cb_func) {
         cb_func(ubatch, cur, name, il);
     }
-}
-
-ggml_tensor * llm_graph_context::build_cvec(
-         ggml_tensor * cur,
-                 int   il) const {
-    return cvec->apply_to(ctx0, cur, il);
 }
 
 ggml_tensor * llm_graph_context::build_hadamard_input(
@@ -1440,10 +1432,9 @@ ggml_tensor * llm_graph_context::build_mul_act(ggml_tensor * a, ggml_tensor * b)
     return ggml_mul(ctx0, a, b);
 }
 
-ggml_tensor * llm_graph_context::build_lora_mm(
+ggml_tensor * llm_graph_context::build_mm(
           ggml_tensor * w,
           ggml_tensor * cur) const {
-    // a Hadamard-folded weight reads the transformed input; a LoRA delta lives in the primal basis and reads `cur`
     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
 
     const bool f32_act = llm_graph_f32_act(w, false);
@@ -1462,24 +1453,6 @@ ggml_tensor * llm_graph_context::build_lora_mm(
     }
 
     prec_policy.apply(res, w);
-
-    for (const auto & lora : *loras) {
-        llama_adapter_lora_weight * lw = lora.first->get_weight(w);
-        if (lw == nullptr) {
-            continue;
-        }
-
-        const float adapter_scale = lora.second;
-        const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
-
-        ggml_tensor * ab_cur = ggml_mul_mat(
-                ctx0, lw->b,
-                ggml_mul_mat(ctx0, lw->a, cur)
-                );
-
-        ab_cur = ggml_scale(ctx0, ab_cur, scale);
-        res = ggml_add(ctx0, res, ab_cur);
-    }
 
     return res;
 }
@@ -1530,7 +1503,7 @@ void llm_graph_context::set_prec_mm_id(ggml_tensor * res, const ggml_tensor * w)
     prec_policy.apply(res, w);
 }
 
-ggml_tensor * llm_graph_context::build_lora_mm_id(
+ggml_tensor * llm_graph_context::build_mm_id(
           ggml_tensor * w,   // ggml_tensor * as
           ggml_tensor * cur, // ggml_tensor * b
           ggml_tensor * ids,
@@ -1539,7 +1512,6 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
                   int   il) const {
     ggml_tensor * w_s = get_weight_scale(w);
     ggml_tensor * x_s = get_input_scale(w);
-    // as in build_lora_mm: the folded weight reads the transformed input, the LoRA delta reads `cur`
     ggml_tensor * cur_mm = build_hadamard_input(w, cur);
 
     const bool f32_act = llm_graph_f32_act(w, true);
@@ -1562,26 +1534,6 @@ ggml_tensor * llm_graph_context::build_lora_mm_id(
 
     if (slots != nullptr && cached) {
         moe_cache->set_matmul_backend(*this, res, w, il);
-    }
-
-    for (const auto & lora : *loras) {
-        llama_adapter_lora_weight * lw = lora.first->get_weight(w);
-        if (lw == nullptr) {
-            continue;
-        }
-
-        const float alpha = lora.first->alpha;
-        const float rank  = (float) lw->b->ne[0];
-        const float scale = alpha ? lora.second * alpha / rank : lora.second;
-
-        ggml_tensor * ab_cur = ggml_mul_mat_id(
-                ctx0, lw->b,
-                ggml_mul_mat_id(ctx0, lw->a, cur, ids),
-                ids
-                );
-
-        ab_cur = ggml_scale(ctx0, ab_cur, scale);
-        res = ggml_add(ctx0, res, ab_cur);
     }
 
     return res;
@@ -1654,7 +1606,7 @@ llm_graph_qkv llm_graph_context::build_qkv(
 
     if (layer.wqkv) {
         // fused QKV path
-        ggml_tensor * qkv = build_lora_mm(layer.wqkv, cur);
+        ggml_tensor * qkv = build_mm(layer.wqkv, cur);
         cb(qkv, "wqkv", il);
         if (layer.wqkv_b) {
             qkv = ggml_add(ctx0, qkv, layer.wqkv_b);
@@ -1692,7 +1644,7 @@ llm_graph_qkv llm_graph_context::build_qkv(
         }
     } else {
         // separate Q/K/V path
-        Qcur = build_lora_mm(layer.wq, cur);
+        Qcur = build_mm(layer.wq, cur);
         if (reshape) {
             cb(Qcur, "Qcur", il);
         }
@@ -1706,7 +1658,7 @@ llm_graph_qkv llm_graph_context::build_qkv(
             Qcur = ggml_clamp(ctx0, Qcur, -hparams.f_clamp_kqv, hparams.f_clamp_kqv);
             cb(Qcur, "Qcur_clamped", il);
         }
-        Kcur = build_lora_mm(layer.wk, cur);
+        Kcur = build_mm(layer.wk, cur);
         if (reshape) {
             cb(Kcur, "Kcur", il);
         }
@@ -1720,7 +1672,7 @@ llm_graph_qkv llm_graph_context::build_qkv(
             Kcur = ggml_clamp(ctx0, Kcur, -hparams.f_clamp_kqv, hparams.f_clamp_kqv);
             cb(Kcur, "Kcur_clamped", il);
         }
-        Vcur = build_lora_mm(layer.wv, cur);
+        Vcur = build_mm(layer.wv, cur);
         if (reshape) {
             cb(Vcur, "Vcur", il);
         }
@@ -1776,7 +1728,7 @@ ggml_tensor * llm_graph_context::build_ffn(
         ggml_set_compute_type(ctx0, GGML_TYPE_F32);
     }
 
-    ggml_tensor * tmp = up ? build_lora_mm(up, cur) : cur;
+    ggml_tensor * tmp = up ? build_mm(up, cur) : cur;
     cb(tmp, "ffn_up", il);
 
     if (up_b) {
@@ -1788,12 +1740,12 @@ ggml_tensor * llm_graph_context::build_ffn(
         switch (type_gate) {
             case LLM_FFN_SEQ:
                 {
-                    cur = build_lora_mm(gate, tmp);
+                    cur = build_mm(gate, tmp);
                     cb(cur, "ffn_gate", il);
                 } break;
             case LLM_FFN_PAR:
                 {
-                    cur = build_lora_mm(gate, cur);
+                    cur = build_mm(gate, cur);
                     cb(cur, "ffn_gate", il);
                 } break;
         }
@@ -1922,7 +1874,7 @@ ggml_tensor * llm_graph_context::build_ffn(
     }
 
     if (down) {
-        cur = build_lora_mm(down, cur);
+        cur = build_mm(down, cur);
     }
 
     if (down_b) {
@@ -2012,7 +1964,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     ggml_tensor * logits = nullptr;
 
     if (probs_in == nullptr) {
-        logits = build_lora_mm(gate_inp, cur); // [n_expert, n_tokens]
+        logits = build_mm(gate_inp, cur); // [n_expert, n_tokens]
         // softmax, argsort and top-k read F32
         if (logits->type != GGML_TYPE_F32 && logits->op == GGML_OP_MUL_MAT) {
             ggml_set_type(logits, GGML_TYPE_F32);
@@ -2166,7 +2118,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
 
         if (gate_up_exps) {
             // merged gate_up path: one mul_mat_id, then split into gate and up views
-            ggml_tensor * gate_up = build_lora_mm_id(gate_up_exps, cur, ids, mm_ids, cached, il); // [n_ff*2, n_expert_used, n_tokens]
+            ggml_tensor * gate_up = build_mm_id(gate_up_exps, cur, ids, mm_ids, cached, il); // [n_ff*2, n_expert_used, n_tokens]
             cb(gate_up, "ffn_moe_gate_up", il);
 
             if (gate_up_exps_b) {
@@ -2181,7 +2133,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cb(up, "ffn_moe_up", il);
         } else {
             // separate gate and up path
-            up = build_lora_mm_id(up_exps, cur, ids, mm_ids, cached, il); // [n_ff, n_expert_used, n_tokens]
+            up = build_mm_id(up_exps, cur, ids, mm_ids, cached, il); // [n_ff, n_expert_used, n_tokens]
             cb(up, "ffn_moe_up", il);
 
             if (up_exps_b) {
@@ -2190,7 +2142,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             }
 
             if (gate_exps) {
-                cur = build_lora_mm_id(gate_exps, cur, ids, mm_ids, cached, il); // [n_ff, n_expert_used, n_tokens]
+                cur = build_mm_id(gate_exps, cur, ids, mm_ids, cached, il); // [n_ff, n_expert_used, n_tokens]
                 cb(cur, "ffn_moe_gate", il);
             } else {
                 cur = up;
@@ -2298,7 +2250,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cur = amax_src1.res;
         }
 
-        ggml_tensor * experts = build_lora_mm_id(down_exps, cur, ids, mm_ids, cached, il); // [n_embd, n_expert_used, n_tokens]
+        ggml_tensor * experts = build_mm_id(down_exps, cur, ids, mm_ids, cached, il); // [n_embd, n_expert_used, n_tokens]
         cb(experts, "ffn_moe_down", il);
 
         if (amax_src1.scale_s) {
@@ -2475,10 +2427,8 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     // false if the token path has matmuls, which may run on another backend
     bool tok_no_mm = true;
 
-    // helper for extracting token embeddings with lora and padding
-    // TODO: when lora is active, this is likely going to cause issues similar to https://github.com/ggml-org/llama.cpp/pull/30160
-    //       need to add lora tests and refactor the logic to make the lora GET_ROWS go at the front of the graph
-    auto build_tok = [&](ggml_tensor * cur, ggml_tensor * ids) {
+    // helper for extracting token embeddings with padding
+    auto build_tok = [&](ggml_tensor * cur) {
         // a Hadamard-latent table stores rotated rows: restore the primal basis, h = s * (H z)
         if (hdmd) {
             if (const auto it = hdmd->inv.find(tok_embd); it != hdmd->inv.end()) {
@@ -2488,26 +2438,6 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
                     cur = ggml_mul(ctx0, cur, it->second.signs);
                 }
             }
-        }
-
-        // apply lora for embedding tokens if needed
-        for (const auto & lora : *loras) {
-            llama_adapter_lora_weight * lw = lora.first->get_weight(tok_embd);
-            if (lw == nullptr) {
-                continue;
-            }
-
-            tok_no_mm = false;
-
-            const float adapter_scale = lora.second;
-            const float scale = lw->get_scale(lora.first->alpha, adapter_scale);
-
-            ggml_tensor * inpL_delta = ggml_scale(ctx0, ggml_mul_mat(
-                        ctx0, lw->b, // non-transposed lora_b
-                        ggml_get_rows(ctx0, lw->a, ids)
-                        ), scale);
-
-            cur = ggml_add(ctx0, cur, inpL_delta);
         }
 
         if (n_embd_inp != n_embd) {
@@ -2522,7 +2452,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
     std::array<ggml_tensor *, 3> inps = {};
 
     // token embeddings path (ubatch.token != nullptr)
-    inps[0] = build_tok(embd0, inp->tokens);
+    inps[0] = build_tok(embd0);
 
     // vector embeddings path
     inps[1] = embd1;
@@ -2539,7 +2469,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
         cb(inp->mixed_embd, "inp_mixed_embd", -1);
         ggml_set_input(inp->mixed_embd);
 
-        ggml_tensor * embd_mixed = build_tok(embd2, inp->mixed_tokens);
+        ggml_tensor * embd_mixed = build_tok(embd2);
         if (backend_embd) {
             inps[2] = ggml_set_rows(ctx0, inp->mixed_embd, embd_mixed, inp->mixed_slots);
         }
@@ -2974,7 +2904,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
             // It's preferable to do the calculation as a matrix-matrix multiplication with n_tokens in dimension 1.
             // The permutations are noops and only change how the tensor data is interpreted.
             cur = ggml_permute(ctx0, cur, 0, 2, 1, 3);
-            cur = build_lora_mm(v_mla, cur);
+            cur = build_mm(v_mla, cur);
             cb(cur, "fattn_mla", il);
             cur = ggml_permute(ctx0, cur, 0, 2, 1, 3);
             cur = ggml_cont(ctx0, cur); // Needed because ggml_reshape_2d expects contiguous inputs.
@@ -3043,7 +2973,7 @@ ggml_tensor * llm_graph_context::build_attn_mha(
 
         // for MLA with the absorption optimization, we need to "decompress" from MQA back to MHA
         if (v_mla) {
-            kqv = build_lora_mm(v_mla, kqv);
+            kqv = build_mm(v_mla, kqv);
             cb(kqv, "kqv_mla", il);
         }
 
@@ -3136,7 +3066,7 @@ ggml_tensor * llm_graph_context::build_attn(
     cb(cur, "kqv_out", il);
 
     if (wo) {
-        cur = build_lora_mm(wo, cur);
+        cur = build_mm(wo, cur);
     }
 
     if (wo_b) {
@@ -3306,7 +3236,7 @@ ggml_tensor * llm_graph_context::build_attn(
     }
 
     if (wo) {
-        cur = build_lora_mm(wo, cur);
+        cur = build_mm(wo, cur);
     }
 
     if (wo_b) {
@@ -3383,7 +3313,7 @@ ggml_tensor * llm_graph_context::build_attn(
     cb(cur, "kqv_out", il);
 
     if (wo) {
-        cur = build_lora_mm(wo, cur);
+        cur = build_mm(wo, cur);
     }
 
     if (wo_b) {
@@ -3531,7 +3461,7 @@ static ggml_tensor * build_attn_iswa_impl(
     }
 
     if (wo) {
-        cur = gctx.build_lora_mm(wo, cur);
+        cur = gctx.build_mm(wo, cur);
     }
 
     if (wo_b) {
@@ -3622,7 +3552,7 @@ ggml_tensor * llm_graph_context::build_attn(
     }
 
     if (wo) {
-        cur = build_lora_mm(wo, cur);
+        cur = build_mm(wo, cur);
     }
 
     if (wo_b) {
@@ -3675,7 +3605,7 @@ ggml_tensor * llm_graph_context::build_attn(
     cb(cur, "kqv_out", il);
 
     if (wo) {
-        cur = build_lora_mm(wo, cur);
+        cur = build_mm(wo, cur);
     }
 
     if (wo_b) {
@@ -4068,13 +3998,13 @@ void llm_graph_context::build_dense_out(
     const bool is_span = cur == res->t_embd_span;
 
     if (dense_2) {
-        cur = build_lora_mm(dense_2, cur);
+        cur = build_mm(dense_2, cur);
     }
     if (dense_2_b) {
         cur = ggml_add(ctx0, cur, dense_2_b);
     }
     if (dense_3) {
-        cur = build_lora_mm(dense_3, cur);
+        cur = build_mm(dense_3, cur);
     }
     cb(cur, "result_embd_pooled", -1);
     res->t_embd_pooled = cur;
@@ -4146,7 +4076,7 @@ void llm_graph_context::build_pooling(
                 // classification head
                 // https://github.com/huggingface/transformers/blob/5af7d41e49bbfc8319f462eb45253dcb3863dfb7/src/transformers/models/roberta/modeling_roberta.py#L1566
                 if (cls) {
-                    cur = build_lora_mm(cls, cur);
+                    cur = build_mm(cls, cur);
                     if (cls_b) {
                         cur = ggml_add(ctx0, cur, cls_b);
                     }
@@ -4162,7 +4092,7 @@ void llm_graph_context::build_pooling(
                 // Single layer classification head (direct projection)
                 // https://github.com/huggingface/transformers/blob/f4fc42216cd56ab6b68270bf80d811614d8d59e4/src/transformers/models/bert/modeling_bert.py#L1476
                 if (cls_out) {
-                    cur = build_lora_mm(cls_out, cur);
+                    cur = build_mm(cls_out, cur);
                     if (cls_out_b) {
                         cur = ggml_add(ctx0, cur, cls_out_b);
                     }

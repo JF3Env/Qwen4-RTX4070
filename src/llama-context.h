@@ -4,7 +4,6 @@
 #include "llama-ext.h"
 #include "llama-cparams.h"
 #include "llama-graph.h"
-#include "llama-adapter.h"
 #include "llama-impl.h"
 #include "llama-memory.h"
 #include "llama-moe-cache.h"
@@ -146,17 +145,6 @@ struct llama_context {
     bool supports_state_row() const;
     void set_nextn_layer_offset(int32_t offset);
     void set_causal_attn(bool value);
-
-    void set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
-
-    bool adapters_lora_are_same(llama_adapter_lora ** adapters, size_t n_adapters, float * scales);
-
-    bool set_adapter_cvec(
-            const float * data,
-                 size_t   len,
-                int32_t   n_embd,
-                int32_t   il_start,
-                int32_t   il_end);
 
     // process a single ubatch with a specific graph type
     // if memory_context is provided, it will be applied first to the context's memory
@@ -372,9 +360,6 @@ private:
 
     llama_cparams cparams;
     bool kv_rows_active = false;
-
-    llama_adapter_cvec_ptr  cvec;
-    llama_adapter_loras_ptr loras;
 
     llama_cross cross; // TODO: tmp for handling cross-attention - need something better probably
 

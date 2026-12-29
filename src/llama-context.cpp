@@ -192,8 +192,6 @@ llama_context::llama_context(
         const llama_model & model,
               llama_context_params params) :
     model(model),
-    cvec(std::make_unique<llama_adapter_cvec>()),
-    loras(std::make_unique<llama_adapter_loras>()),
     // MTP uses the embd input for the hidden state
     balloc(std::make_unique<llama_batch_allocr>(model.hparams.n_pos_per_embd(),
                 llm_arch_supports_mixed_batch(model.arch) && params.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT)) {
@@ -864,8 +862,6 @@ void llama_context::resolve_act_type(const llama_memory_context_i * mctx, uint32
 
     if (!llm_arch_supports_act_bf16(model.arch)) {
         reason = "the model architecture is not supported";
-    } else if (loras && !loras->empty()) {
-        reason = "LoRA adapters are not supported";
     } else if (cparams.cb_eval) {
         // eval callbacks (imatrix, cvector-generator) read the activations as F32
         reason = "eval callbacks are not supported";
@@ -2387,65 +2383,6 @@ bool llama_context::set_sampler(llama_seq_id seq_id, llama_sampler * sampler) {
     return true;
 }
 
-void llama_context::set_adapters_lora(llama_adapter_lora ** adapters, size_t n_adapters, float * scales) {
-    LLAMA_LOG_DEBUG("%s: adapters = %p\n", __func__, (void *) adapters);
-
-    if (adapters_lora_are_same(adapters, n_adapters, scales)) {
-        return;
-    }
-
-    loras.reset(new llama_adapter_loras());
-
-    for (size_t i = 0; i < n_adapters; i ++) {
-        if (scales[i] != 0.0f) {
-            loras->insert({adapters[i], scales[i]});
-        }
-    }
-
-    sched_need_reserve = true;
-}
-
-bool llama_context::adapters_lora_are_same(llama_adapter_lora ** adapters, size_t n_adapters, float * scales) {
-    LLAMA_LOG_DEBUG("%s: adapters = %p\n", __func__, (void *) adapters);
-
-    // Adapters with a zero scale are never added to `loras`, so also ignore them for the comparison.
-    size_t n_non_zero = 0;
-
-    for (size_t i = 0; i < n_adapters; i ++) {
-        if (scales[i] == 0.0f) {
-            continue;
-        }
-        n_non_zero++;
-
-        auto it = loras->find(adapters[i]);
-
-        if (it == loras->end() || it->second != scales[i]) {
-            return false;
-        }
-    }
-
-    if (n_non_zero != loras->size()) {
-        return false;
-    }
-
-    return true;
-}
-
-bool llama_context::set_adapter_cvec(
-            const float * data,
-                 size_t   len,
-                int32_t   n_embd,
-                int32_t   il_start,
-                int32_t   il_end) {
-    LLAMA_LOG_DEBUG("%s: il_start = %d, il_end = %d\n", __func__, il_start, il_end);
-
-    bool res = cvec->apply(model, data, len, n_embd, il_start, il_end);
-
-    sched_need_reserve = true;
-
-    return res;
-}
-
 void llama_context::reset_decode_graphs() {
     for (auto & g : decode_graphs) {
         g.res->reset();
@@ -3699,9 +3636,6 @@ void llama_context::output_reorder() {
 
 uint32_t llama_context::graph_max_nodes() const {
     uint32_t res = std::max<uint32_t>(1024u, model.graph_nodes_per_tensor()*model.n_tensors());
-    for (const auto & lora : model.loras) {
-        res += lora->get_n_nodes();
-    }
 
     // the MoE cache adds a lookup to each MoE layer, and a second expert path with a CPU share (up to ~16 tensors per layer),
     // which the per-tensor estimates above do not cover for models with few tensors per layer
@@ -3891,8 +3825,6 @@ llm_graph_params llama_context::graph_params(
         /*.gtype       =*/ gtype,
         /*.sched       =*/ sched.get(),
         /*.backend_cpu =*/ backend_cpu,
-        /*.cvec        =*/ cvec.get(),
-        /*.loras       =*/ loras.get(),
         /*.mctx        =*/ mctx,
         /*.cross       =*/ &cross,
         /*.moe_cache   =*/ moe_cache.get(),
@@ -5748,34 +5680,6 @@ struct ggml_cgraph * llama_graph_reserve(
         mctx = memory->init_full();
     }
     return ctx->graph_reserve(n_tokens, n_seqs, n_outputs, mctx.get());
-}
-
-// llama adapter API
-
-int32_t llama_set_adapters_lora(
-            llama_context * ctx,
-            llama_adapter_lora ** adapters,
-            size_t n_adapters,
-            float * scales) {
-    if (adapters == nullptr || scales == nullptr) {
-        GGML_ASSERT(n_adapters == 0 && "invalid llama_set_adapters_lora call");
-    }
-
-    ctx->set_adapters_lora(adapters, n_adapters, scales);
-
-    return 0;
-}
-
-int32_t llama_set_adapter_cvec(
-        llama_context * ctx,
-          const float * data,
-               size_t   len,
-              int32_t   n_embd,
-              int32_t   il_start,
-              int32_t   il_end) {
-    bool res = ctx->set_adapter_cvec(data, len, n_embd, il_start, il_end);
-
-    return res ? 0 : -1;
 }
 
 //

@@ -8,12 +8,11 @@
 #include "server-queue.h"
 #include "server-schema.h"
 #include "server-slot-sched.h"
-#include "server-stream.h"
 
 #include "build-info.h"
 #include "common.h"
 #include "llama.h"
-#include "../../src/llama-ext.h" // staging API: llama_get_embeddings_pool_span
+#include "../../src/llama-ext.h"
 #include "log.h"
 #include "sampling.h"
 #include "speculative.h"
@@ -42,11 +41,6 @@
 constexpr int HTTP_POLLING_SECONDS = 1;
 
 static common_speculative_output_limits server_output_limits(const common_params & params) {
-    if (params.embedding ||
-            (params.pooling_type != LLAMA_POOLING_TYPE_UNSPECIFIED && params.pooling_type != LLAMA_POOLING_TYPE_NONE)) {
-        return { params.n_batch, 1 };
-    }
-
     auto result = common_speculative_get_output_limits(
             params.n_batch, params.n_parallel, common_speculative_n_max(&params.speculative));
 
@@ -262,30 +256,19 @@ struct server_batch {
     struct token {
         int32_t id_slot;
         llama_token token;
-        std::array<llama_pos, GGML_MROPE_SECTIONS> pos; // only pos[0] is used for text tokens
+        llama_pos pos;
         bool output;
         bool is_prompt; // for stats tracking
-        int32_t span = 0;
-        int32_t span_type = 0;
         int32_t attn_scope = 0;
-        int32_t i_embd = -1;
     };
     std::vector<token> tokens;
     int32_t n_tokens_alloc = 0;
-    int32_t n_embd = 0;
 
     // track if given slot can be batched with slots already in the batch
     server_slot * slot_batched = nullptr;
 
-    // embedding entries, they can be mixed with tokens if the context supports it
-    std::vector<float> embd; // n_embd per row
-
-    float  alora_scale       = -1.0f;
-    size_t alora_disabled_id = 0;
-
-    void init(llama_context * ctx, int32_t n_tokens_alloc, int32_t n_embd) {
+    void init(llama_context * ctx, int32_t n_tokens_alloc) {
         this->n_tokens_alloc = n_tokens_alloc;
-        this->n_embd = n_embd;
         view = common_batch(ctx);
         tokens.reserve(n_tokens_alloc);
     }
@@ -294,32 +277,14 @@ struct server_batch {
         if ((int32_t)tokens.size() >= n_tokens_alloc) {
             return false;
         }
-        tokens.push_back({ id_slot, token, { pos, 0, 0, 0 }, output, is_prompt });
+        tokens.push_back({ id_slot, token, pos, output, is_prompt });
         return true;
-    }
-
-    // embd_in has n_embd values, pos has GGML_MROPE_SECTIONS values
-    bool add_embd(int32_t id_slot, const float * embd_in, const llama_pos * pos, bool output, bool is_prompt) {
-        if ((int32_t)tokens.size() >= n_tokens_alloc) {
-            return false;
-        }
-        tokens.push_back({ id_slot, LLAMA_TOKEN_NULL, { pos[0], pos[1], pos[2], pos[3] }, output, is_prompt });
-        tokens.back().i_embd = (int32_t) (embd.size() / n_embd);
-        embd.insert(embd.end(), embd_in, embd_in + n_embd);
-        return true;
-    }
-
-    bool has_embd() const {
-        return !embd.empty();
     }
 
     void clear() {
         tokens.clear();
-        embd.clear();
         view.clear();
-        slot_batched      = nullptr;
-        alora_scale       = -1.0f;
-        alora_disabled_id = 0;
+        slot_batched = nullptr;
     }
 
     int32_t size() const {
@@ -329,18 +294,12 @@ struct server_batch {
     // remove the entries after the first n
     void truncate(int32_t n) {
         GGML_ASSERT(n >= 0 && n <= size());
-        for (int32_t i = size() - 1; i >= n; --i) {
-            if (tokens[i].i_embd >= 0) {
-                embd.resize((size_t) tokens[i].i_embd * n_embd);
-            }
-        }
         tokens.resize(n);
     }
 
-    // remove the entries of a slot from index `from` on, only for slots that feed tokens, not embeddings
+    // remove the entries of a slot from index `from` on
     void remove_slot(int32_t id_slot, int32_t from) {
         tokens.erase(std::remove_if(tokens.begin() + from, tokens.end(), [&](const auto & t) {
-            GGML_ASSERT(t.id_slot != id_slot || t.i_embd < 0);
             return t.id_slot == id_slot;
         }), tokens.end());
     }
@@ -348,12 +307,6 @@ struct server_batch {
     void set_output(int32_t idx, bool output) {
         GGML_ASSERT(idx >= 0 && idx < (int32_t)tokens.size());
         tokens[idx].output = output;
-    }
-
-    void set_span(int32_t idx, int32_t span, int32_t type) {
-        GGML_ASSERT(idx >= 0 && idx < (int32_t)tokens.size());
-        tokens[idx].span      = span;
-        tokens[idx].span_type = type;
     }
 
     void set_attn_scope(int32_t idx, int32_t scope) {
@@ -369,13 +322,7 @@ struct server_batch {
         view.clear();
         for (int32_t i = off; i < off + n_tokens; i++) {
             const auto & t = tokens[i];
-            if (t.i_embd >= 0) {
-                view.add_embd({ embd.data() + (size_t) t.i_embd * n_embd, 1, (size_t) n_embd }, t.pos.data(), t.id_slot, t.output);
-            } else {
-                view.add(t.token, t.pos[0], t.id_slot, t.output);
-            }
-            view.tokens.back().span       = t.span;
-            view.tokens.back().span_type  = t.span_type;
+            view.add(t.token, t.pos, t.id_slot, t.output);
             view.tokens.back().attn_scope = t.attn_scope;
         }
     }
@@ -491,8 +438,8 @@ struct server_slot {
         return true;
     }
 
-    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens, const std::vector<common_adapter_lora_info> & lora_new) {
-        bool res = prompt_cache.load(prompt, tokens, lora_new, ctx_tgt, ctx_dft, id);
+    bool prompt_load(server_prompt_cache & prompt_cache, const server_tokens & tokens) {
+        bool res = prompt_cache.load(prompt, tokens, ctx_tgt, ctx_dft, id);
         if (!res) {
             SLT_WRN(*this, "%s", "failed to load prompt from cache\n");
         }
@@ -509,9 +456,6 @@ struct server_slot {
 
         shares_cells = false;
     }
-
-    std::vector<common_adapter_lora_info> lora;
-    int32_t alora_invocation_start = -1;
 
     // sampling
     json json_schema;
@@ -594,10 +538,6 @@ struct server_slot {
         if (!smpl_best) {
             llama_set_sampler(ctx_tgt, id, nullptr);
         }
-
-        // clear alora start
-        alora_invocation_start = -1;
-
     }
 
     void init_sampler() const {
@@ -637,54 +577,9 @@ struct server_slot {
                 (ggml_time_us() - t_start) / 1000.0, n_text, (int) prompt.tokens.size());
     }
 
-    bool need_embd() const {
-        GGML_ASSERT(task);
-        return task->need_embd();
-    }
-
-    bool can_split() const {
-        GGML_ASSERT(task);
-        // MTP supports splitting - uses task->need_embd() not need_embd()
-        if (!task->need_embd()) {
-            return true;
-        }
-        // if the context does not have a memory module then all embeddings have to be computed within a single ubatch
-        if (!llama_get_memory(ctx_tgt)) {
-            return false;
-        }
-        // the spans of a batch are lost when the next one is decoded
-        if (!task->pool.span.empty()) {
-            return false;
-        }
-        // context can be chunked/split if the pooling type is LAST
-        const auto pooling = llama_pooling_type(ctx_tgt);
-        if (pooling == LLAMA_POOLING_TYPE_LAST) {
-            return true;
-        }
-        // causal rerankers read the last token and have a KV cache, so they can also be chunked/split.
-        if (pooling == LLAMA_POOLING_TYPE_RANK && llama_get_causal_attn(ctx_tgt)) {
-            return true;
-        }
-        return false;
-    }
-
-    // set the span of the last entry from prompt token i
-    void set_batch_span(server_batch & batch, int32_t i) const {
-        if (!task->pool.span.empty() && task->pool.span[i] != 0) {
-            batch.set_span(batch.size() - 1, task->pool.span[i], LLAMA_POOL_SPAN_TYPE_DEFAULT);
-        }
-    }
-
     bool can_batch_with(server_slot & other_slot) const {
         GGML_ASSERT(task);
-
-        // span ids are per batch, the spans of two tasks would mix
-        if (!task->pool.span.empty() || !other_slot.task->pool.span.empty()) {
-            return false;
-        }
-
-        return task->type == other_slot.task->type
-            && are_lora_equal(lora, other_slot.lora);
+        return task->type == other_slot.task->type;
     }
 
     // returns -1 if the generation is limitless
@@ -790,8 +685,7 @@ struct server_slot {
             state = SLOT_STATE_IDLE;
 
             // do not keep context of the child slots - the parent's context is enough
-            // nor of the stateless slots - no task ever reuses it
-            if (task->is_child() || task->is_stateless()) {
+            if (task->is_child()) {
                 prompt_clear();
             }
 
@@ -1024,9 +918,6 @@ public:
 
     const llama_vocab * vocab = nullptr;
 
-    // its cross attention state is not part of the cached prompt, and it is shared by the slots
-    bool is_enc_dec = false;
-
     server_queue    queue_tasks;
     server_response queue_results;
 
@@ -1197,12 +1088,6 @@ private:
         logits_on_demand = llama_set_logits_on_demand(ctx_tgt, true);
 
         vocab = llama_model_get_vocab(model_tgt);
-
-        is_enc_dec = llama_model_has_encoder(model_tgt) && llama_model_has_decoder(model_tgt);
-        if (is_enc_dec && params_base.n_parallel != 1) {
-            SRV_ERR("%s", "encoder-decoder models only support one slot (-np 1)\n");
-            return false;
-        }
 
         n_ctx = llama_n_ctx(ctx_tgt);
 
@@ -1438,11 +1323,9 @@ private:
         }
 
         // the update_slots() logic will always submit a maximum of n_batch or n_parallel tokens
-        // note that n_batch can be > n_ctx (e.g. for non-causal attention models such as BERT where the KV cache is not used)
         {
             const int32_t n_batch = llama_n_batch(ctx_tgt);
-            const int32_t n_embd  = llama_model_n_embd_inp(model_tgt);
-            batch.init(ctx_tgt, std::max(n_batch, params_base.n_parallel), n_embd);
+            batch.init(ctx_tgt, std::max(n_batch, params_base.n_parallel));
         }
 
         if (params_base.cache_ram_mib != 0) {
@@ -1617,7 +1500,6 @@ private:
 
             info.is_running = slot.state == SLOT_STATE_PROCESSING_PROMPT || slot.state == SLOT_STATE_DONE_PROMPT || slot.state == SLOT_STATE_GENERATING;
             info.is_paused = slot.state == SLOT_STATE_PREEMPTED;
-            info.is_alora = lora_all_alora(slot.lora);
             info.preempt_epoch = slot.preempt_epoch;
             info.n_preempt_tokens = (int32_t) slot.preempt_tokens.size();
 
@@ -1628,10 +1510,9 @@ private:
 
     // the tasks that can give or take the start of a prompt
     static bool can_share_task(const server_task & task) {
-        return (task.type == SERVER_TASK_TYPE_COMPLETION || task.type == SERVER_TASK_TYPE_INFILL)
+        return task.type == SERVER_TASK_TYPE_COMPLETION
             && !task.is_parent()
             && !task.is_child()
-            && !task.is_stateless()
             && task.params.cache_prompt
             && task.n_tokens_shared == 0;
     }
@@ -1642,26 +1523,18 @@ private:
             return {};
         }
 
-        // the state is only valid for the same adapters, see launch_slot_with_task()
-        const auto task_loras = get_task_lora(task);
-        if (lora_all_alora(task_loras)) {
-            return {};
-        }
-
         auto infos = get_slot_infos();
         for (size_t i = 0; i < infos.size(); i++) {
             const server_slot & other = slots[i];
             infos[i].can_donate = other.is_processing()
                 && other.task->type == task.type
-                && can_share_task(*other.task)
-                && are_lora_equal(other.lora, task_loras);
+                && can_share_task(*other.task);
 
             const bool is_started = other.state != SLOT_STATE_IDLE && other.state != SLOT_STATE_WAIT_OTHER && other.state != SLOT_STATE_STARTED;
             infos[i].n_task_done = is_started ? other.prompt.n_tokens() : -1;
         }
 
-        // the cached tokens are kept only if the adapters do not change
-        const int32_t n_have = are_lora_equal(slot.lora, task_loras) ? slot.prompt.get_shareable_prefix(task.tokens, share_prompt_exact) : 0;
+        const int32_t n_have = slot.prompt.get_shareable_prefix(task.tokens, share_prompt_exact);
 
         return slot_sched.select_donor(infos, task, slot.id, n_have);
     }
@@ -1684,7 +1557,7 @@ private:
             const bool is_pending = same_task &&
                 (donor.state == SLOT_STATE_WAIT_OTHER || donor.state == SLOT_STATE_STARTED || donor.state == SLOT_STATE_PROCESSING_PROMPT);
 
-            const int32_t n_donor = same_task && are_lora_equal(donor.lora, slot.lora)
+            const int32_t n_donor = same_task
                 ? donor.prompt.get_shareable_prefix(slot.task->tokens, share_prompt_exact) : 0;
 
             const bool past_split = donor.state == SLOT_STATE_PROCESSING_PROMPT && donor.prompt.n_tokens() > slot.n_tokens_donor;
@@ -1746,9 +1619,7 @@ private:
 
         slot.prompt_save(*prompt_cache);
 
-        const auto lora = get_task_lora(task);
-
-        if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
+        if (!slot.prompt_load(*prompt_cache, task.tokens)) {
             slot.prompt_clear();
 
             // with a unified KV cache, the restore can fail because idle slots still hold the cells it needs
@@ -1758,7 +1629,7 @@ private:
 
                 SLT_INF(slot, "%s", "retrying prompt restore after clearing idle slots\n");
 
-                if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
+                if (!slot.prompt_load(*prompt_cache, task.tokens)) {
                     slot.prompt_clear();
                 }
             }
@@ -1801,89 +1672,7 @@ private:
         return res;
     }
 
-    std::vector<common_adapter_lora_info> construct_lora_list(const std::map<int, float> & config) const {
-        std::vector<common_adapter_lora_info> output = params_base.lora_adapters; // copy
-        for (size_t i = 0; i < output.size(); ++i) {
-            auto it = config.find(i);
-            if (it != config.end()) {
-                output[i].scale = it->second;
-            } else {
-                output[i].scale = 0.0f;
-            }
-        }
-        return output;
-    }
-
-    // per-request lora if given, otherwise the global config
-    std::vector<common_adapter_lora_info> get_task_lora(const server_task & task) const {
-        return task.params.lora.empty() ? params_base.lora_adapters : construct_lora_list(task.params.lora);
-    }
-
     bool launch_slot_with_task(server_slot & slot, server_task && task) {
-        auto task_loras = get_task_lora(task);
-
-        // the state can come from the prompt cache, so it is compared with its own lora config, not with the one of the last task
-        if (!are_lora_equal(task_loras, slot.prompt.lora)) {
-            // if lora has changed, check to see if the cache should be cleared
-            if (lora_should_clear_cache(slot.prompt.lora, task_loras)) {
-                SLT_TRC(slot, "clearing cache for lora change. %zu loras -> %zu loras\n", slot.prompt.lora.size(), task_loras.size());
-                slot.prompt.clear();
-            } else {
-                SLT_TRC(slot, "keeping cache for alora. %zu target loras\n", task_loras.size());
-            }
-        }
-        slot.lora = task_loras;
-
-        // if using alora, make sure it's only a single one requested and active
-        size_t alora_invocation_start = task.tokens.size();
-        if (lora_all_alora(slot.lora)) {
-            const auto & enabled_ids = lora_get_enabled_ids(slot.lora);
-            // TODO: This will error out if a user requests two aloras, but only
-            // provides the activation string for one. We could, instead search
-            // for all requested alora activation strings and then either keep
-            // only the last one, or reject if multiple are found.
-            if (enabled_ids.size() != 1) {
-                send_error(task, "Cannot run multiple aLoRAs in a single request", ERROR_TYPE_INVALID_REQUEST);
-                return false;
-            }
-            const auto & lora = slot.lora[enabled_ids[0]].ptr;
-
-            // get the pointer and count for the invocation tokens
-            const uint64_t      n_invocation_tokens = llama_adapter_get_alora_n_invocation_tokens(lora);
-            const llama_token * invocation_tokens   = llama_adapter_get_alora_invocation_tokens  (lora);
-
-            // scan backwards through the prompt tokens to find the last
-            // occurrence of the invocation sequence
-            int match_idx = static_cast<int>(n_invocation_tokens) - 1;
-            for (int i = task.tokens.size() - 1; i >= 0; --i) {
-                // the token in this position matches the next token to find in
-                // the invocation sequence
-                if (task.tokens[i] == invocation_tokens[match_idx]) {
-                    // if it's a full match, we've found the start
-                    if (match_idx == 0) {
-                        alora_invocation_start = i;
-                        break;
-                    }
-                    // otherwise, check the next token in the sequence
-                    --match_idx;
-                } else {
-                    // no match in this position, so start looking over again
-                    match_idx = static_cast<int>(n_invocation_tokens) - 1;
-                }
-            }
-
-            // if the activation string is not found, disable the alora
-            if (alora_invocation_start == task.tokens.size()) {
-                SLT_DBG(slot, "alora %zu requested, but not found. deactivating\n", enabled_ids[0]);
-                slot.lora[enabled_ids[0]].scale = 0.0f;
-            } else {
-                SLT_DBG(slot, "alora %zu activated starting at %zu\n", enabled_ids[0], alora_invocation_start);
-                slot.alora_invocation_start = alora_invocation_start;
-            }
-        }
-
-        slot.prompt.lora = slot.lora;
-
         slot.prompt.n_system = -1;
         slot.prompt.last_user_pos = task.params.message_spans.last_user_message_pos();
         for (const auto & span : task.params.message_spans.spans) {
@@ -2276,121 +2065,6 @@ private:
         queue_results.send(std::move(res));
     }
 
-    void send_embedding(const server_slot & slot, const common_batch & batch) {
-        auto res = std::make_unique<server_task_result_embd>();
-        res->id        = slot.task->id;
-        res->index     = slot.task->index;
-        res->n_tokens  = slot.task->n_tokens();
-        res->res_type  = slot.task->params.res_type;
-
-        const int n_embd_out = llama_model_n_embd_out(model_tgt);
-
-        std::vector<float> embd_res(n_embd_out, 0.0f);
-
-        const auto & pool = slot.task->pool;
-        if (!pool.groups.empty()) {
-            // join the spans of each group: mean weighted by n_tokens, or the first / last span for cls / last
-            const auto pooling = llama_pooling_type(slot.ctx_tgt);
-            std::vector<int32_t> n_span_tokens(LLAMA_MAX_POOL_SPANS + 1, 0);
-            for (const int32_t id : pool.span) {
-                n_span_tokens[id]++;
-            }
-            for (const auto & group : pool.groups) {
-                std::vector<float> sum(n_embd_out, 0.0f);
-                int32_t n_tokens = 0;
-                for (size_t k = 0; k < group.size(); k++) {
-                    const int32_t id = group[k];
-                    const float * embd = llama_get_embeddings_pool_span(slot.ctx_tgt, id);
-                    if (embd == nullptr) {
-                        send_error(slot, "failed to get the embeddings of a pool group", ERROR_TYPE_SERVER);
-                        return;
-                    }
-                    if (pooling == LLAMA_POOLING_TYPE_MEAN) {
-                        for (int j = 0; j < n_embd_out; j++) {
-                            sum[j] += embd[j] * n_span_tokens[id];
-                        }
-                        n_tokens += n_span_tokens[id];
-                    } else if ((pooling == LLAMA_POOLING_TYPE_CLS && k == 0) || (pooling == LLAMA_POOLING_TYPE_LAST && k + 1 == group.size())) {
-                        std::copy(embd, embd + n_embd_out, sum.begin());
-                    }
-                }
-                if (pooling == LLAMA_POOLING_TYPE_MEAN) {
-                    for (float & v : sum) {
-                        v /= n_tokens;
-                    }
-                }
-                common_embd_normalize(sum.data(), embd_res.data(), n_embd_out, slot.task->params.embd_normalize);
-                res->embedding.push_back(embd_res);
-            }
-            queue_results.send(std::move(res));
-            return;
-        }
-
-        for (int i = 0; i < batch.size(); ++i) {
-            if (!batch.tokens[i].output || batch.tokens[i].seq_id != slot.id) {
-                continue;
-            }
-
-            const float * embd = nullptr;
-            if (llama_pooling_type(slot.ctx_tgt) == LLAMA_POOLING_TYPE_NONE) {
-                embd = llama_get_embeddings_ith(slot.ctx_tgt, i);
-            } else {
-                embd = llama_get_embeddings_seq(slot.ctx_tgt, batch.tokens[i].seq_id);
-            }
-
-            if (embd == nullptr) {
-                SLT_ERR(slot, "failed to get embeddings, token = %d, seq_id = %d\n", batch.tokens[i].id, batch.tokens[i].seq_id);
-
-                res->embedding.push_back(std::vector<float>(n_embd_out, 0.0f));
-                continue;
-            }
-
-            // normalize only when there is pooling
-            if (llama_pooling_type(slot.ctx_tgt) != LLAMA_POOLING_TYPE_NONE) {
-                common_embd_normalize(embd, embd_res.data(), n_embd_out, slot.task->params.embd_normalize);
-                res->embedding.push_back(embd_res);
-                break;
-            }
-
-            res->embedding.emplace_back(embd, embd + n_embd_out);
-        }
-
-        SLT_DBG(slot, "%s", "sending embeddings\n");
-
-        queue_results.send(std::move(res));
-    }
-
-    void send_rerank(const server_slot & slot, const common_batch & batch) {
-        auto res = std::make_unique<server_task_result_rerank>();
-        res->id       = slot.task->id;
-        res->index    = slot.task->index;
-        res->n_tokens = slot.task->n_tokens();
-
-        for (int i = 0; i < batch.size(); ++i) {
-            if (!batch.tokens[i].output || batch.tokens[i].seq_id != slot.id) {
-                continue;
-            }
-
-            const float * embd = llama_get_embeddings_seq(ctx_tgt, batch.tokens[i].seq_id);
-            if (embd == NULL) {
-                embd = llama_get_embeddings_ith(ctx_tgt, i);
-            }
-
-            if (embd == NULL) {
-                SLT_ERR(slot, "failed to get embeddings, token = %d, seq_id = %d\n", batch.tokens[i].id, batch.tokens[i].seq_id);
-
-                res->score = -1e6;
-                continue;
-            }
-
-            res->score = embd[0];
-        }
-
-        SLT_DBG(slot, "sending rerank result, res.score = %f\n", res->score);
-
-        queue_results.send(std::move(res));
-    }
-
     //
     // Functions to process the task
     //
@@ -2756,13 +2430,10 @@ private:
 
         switch (task.type) {
             case SERVER_TASK_TYPE_COMPLETION:
-            case SERVER_TASK_TYPE_INFILL:
-            case SERVER_TASK_TYPE_EMBEDDING:
-            case SERVER_TASK_TYPE_RERANK:
                 {
                     const int id_task = task.id;
 
-                    const auto plan = slot_sched.select(get_slot_infos(), task, get_task_lora(task), prompt_cache.get());
+                    const auto plan = slot_sched.select(get_slot_infos(), task, prompt_cache.get());
 
                     server_slot * slot = plan.id_slot == -1 ? nullptr : get_slot_by_id(plan.id_slot);
 
@@ -3076,45 +2747,6 @@ private:
                     res->n_erased = n_erased;
                     queue_results.send(std::move(res));
                 } break;
-            case SERVER_TASK_TYPE_GET_LORA:
-                {
-                    // TODO @ngxson : make lora_adapters a dedicated member of server_context
-                    auto & loras = params_base.lora_adapters;
-                    auto res = std::make_unique<server_task_result_get_lora>();
-                    res->id = task.id;
-                    for (size_t i = 0; i < loras.size(); ++i) {
-                        auto & lora = loras[i];
-                        std::string alora_invocation_string = "";
-                        const uint64_t n_alora_tokens = llama_adapter_get_alora_n_invocation_tokens(lora.ptr);
-                        llama_tokens alora_invocation_tokens;
-                        if (n_alora_tokens) {
-                            const llama_token * alora_tokens = llama_adapter_get_alora_invocation_tokens(lora.ptr);
-                            for (uint64_t j = 0; j < n_alora_tokens; ++j) {
-                                alora_invocation_string += common_token_to_piece(vocab, alora_tokens[j]);
-                                alora_invocation_tokens.push_back(alora_tokens[j]);
-                            }
-                        }
-                        res->loras.push_back(server_task_result_get_lora::lora{
-                            lora,
-                            alora_invocation_string,
-                            alora_invocation_tokens,
-                        });
-                    }
-                    queue_results.send(std::move(res));
-                } break;
-            case SERVER_TASK_TYPE_SET_LORA:
-                {
-                    auto new_loras = construct_lora_list(task.set_lora);
-                    // logging
-                    for (size_t i = 0; i < new_loras.size(); ++i) {
-                        SRV_TRC("set lora adapter idx=%zu scale=%f\n", i, new_loras[i].scale);
-                    }
-                    // TODO @ngxson : make lora_adapters a dedicated member of server_context
-                    params_base.lora_adapters = new_loras;
-                    auto res = std::make_unique<server_task_result_apply_lora>();
-                    res->id = task.id;
-                    queue_results.send(std::move(res));
-                } break;
         }
 
         return true;
@@ -3245,25 +2877,6 @@ private:
         }
 
         GGML_ASSERT(batch.slot_batched || batch.size() == 0);
-
-        if (batch.slot_batched) {
-            auto & slot_batched      = batch.slot_batched;
-            auto & alora_scale       = batch.alora_scale;
-            auto & alora_disabled_id = batch.alora_disabled_id;
-
-            // TODO @ngxson : alora handling is too messy, need to refactor it to be more clear and maintainable
-            // apply lora, only need to do it once per batch
-            common_set_adapter_lora(ctx_tgt, slot_batched->lora);
-
-            // if the lora is temporarily disabled for an alora, re-enable it
-            // for next time
-            if (alora_scale > 0.0f) {
-                SRV_DBG("re-enabling alora with scale %f\n", alora_scale);
-                slot_batched->lora[alora_disabled_id].scale = alora_scale;
-            }
-
-            llama_set_embeddings(ctx_tgt, slot_batched->need_embd());
-        }
 
         int32_t off_next = 0;
         int32_t n_batch = llama_n_batch(ctx_tgt);
@@ -3524,9 +3137,6 @@ private:
         int32_t n_batch  = llama_n_batch(ctx_tgt);
         int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
 
-        auto & alora_scale       = batch.alora_scale;
-        auto & alora_disabled_id = batch.alora_disabled_id;
-
         // next, batch any pending prompts without exceeding n_batch
         if (params_base.cont_batching || batch.size() == 0) {
             bool add_ok = true; // false means the batch is full, skip remaining slots
@@ -3563,7 +3173,7 @@ private:
                     // the recomputed tokens are not counted as prompt tokens again, they must not change the prompt timings and metrics
                     while (slot.prompt.n_tokens() < (int32_t) slot.preempt_tokens.size() && batch.size() < n_batch) {
                         const llama_token cur_tok = slot.preempt_tokens[slot.prompt.n_tokens()];
-                        add_ok &= batch.add(slot.id, cur_tok, slot.prompt.tokens.pos_next(), slot.need_embd(), /* is_prompt = */ false);
+                        add_ok &= batch.add(slot.id, cur_tok, slot.prompt.tokens.pos_next(), false, /* is_prompt = */ false);
                         slot.prompt.tokens.push_back(cur_tok);
                     }
 
@@ -3623,56 +3233,26 @@ private:
                             return;
                         }
 
-                        if (!slot.can_split()) {
-                            if (slot.task->n_tokens() > n_ubatch) {
-                                send_error(slot,
-                                           string_format(
-                                               "input (%d tokens) is too large to process. increase the physical batch "
-                                               "size (current batch size: %d)",
-                                               slot.task->n_tokens(), n_ubatch),
-                                           ERROR_TYPE_INVALID_REQUEST);
-                                slot.release();
-                                return;
+                        if (slot.task->n_tokens() >= slot.n_ctx) {
+                            send_error(slot,
+                                       string_format("request (%d tokens) exceeds the available context size (%d "
+                                                     "tokens), try increasing it",
+                                                     slot.task->n_tokens(), slot.n_ctx),
+                                       ERROR_TYPE_EXCEED_CONTEXT_SIZE);
+                            slot.release();
+                            return;
+                        }
+
+                        if (slot.task->params.cache_prompt) {
+                            // reuse any previously computed tokens that are common with the new prompt
+                            n_past = slot.prompt.tokens.get_common_prefix(input_tokens);
+
+                            // the children start from the shared prefix, do not go past it
+                            if (slot.task->n_tokens_shared > 0) {
+                                n_past = std::min(n_past, slot.task->n_tokens_shared);
                             }
 
-                            if (slot.task->n_tokens() > slot.n_ctx) {
-                                send_error(
-                                    slot,
-                                    string_format(
-                                        "input (%d tokens) is larger than the max context size (%d tokens). skipping",
-                                        slot.task->n_tokens(), slot.n_ctx),
-                                    ERROR_TYPE_EXCEED_CONTEXT_SIZE);
-                                slot.release();
-                                return;
-                            }
-                        } else {
-                            if (slot.task->n_tokens() >= slot.n_ctx) {
-                                send_error(slot,
-                                           string_format("request (%d tokens) exceeds the available context size (%d "
-                                                         "tokens), try increasing it",
-                                                         slot.task->n_tokens(), slot.n_ctx),
-                                           ERROR_TYPE_EXCEED_CONTEXT_SIZE);
-                                slot.release();
-                                return;
-                            }
-
-                            // an encoder-decoder model processes the prompt again, so its media chunks go to the encoder again
-                            if (slot.task->params.cache_prompt && !slot.task->is_stateless() && !is_enc_dec) {
-                                // reuse any previously computed tokens that are common with the new prompt
-                                n_past = slot.prompt.tokens.get_common_prefix(input_tokens);
-
-                                // the children start from the shared prefix, do not go past it
-                                if (slot.task->n_tokens_shared > 0) {
-                                    n_past = std::min(n_past, slot.task->n_tokens_shared);
-                                }
-
-                                // if there is an alora invoked, don't cache after the invocation start
-                                if (slot.alora_invocation_start > 0) {
-                                    SLT_DBG(slot, "only caching to alora invocation start (n_past = %d, alora_invocation_start = %d)\n", n_past, slot.alora_invocation_start);
-                                    n_past = std::min(n_past, slot.alora_invocation_start - 1);
-                                }
-
-                                const auto n_cache_reuse = slot.task->params.n_cache_reuse;
+                            const auto n_cache_reuse = slot.task->params.n_cache_reuse;
 
                                 // a shared cell cannot be shifted, it would move for the other slot too
                                 const bool can_cache_reuse =
@@ -3832,7 +3412,6 @@ private:
                                     }
                                 }
                             }
-                        }
 
                         // [TAG_PROMPT_LOGITS]
                         if (n_past == slot.task->n_tokens() && n_past > 0) {
@@ -3859,15 +3438,6 @@ private:
                             }
                         }
                     } // end of SLOT_STATE_STARTED
-
-                    if (!slot.can_split()) {
-                        // cannot fit the prompt in the current batch - will try next iter
-                        // with non-causal attention the whole batch must fit in one ubatch, see llama_decode
-                        const int32_t n_batch_max = llama_get_causal_attn(ctx_tgt) ? n_batch : std::min(n_batch, n_ubatch);
-                        if (batch.size() + slot.task->n_tokens() > n_batch_max) {
-                            return;
-                        }
-                    }
 
                     // note: the prompt timing is advanced in post_decode(), so it does not cover
                     //       the tokens added to the batch below
@@ -3900,20 +3470,6 @@ private:
                                 wait_shared = true;
                             }
                         }
-                    }
-
-                    // If using an alora, there may be uncached tokens that come
-                    // before the invocation sequence. When this happens, the
-                    // tokens before the invocation sequence need to be
-                    // processed without the adapter in a separate batch, then
-                    // the adapter needs to be enabled for the remaining tokens.
-                    if (lora_all_alora(slot.lora) && slot.alora_invocation_start - 1 > slot.prompt.n_tokens()) {
-                        SLT_DBG(slot, "processing pre-alora tokens without the adapter (n_tokens = %d, alora_invocation_start = %d)\n", slot.prompt.n_tokens(), slot.alora_invocation_start);
-                        const auto & enabled_loras = lora_get_enabled_ids(slot.lora);
-                        GGML_ASSERT(enabled_loras.size() == 1);
-                        alora_scale = slot.lora[enabled_loras[0]].scale;
-                        slot.lora[enabled_loras[0]].scale = 0.0f;
-                        alora_disabled_id = enabled_loras[0];
                     }
 
                     bool do_checkpoint = params_base.n_ctx_checkpoints > 0;
@@ -3952,23 +3508,11 @@ private:
                             break;
                         }
 
-                        // if this is an alora request with pre-invocation
-                        // tokens that are not cached, we need to stop filling
-                        // this batch at those pre-invocation tokens.
-                        if (alora_scale > 0 && slot.prompt.n_tokens() == slot.alora_invocation_start - 1) {
-                            SLT_DBG(slot, "stop prompt batch filling at (n_tokens = %d, alora_invocation_start = %d)\n", slot.prompt.n_tokens(), slot.alora_invocation_start);
-                            break;
-                        }
-
-                        // embedding requires all tokens in the batch to be output;
-                        // MTP also wants logits at every prompt position so the
-                        // streaming hook can mirror t_h_nextn into ctx_dft.
                         add_ok &= batch.add(slot.id,
                             cur_tok,
                             /* pos       = */ slot.prompt.tokens.pos_next(),
-                            /* output    = */ slot.need_embd(),
+                            /* output    = */ false,
                             /* is_prompt = */ true);
-                        slot.set_batch_span(batch, slot.prompt.n_tokens());
                         slot.prompt.tokens.push_back(cur_tok);
 
                         // break at the last user message, or at user messages at least min step past the last checkpoint
@@ -4152,15 +3696,6 @@ private:
             n_empty_consecutive = 0;
         }
 
-        // TODO @ngxson : dft model may have different n_embd than the tgt model, so we check & reject if that's the case
-        // this case is not currently used by any models, but may need to be supported in the future
-        if (spec && batch.has_embd()) {
-            if (llama_model_n_embd_inp(model_dft) != llama_model_n_embd_inp(model_tgt)) {
-                SRV_ERR("%s", "unsupported batch.has_embd + spec case\n");
-                throw std::runtime_error("unsupported batch.has_embd + spec case");
-            }
-        }
-
         bool has_output = false;
         for (int i = off; i < off + batch.view.size(); ++i) {
             has_output |= batch.tokens[i].output;
@@ -4321,21 +3856,6 @@ private:
             }
 
             if (slot.state == SLOT_STATE_DONE_PROMPT) {
-                if (slot.task->type == SERVER_TASK_TYPE_EMBEDDING) {
-                    // prompt evaluated for embedding
-                    send_embedding(slot, batch.view);
-                    slot.release();
-                    slot.i_batch = -1;
-                    return;
-                }
-
-                if (slot.task->type == SERVER_TASK_TYPE_RERANK) {
-                    send_rerank(slot, batch.view);
-                    slot.release();
-                    slot.i_batch = -1;
-                    return;
-                }
-
                 GGML_ASSERT(slot.task->need_sampling());
 
                 // prompt evaluated for next-token prediction
@@ -4740,19 +4260,12 @@ server_context_meta server_context::get_meta() const {
         /* model_path              */ impl->params_base.model.path,
         /* slot_n_ctx              */ impl->n_ctx_slot(),
         /* n_ubatch                */ (int) llama_n_ubatch(impl->ctx_tgt),
-        /* pooling_type            */ llama_pooling_type(impl->ctx_tgt),
 
         /* chat_params             */ impl->chat_params,
         /* chat_template_caps      */ common_chat_templates_get_caps(impl->chat_params.tmpls.get()),
 
         /* bos_token_str           */ bos_token_str,
         /* eos_token_str           */ eos_token_str,
-        /* fim_pre_token           */ llama_vocab_fim_pre(impl->vocab),
-        /* fim_sub_token           */ llama_vocab_fim_suf(impl->vocab),
-        /* fim_mid_token           */ llama_vocab_fim_mid(impl->vocab),
-        /* fim_pad_token           */ llama_vocab_fim_pad(impl->vocab),
-        /* fim_rep_token           */ llama_vocab_fim_rep(impl->vocab),
-        /* fim_sep_token           */ llama_vocab_fim_sep(impl->vocab),
 
         /* logit_bias_eog          */ impl->params_base.sampling.logit_bias_eog,
 
@@ -4768,7 +4281,7 @@ server_context_meta server_context::get_meta() const {
 
 // generator-like API for HTTP response generation
 // may have bypass_sleep = true if the task does not use ctx_server
-struct server_res_generator : server_res_spipe {
+struct server_res_generator : server_http_res {
     server_response_reader rd;
     server_queue * queue_awake = nullptr; // set while this response keeps the server awake
     server_res_generator(server_queue & queue_tasks, server_response & queue_results, int sleep_idle_seconds, bool bypass_sleep = false)
@@ -4805,14 +4318,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             const json & data,
             task_response_type res_type,
             const common_chat_session & chat_session) {
-    GGML_ASSERT(type == SERVER_TASK_TYPE_COMPLETION || type == SERVER_TASK_TYPE_INFILL);
+    GGML_ASSERT(type == SERVER_TASK_TYPE_COMPLETION);
 
     auto res = create_response();
     auto completion_id = gen_chatcmplid();
     auto & rd = res->rd;
     auto & params = this->params;
-
-    res->set_req(&req); // will also set spipe if needed
 
     int32_t sse_ping_interval = params.sse_ping_interval;
 
@@ -4957,7 +4468,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         }
         res->status = 200;
         res->content_type = "text/event-stream";
-        res->set_next([res_this = res.get(), res_type, sse_ping_interval](std::string & output) -> bool {
+        res->next = [res_this = res.get(), res_type, sse_ping_interval, should_stop = req.should_stop](std::string & output) -> bool {
             static auto format_error = [](task_response_type res_type, const json & res_json) {
                 if (res_type == TASK_RESPONSE_TYPE_ANTHROPIC) {
                     return format_anthropic_sse({
@@ -4969,8 +4480,8 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                 }
             };
 
-            auto effective_should_stop = [&res_this]() {
-                return res_this->should_stop();
+            auto effective_should_stop = [&should_stop]() {
+                return should_stop();
             };
 
             try {
@@ -5062,7 +4573,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                 // terminate on exception
                 return false;
             }
-        });
+        };
     }
 
     return res;
@@ -5364,82 +4875,6 @@ void server_routes::init_routes() {
         return res;
     };
 
-    this->post_infill = [this](const server_http_req & req) {
-        auto res = create_response();
-        // check model compatibility
-        std::string err;
-        if (llama_vocab_fim_pre(ctx_server.vocab) == LLAMA_TOKEN_NULL) {
-            err += "prefix token is missing. ";
-        }
-        if (llama_vocab_fim_suf(ctx_server.vocab) == LLAMA_TOKEN_NULL) {
-            err += "suffix token is missing. ";
-        }
-        if (llama_vocab_fim_mid(ctx_server.vocab) == LLAMA_TOKEN_NULL) {
-            err += "middle token is missing. ";
-        }
-        if (!err.empty()) {
-            res->error(format_error_response(string_format("Infill is not supported by this model: %s", err.c_str()), ERROR_TYPE_NOT_SUPPORTED));
-            return res;
-        }
-
-        // validate input
-        json data = json::parse(req.body);
-        if (data.contains("prompt") && !data.at("prompt").is_string()) {
-            // prompt is optional
-            res->error(format_error_response("\"prompt\" must be a string", ERROR_TYPE_INVALID_REQUEST));
-        }
-
-        if (!data.contains("input_prefix")) {
-            res->error(format_error_response("\"input_prefix\" is required", ERROR_TYPE_INVALID_REQUEST));
-        }
-
-        if (!data.contains("input_suffix")) {
-            res->error(format_error_response("\"input_suffix\" is required", ERROR_TYPE_INVALID_REQUEST));
-        }
-
-        if (data.contains("input_extra") && !data.at("input_extra").is_array()) {
-            // input_extra is optional
-            res->error(format_error_response("\"input_extra\" must be an array of {\"filename\": string, \"text\": string}", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-
-        json input_extra = json_value(data, "input_extra", json::array());
-        for (const auto & chunk : input_extra) {
-            // { "text": string, "filename": string }
-            if (!chunk.contains("text") || !chunk.at("text").is_string()) {
-                res->error(format_error_response("extra_context chunk must contain a \"text\" field with a string value", ERROR_TYPE_INVALID_REQUEST));
-                return res;
-            }
-            // filename is optional
-            if (chunk.contains("filename") && !chunk.at("filename").is_string()) {
-                res->error(format_error_response("extra_context chunk's \"filename\" field must be a string", ERROR_TYPE_INVALID_REQUEST));
-                return res;
-            }
-        }
-        data["input_extra"] = input_extra; // default to empty array if it's not exist
-
-        std::string prompt = json_value(data, "prompt", std::string());
-        std::vector<server_tokens> tokenized_prompts = tokenize_input_prompts(ctx_server.vocab, prompt, false, true);
-        SRV_DBG("creating infill tasks, n_prompts = %d\n", (int) tokenized_prompts.size());
-        data["prompt"] = format_prompt_infill(
-            ctx_server.vocab,
-            data.at("input_prefix"),
-            data.at("input_suffix"),
-            data.at("input_extra"),
-            params.n_batch,
-            params.n_predict,
-            meta->slot_n_ctx,
-            params.spm_infill,
-            tokenized_prompts[0].get_tokens()
-        );
-
-        return handle_completions_impl(
-            req,
-            SERVER_TASK_TYPE_INFILL,
-            data,
-            TASK_RESPONSE_TYPE_NONE);
-    };
-
     this->post_completions = [this](const server_http_req & req) {
         auto res = create_response();
         const json body = json::parse(req.body);
@@ -5644,80 +5079,6 @@ void server_routes::init_routes() {
         res->ok(json{{"content", std::move(content)}});
         return res;
     };
-
-    this->post_embeddings = [this](const server_http_req & req) {
-        return handle_embeddings_impl(req, TASK_RESPONSE_TYPE_NONE);
-    };
-
-    this->post_embeddings_oai = [this](const server_http_req & req) {
-        return handle_embeddings_impl(req, TASK_RESPONSE_TYPE_OAI_EMBD);
-    };
-
-    this->post_rerank = [this](const server_http_req & req) {
-        return handle_rerank_impl(req);
-    };
-
-    this->get_lora_adapters = [this](const server_http_req & req) {
-        auto res = create_response();
-
-        auto & rd = res->rd;
-        {
-            server_task task(SERVER_TASK_TYPE_GET_LORA);
-            task.id = rd.get_new_id();
-            rd.post_task(std::move(task));
-        }
-
-        // get the result
-        auto result = rd.next(req.should_stop);
-        if (!result) {
-            // connection was closed
-            GGML_ASSERT(req.should_stop());
-            return res;
-        }
-
-        if (result->is_error()) {
-            res->error(result->to_json());
-            return res;
-        }
-
-        GGML_ASSERT(dynamic_cast<server_task_result_get_lora*>(result.get()) != nullptr);
-        res->ok(result->to_json());
-        return res;
-    };
-
-    this->post_lora_adapters = [this](const server_http_req & req) {
-        auto res = create_response();
-        const json body = json::parse(req.body);
-        if (!body.is_array()) {
-            res->error(format_error_response("Request body must be an array", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-
-        auto & rd = res->rd;
-        {
-            server_task task(SERVER_TASK_TYPE_SET_LORA);
-            task.id = rd.get_new_id();
-            task.set_lora = parse_lora_request(body);
-            rd.post_task(std::move(task));
-        }
-
-        // get the result
-        auto result = rd.next(req.should_stop);
-        if (!result) {
-            // connection was closed
-            GGML_ASSERT(req.should_stop());
-            return res;
-        }
-
-        if (result->is_error()) {
-            res->error(result->to_json());
-            return res;
-        }
-
-        GGML_ASSERT(dynamic_cast<server_task_result_apply_lora*>(result.get()) != nullptr);
-        res->ok(result->to_json());
-        return res;
-    };
 }
 
 std::unique_ptr<server_res_generator> server_routes::handle_slots_save(const server_http_req & req, int id_slot) {
@@ -5817,294 +5178,6 @@ std::unique_ptr<server_res_generator> server_routes::handle_slots_erase(const se
 
     GGML_ASSERT(dynamic_cast<server_task_result_slot_erase*>(result.get()) != nullptr);
     res->ok(result->to_json());
-    return res;
-}
-
-std::unique_ptr<server_res_generator> server_routes::handle_embeddings_impl(const server_http_req & req, task_response_type res_type) {
-    auto res = create_response();
-    if (!params.embedding) {
-        res->error(format_error_response("This server does not support embeddings. Start it with `--embeddings`", ERROR_TYPE_NOT_SUPPORTED));
-        return res;
-    }
-
-    if (res_type != TASK_RESPONSE_TYPE_NONE && meta->pooling_type == LLAMA_POOLING_TYPE_NONE) {
-        res->error(format_error_response("Pooling type 'none' is not OAI compatible. Please use a different pooling type", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-
-    // RANK pooling yields n_cls_out scores per sequence, not an n_embd_out embedding
-    if (meta->pooling_type == LLAMA_POOLING_TYPE_RANK) {
-        res->error(format_error_response("Pooling type 'rank' does not produce embeddings. Please use the /rerank endpoint instead", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-
-    const json body = json::parse(req.body);
-
-    // for the shape of input/content, see tokenize_input_prompts()
-    json prompt;
-    if (body.count("input") != 0) {
-        prompt = body.at("input");
-    } else if (body.contains("content")) {
-        res_type = TASK_RESPONSE_TYPE_NONE; // "content" field is not OAI compatible
-        prompt = body.at("content");
-    } else {
-        res->error(format_error_response("\"input\" or \"content\" must be provided", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-
-    bool use_base64 = false;
-    if (body.count("encoding_format") != 0) {
-        const std::string & format = body.at("encoding_format");
-        if (format == "base64") {
-            use_base64 = true;
-        } else if (format != "float") {
-            res->error(format_error_response("The format to return the embeddings in. Can be either float or base64", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-    }
-
-    auto tokenize_entry = [&](const json & p) {
-        if (p.is_object() && p.contains("content")) {
-            return tokenize_oai_content_array(ctx_server.vocab, p.at("content"), true, true);
-        }
-        return tokenize_input_subprompt(ctx_server.vocab, p, true, true);
-    };
-
-    // dispatch to the appropriate tokenizer based on the shape of the input
-    std::vector<server_tokens> tokenized_prompts;
-    if (prompt.is_array() && !json_is_array_and_contains_numbers(prompt)) {
-        for (const auto & p : prompt) {
-            tokenized_prompts.push_back(tokenize_entry(p));
-        }
-    } else {
-        tokenized_prompts.push_back(tokenize_entry(prompt));
-    }
-    if (tokenized_prompts.empty()) {
-        res->error(format_error_response("\"input\" must not be empty", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-
-    for (const auto & tokens : tokenized_prompts) {
-        // this check is necessary for models that do not add BOS token to the input
-        if (tokens.empty()) {
-            res->error(format_error_response("Input content cannot be empty", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-    }
-
-    // one output per group of token ranges, pooled with the pooling type of the server
-    std::vector<int32_t> pool_span;
-    std::vector<std::vector<int32_t>> pool_groups;
-    if (body.contains("pool_groups")) {
-        if (res_type != TASK_RESPONSE_TYPE_NONE) {
-            res->error(format_error_response("\"pool_groups\" is only supported by the /embedding endpoint", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-        if (meta->pooling_type != LLAMA_POOLING_TYPE_MEAN && meta->pooling_type != LLAMA_POOLING_TYPE_CLS && meta->pooling_type != LLAMA_POOLING_TYPE_LAST) {
-            res->error(format_error_response("\"pool_groups\" needs the server to be started with --pooling mean, cls or last", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-        if (tokenized_prompts.size() != 1) {
-            res->error(format_error_response("\"pool_groups\" needs exactly one text input", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-        const std::string unit = json_value(body, "pool_unit", std::string("token"));
-        if (unit != "token" && unit != "byte") {
-            res->error(format_error_response("\"pool_unit\" must be \"token\" or \"byte\"", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-        if (unit == "byte" && !prompt.is_string()) {
-            res->error(format_error_response("\"pool_unit\": \"byte\" needs the input to be a string", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-        try {
-            const llama_tokens tokens = tokenized_prompts[0].get_text_tokens();
-            std::vector<size_t> byte_offsets;
-            if (unit == "byte") {
-                byte_offsets = tokens_byte_offsets(ctx_server.vocab, tokens, prompt.get<std::string>());
-            }
-            parse_pool_groups(body.at("pool_groups"), tokens.size(), unit == "byte" ? &byte_offsets : nullptr, LLAMA_MAX_POOL_SPANS, pool_span, pool_groups);
-        } catch (const std::invalid_argument & e) {
-            res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-    }
-
-    int embd_normalize = params.embd_normalize;
-    if (body.count("embd_normalize") != 0) {
-        embd_normalize = body.at("embd_normalize").get<int>();
-        if (meta->pooling_type == LLAMA_POOLING_TYPE_NONE) {
-            SRV_DBG("embd_normalize is not supported by pooling type %d, ignoring it\n", meta->pooling_type);
-        }
-    }
-
-    // create and queue the task
-    json responses = json::array();
-    auto & rd = res->rd;
-    {
-        std::vector<server_task> tasks;
-        for (size_t i = 0; i < tokenized_prompts.size(); i++) {
-            server_task task = server_task(SERVER_TASK_TYPE_EMBEDDING);
-
-            task.id     = rd.get_new_id();
-            task.tokens = std::move(tokenized_prompts[i]);
-
-            // OAI-compat
-            task.params.res_type = res_type;
-            task.params.embd_normalize = embd_normalize;
-            task.pool.span   = pool_span;
-            task.pool.groups = pool_groups;
-
-            tasks.push_back(std::move(task));
-        }
-        rd.post_tasks(std::move(tasks));
-    }
-
-    // wait for the results
-    auto all_results = rd.wait_for_all(req.should_stop);
-
-    // collect results
-    if (all_results.is_terminated) {
-        return res; // connection is closed
-    } else if (all_results.error) {
-        res->error(all_results.error->to_json());
-        return res;
-    } else {
-        for (auto & res : all_results.results) {
-            GGML_ASSERT(dynamic_cast<server_task_result_embd*>(res.get()) != nullptr);
-            responses.push_back(res->to_json());
-        }
-    }
-
-    // write JSON response
-    json root = res_type == TASK_RESPONSE_TYPE_OAI_EMBD
-        ? format_embeddings_response_oaicompat(body, meta->model_name, responses, use_base64)
-        : json(responses);
-    res->ok(root);
-    return res;
-}
-
-std::unique_ptr<server_res_generator> server_routes::handle_rerank_impl(const server_http_req & req) {
-    auto res = create_response();
-    if (!params.embedding || params.pooling_type != LLAMA_POOLING_TYPE_RANK) {
-        res->error(format_error_response("This server does not support reranking. Start it with `--reranking`", ERROR_TYPE_NOT_SUPPORTED));
-        return res;
-    }
-
-    const json body = json::parse(req.body);
-
-    // if true, use TEI API format, otherwise use Jina API format
-    // Jina: https://jina.ai/reranker/
-    // TEI: https://huggingface.github.io/text-embeddings-inference/#/Text%20Embeddings%20Inference/rerank
-    bool is_tei_format = body.contains("texts");
-
-    auto parse_item = [&](const json & item, std::string & out_text) {
-        if (item.is_string()) {
-            out_text = item.get<std::string>();
-            return;
-        }
-        if (!item.is_object()) {
-            throw std::invalid_argument("rerank input must be a string or an object");
-        }
-        if (item.contains("image") || item.contains("video") || item.contains("fps") || item.contains("max_frames")) {
-            throw std::invalid_argument("multimodal rerank input is not supported");
-        }
-        json text = item.value("text", json());
-        if (text.is_string()) {
-            out_text += text.get<std::string>();
-        } else if (text.is_array()) {
-            for (const auto & t : text) {
-                if (!t.is_string()) {
-                    throw std::invalid_argument("\"text\" array elements must be strings");
-                }
-                out_text += t.get<std::string>();
-            }
-        } else if (!text.is_null()) {
-            throw std::invalid_argument("\"text\" must be a string or an array of strings");
-        }
-    };
-
-    // Parse query
-    std::string query_str;
-    if (body.count("query") == 1) {
-        try {
-            parse_item(body.at("query"), query_str);
-        } catch (const std::invalid_argument & e) {
-            res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-    } else {
-        res->error(format_error_response("\"query\" must be provided", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-
-    // Resolve Jina/TEI format ambiguity
-    json documents_json = json_value(body, "documents",
-        json_value(body, "texts", json::array()));
-    if (!documents_json.is_array() || documents_json.empty()) {
-        res->error(format_error_response("\"documents\" must be a non-empty array of strings or objects", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-
-    // Parse documents
-    std::vector<std::string> documents(documents_json.size());
-    for (size_t i = 0; i < documents_json.size(); i++) {
-        try {
-            parse_item(documents_json[i], documents[i]);
-        } catch (const std::invalid_argument & e) {
-            res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-    }
-
-    int top_n = json_value(body, "top_n", (int)documents.size());
-    if (top_n < 0) {
-        res->error(format_error_response("\"top_n\" must be >= 0", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-
-    // create and queue the task
-    json responses = json::array();
-    auto & rd = res->rd;
-    {
-        std::vector<server_task> tasks;
-        tasks.reserve(documents.size());
-        for (size_t i = 0; i < documents.size(); i++) {
-            auto tmp = format_prompt_rerank(ctx_server.model_tgt, ctx_server.vocab, query_str, documents[i]);
-            server_task task = server_task(SERVER_TASK_TYPE_RERANK);
-            task.id     = rd.get_new_id();
-            task.tokens = std::move(tmp);
-            tasks.push_back(std::move(task));
-        }
-        rd.post_tasks(std::move(tasks));
-    }
-
-    // wait for the results
-    auto all_results = rd.wait_for_all(req.should_stop);
-
-    // collect results
-    if (all_results.is_terminated) {
-        return res; // connection is closed
-    } else if (all_results.error) {
-        res->error(all_results.error->to_json());
-        return res;
-    } else {
-        for (auto & res : all_results.results) {
-            GGML_ASSERT(dynamic_cast<server_task_result_rerank*>(res.get()) != nullptr);
-            responses.push_back(res->to_json());
-        }
-    }
-
-    // write JSON response
-    json root = format_response_rerank(
-        body,
-        meta->model_name,
-        responses,
-        is_tei_format,
-        documents,
-        top_n);
-
-    res->ok(root);
     return res;
 }
 

@@ -3,7 +3,6 @@
 #include "llama-arch.h"
 #include "llama-batch.h"
 #include "llama-hparams.h"
-#include "llama-adapter.h"
 #include "llama-ext.h"
 
 #include <cstdint>
@@ -674,8 +673,6 @@ struct llm_graph_params {
     ggml_backend_sched_t sched;
     ggml_backend_t backend_cpu;
 
-    const llama_adapter_cvec     * cvec;
-    const llama_adapter_loras    * loras;
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;
     const llama_moe_cache        * moe_cache;
@@ -710,10 +707,8 @@ struct llm_graph_params {
     llm_graph_result * res;
 
     // an encoder graph always returns its logits
-    // an adapter can change the output layer, then the logits cannot be computed on demand
     bool needs_raw_logits() const {
-        return gtype == LLM_GRAPH_TYPE_ENCODER || llm_graph_needs_raw_logits(ubatch, samplers) ||
-            (cparams.logits_on_demand && loras && !loras->empty());
+        return gtype == LLM_GRAPH_TYPE_ENCODER || llm_graph_needs_raw_logits(ubatch, samplers);
     }
 
     // return true if the "other" params would result in a graph with the same topology as with the current params
@@ -795,8 +790,6 @@ struct llm_graph_params {
             h_nextn_src   == other.h_nextn_src   &&
             model == other.model &&
             gtype == other.gtype &&
-            cvec  == other.cvec  &&
-            loras == other.loras &&
             cross == other.cross;
     }
 };
@@ -971,8 +964,6 @@ struct llm_graph_context {
 
     ggml_backend_t backend_cpu; // TODO: needed by build_attn_mha, figure out a way to remove?
 
-    const llama_adapter_cvec     * cvec;
-    const llama_adapter_loras    * loras;
     const llama_memory_context_i * mctx;
     const llama_cross            * cross;
     const llama_moe_cache        * moe_cache;
@@ -1013,10 +1004,6 @@ struct llm_graph_context {
     // common
     //
 
-    ggml_tensor * build_cvec(
-             ggml_tensor * cur,
-                     int   il) const;
-
     // apply the activation-side transform of a Hadamard-folded weight, if any
     ggml_tensor * build_hadamard_input(
               ggml_tensor * w,
@@ -1034,14 +1021,14 @@ struct llm_graph_context {
     ggml_tensor * build_add_act(ggml_tensor * a, ggml_tensor * b) const;
     ggml_tensor * build_mul_act(ggml_tensor * a, ggml_tensor * b) const;
 
-    // do mat_mul, while optionally apply lora and the weight scale
-    ggml_tensor * build_lora_mm(
+    // do mat_mul, while optionally applying Hadamard transform and weight/input scales
+    ggml_tensor * build_mm(
               ggml_tensor * w,
               ggml_tensor * cur) const;
 
-    // do mat_mul_id, while optionally apply lora and the weight scale
+    // do mat_mul_id, while optionally applying Hadamard transform, scales, and MoE cache lookup
     // if slots is set, the experts are selected by slots instead of ids, from the MoE cache of layer il if cached (see llama_moe_cache::build_lookup)
-    ggml_tensor * build_lora_mm_id(
+    ggml_tensor * build_mm_id(
               ggml_tensor * w,   // ggml_tensor * as
               ggml_tensor * cur, // ggml_tensor * b
               ggml_tensor * ids,

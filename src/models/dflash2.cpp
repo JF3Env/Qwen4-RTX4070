@@ -288,7 +288,7 @@ static void build_dflash2_selector(llm_graph_context & g, const llama_model & mo
         ggml_tensor * flat_ids = ggml_reshape_1d(ctx0, candidates, top_k * n_tokens);
         candidates = ggml_reshape_2d(ctx0, ggml_get_rows(ctx0, map_rows, flat_ids), top_k, n_tokens);
     }
-    ggml_tensor * gate = g.build_lora_mm(model.dflash_selector_hidden, res->t_embd);
+    ggml_tensor * gate = g.build_mm(model.dflash_selector_hidden, res->t_embd);
 
     const bool has_softcap = hparams.dflash_softcap_post && hparams.f_final_logit_softcapping > 0.0f;
     if (g.cparams.fused_dflash2_selector && !has_softcap) {
@@ -440,14 +440,14 @@ ggml_tensor * llama_model_dflash::graph::build_inject() {
     cb(inp_target, "inp_target_features", -1);
     res->add_input(std::move(inp));
 
-    ggml_tensor * inp_g = build_norm(build_lora_mm(model.fc, inp_target), model.output_norm_enc, nullptr, LLM_NORM_RMS, -1);
+    ggml_tensor * inp_g = build_norm(build_mm(model.fc, inp_target), model.output_norm_enc, nullptr, LLM_NORM_RMS, -1);
     cb(inp_g, "inp_g_embeddings", -1);
 
     for (int il = 0; il < n_layer; ++il) {
         const auto & layer = model.layers[il];
 
-        ggml_tensor * Kcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wk, inp_g), n_embd_head, n_head_kv, n_tokens);
-        ggml_tensor * Vcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wv, inp_g), n_embd_head, n_head_kv, n_tokens);
+        ggml_tensor * Kcur = ggml_reshape_3d(ctx0, build_mm(layer.wk, inp_g), n_embd_head, n_head_kv, n_tokens);
+        ggml_tensor * Vcur = ggml_reshape_3d(ctx0, build_mm(layer.wv, inp_g), n_embd_head, n_head_kv, n_tokens);
 
         if (layer.attn_k_norm) {
             Kcur = build_norm(Kcur, layer.attn_k_norm, nullptr, LLM_NORM_RMS, il);
@@ -490,13 +490,13 @@ ggml_tensor * llama_model_dflash::graph::build_layers(ggml_tensor * inp_tokens) 
         ggml_tensor * noise_norm = build_norm(inpL, layer.attn_norm, nullptr, LLM_NORM_RMS, il);
         cb(noise_norm, "noise_norm", il);
 
-        ggml_tensor * attn_dynamic = build_lora_mm(layer.dflash_attn_conv_proj, noise_norm);
+        ggml_tensor * attn_dynamic = build_mm(layer.dflash_attn_conv_proj, noise_norm);
         noise_norm = build_dflash2_conv(*this, noise_norm, attn_dynamic, layer.dflash_attn_conv_base, 0, il);
         cb(noise_norm, "attn_conv_in", il);
 
-        ggml_tensor * Qcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wq, noise_norm), n_embd_head, n_head,    n_tokens);
-        ggml_tensor * Kcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wk, noise_norm), n_embd_head, n_head_kv, n_tokens);
-        ggml_tensor * Vcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wv, noise_norm), n_embd_head, n_head_kv, n_tokens);
+        ggml_tensor * Qcur = ggml_reshape_3d(ctx0, build_mm(layer.wq, noise_norm), n_embd_head, n_head,    n_tokens);
+        ggml_tensor * Kcur = ggml_reshape_3d(ctx0, build_mm(layer.wk, noise_norm), n_embd_head, n_head_kv, n_tokens);
+        ggml_tensor * Vcur = ggml_reshape_3d(ctx0, build_mm(layer.wv, noise_norm), n_embd_head, n_head_kv, n_tokens);
 
         if (layer.attn_q_norm) {
             Qcur = build_norm(Qcur, layer.attn_q_norm, nullptr, LLM_NORM_RMS, il);
@@ -529,7 +529,7 @@ ggml_tensor * llama_model_dflash::graph::build_layers(ggml_tensor * inp_tokens) 
         cur = build_norm(ffn_inp, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
         cb(cur, "ffn_norm", il);
 
-        ggml_tensor * ffn_dynamic = build_lora_mm(layer.dflash_ffn_conv_proj, cur);
+        ggml_tensor * ffn_dynamic = build_mm(layer.dflash_ffn_conv_proj, cur);
         cur = build_dflash2_conv(*this, cur, ffn_dynamic, layer.dflash_ffn_conv_base, 0, il);
         cb(cur, "ffn_conv_in", il);
 
@@ -559,7 +559,7 @@ ggml_tensor * llama_model_dflash::graph::build_layers(ggml_tensor * inp_tokens) 
 
 ggml_tensor * llama_model_dflash::graph::build_logits(ggml_tensor * cur) {
     auto * output = get_lm_head(*this, model);
-    cur = build_lora_mm(output, cur);
+    cur = build_mm(output, cur);
 
     if (cur->ne[0] > (int64_t) model.vocab.n_tokens()) {
         cur = ggml_cont(ctx0, ggml_view_2d(ctx0, cur, model.vocab.n_tokens(), cur->ne[1], cur->nb[1], 0));

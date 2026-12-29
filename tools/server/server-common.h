@@ -108,28 +108,6 @@ std::string gen_tool_call_id();
 json server_model_architecture_json();
 
 //
-// lora utils
-//
-
-// check whether the given lora set has only aloras activated (empty => false)
-bool lora_all_alora(const std::vector<common_adapter_lora_info> & loras);
-
-// if the two sets of loras are different, they require a cache clear unless the
-// change is only from aloras to aloras. equal sets never require a clear.
-bool lora_should_clear_cache(
-        const std::vector<common_adapter_lora_info> & current,
-        const std::vector<common_adapter_lora_info> & next);
-
-std::map<int, float> parse_lora_request(const json & data);
-
-bool are_lora_equal(
-        const std::vector<common_adapter_lora_info> & l1,
-        const std::vector<common_adapter_lora_info> & l2);
-
-// get the ids of all enabled loras
-std::vector<size_t> lora_get_enabled_ids(const std::vector<common_adapter_lora_info> & loras);
-
-//
 // server_tokens
 //
 
@@ -280,47 +258,6 @@ json oaicompat_chat_params_parse(
     json & body, /* openai api json semantics */
     const server_chat_params & opt,
     common_chat_session & out_session);
-
-// used by /embeddings endpoint, content has the same format as a chat message content array
-server_tokens tokenize_oai_content_array(
-    const llama_vocab * vocab,
-    json content,
-    bool add_special,
-    bool parse_special);
-
-// byte offset in text of the first byte of each token, plus text.size() at the end
-// tokens that are not in the text (BOS, EOS) have zero width
-// throws std::invalid_argument if the pieces cannot be matched to the text
-std::vector<size_t> tokens_byte_offsets(const llama_vocab * vocab, const llama_tokens & tokens, const std::string & text);
-
-// parse "pool_groups": a list of groups, each a list of [start, end) ranges
-// the ranges are cut into non-overlapping spans
-// out_span: span id of each token, 0 = none; out_groups: span ids of each group
-// byte_offsets: if set, the ranges are in bytes (see tokens_byte_offsets), else in tokens
-// throws std::invalid_argument on invalid input
-void parse_pool_groups(
-        const json & groups,
-        size_t n_tokens,
-        const std::vector<size_t> * byte_offsets,
-        size_t n_spans_max,
-        std::vector<int32_t> & out_span,
-        std::vector<std::vector<int32_t>> & out_groups);
-
-// TODO: move it to server-task.cpp
-json format_embeddings_response_oaicompat(
-    const json & request,
-    const std::string & model_name,
-    const json & embeddings,
-    bool use_base64 = false);
-
-// TODO: move it to server-task.cpp
-json format_response_rerank(
-        const json & request,
-        const std::string & model_name,
-        const json & ranks,
-        bool is_tei_format,
-        std::vector<std::string> & texts,
-        int top_n);
 
 //
 // stats and metrics
@@ -503,34 +440,6 @@ std::string format_oai_resp_sse(const json & data);
 std::string format_anthropic_sse(const json & data);
 
 bool is_valid_utf8(const std::string & str);
-
-//
-// formatting output responses
-// TODO: move these to server-task.cpp
-//
-
-llama_tokens format_prompt_infill(
-        const llama_vocab * vocab,
-        const json & input_prefix,
-        const json & input_suffix,
-        const json & input_extra,
-        const int n_batch,
-        const int n_predict,
-        const int n_ctx,
-        const bool spm_infill,
-        const llama_tokens & tokens_prompt);
-
-std::string format_rerank_template(
-        const std::string & tmpl,
-        const std::string & query,
-        const std::string & doc);
-
-// format rerank task: [BOS]query[EOS][SEP]doc[EOS].
-server_tokens format_prompt_rerank(
-        const struct llama_model * model,
-        const struct llama_vocab * vocab,
-        const std::string & query,
-        const std::string & doc);
 
 // simple implementation of a pipe
 // used for streaming data between threads

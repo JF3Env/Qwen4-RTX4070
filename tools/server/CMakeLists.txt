@@ -7,7 +7,6 @@ add_executable(llama-server
     server-queue.cpp
     server-schema.cpp
     server-slot-sched.cpp
-    server-stream.cpp
     server-task.cpp
 )
 
