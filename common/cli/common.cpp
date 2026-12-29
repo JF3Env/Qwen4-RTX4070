@@ -5,7 +5,7 @@
 #include "build-info.h"
 #include "common.h"
 
-#include "../src/runtime/llama-ext.h"
+#include "../../src/runtime/llama-ext.h"
 
 #include "log.h"
 #include "llama.h"

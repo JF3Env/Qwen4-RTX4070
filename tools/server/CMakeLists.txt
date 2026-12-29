@@ -4,7 +4,9 @@ add_executable(llama-server
     server-common.cpp
     server-context.cpp
     server-http.cpp
+    server-loop.cpp
     server-queue.cpp
+    server-routes.cpp
     server-schema.cpp
     server-slot-sched.cpp
     server-task.cpp

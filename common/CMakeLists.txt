@@ -33,7 +33,7 @@ else()
     message(WARNING "Git repository not found; to enable automatic generation of build info, make sure Git is installed and the project is a Git repository.")
 endif()
 
-set(TEMPLATE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/build-info.cpp.in")
+set(TEMPLATE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cli/build-info.cpp.in")
 set(OUTPUT_FILE   "${CMAKE_CURRENT_BINARY_DIR}/build-info.cpp")
 
 configure_file(${TEMPLATE_FILE} ${OUTPUT_FILE})
@@ -41,7 +41,7 @@ configure_file(${TEMPLATE_FILE} ${OUTPUT_FILE})
 set(TARGET llama-common-base)
 add_library(${TARGET} STATIC ${OUTPUT_FILE})
 
-target_include_directories(${TARGET} PUBLIC .)
+target_include_directories(${TARGET} PUBLIC . cli)
 
 if (BUILD_SHARED_LIBS)
     set_target_properties(${TARGET} PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -54,54 +54,54 @@ endif()
 set(TARGET llama-common)
 
 add_library(${TARGET}
-    arg.cpp
-    arg.h
-    chat-auto-parser-generator.cpp
-    chat-auto-parser-helpers.cpp
-    chat-auto-parser.h
-    chat-diff-analyzer.cpp
-    chat-peg-parser.cpp
-    chat-peg-parser.h
-    chat.cpp
-    chat.h
-    common.cpp
-    common.h
-    debug.cpp
-    debug.h
-    json-schema-to-grammar.cpp
-    json-schema.cpp
-    json-schema.h
-    json.cpp
-    json.h
-    log.cpp
-    log.h
-    parsers/parsers.cpp
-    parsers/parsers.h
-    parsers/qwen3-coder.cpp
-    peg-parser.cpp
-    peg-parser.h
-    reasoning-budget.cpp
-    reasoning-budget.h
-    sampling.cpp
-    sampling.h
-    speculative.cpp
-    speculative.h
-    trie.cpp
-    trie.h
-    unicode.cpp
-    unicode.h
-    jinja/lexer.cpp
-    jinja/lexer.h
-    jinja/parser.cpp
-    jinja/parser.h
-    jinja/runtime.cpp
-    jinja/runtime.h
-    jinja/value.cpp
-    jinja/value.h
-    jinja/string.cpp
-    jinja/string.h
-    jinja/caps.cpp
-    jinja/caps.h
+    cli/arg.cpp
+    cli/arg.h
+    cli/common.cpp
+    cli/common.h
+    cli/log.cpp
+    cli/log.h
+    chat/chat-auto-parser-generator.cpp
+    chat/chat-auto-parser-helpers.cpp
+    chat/chat-auto-parser-helpers.h
+    chat/chat-auto-parser.h
+    chat/chat-diff-analyzer.cpp
+    chat/chat-peg-parser.cpp
+    chat/chat-peg-parser.h
+    chat/chat.cpp
+    chat/chat.h
+    chat/json-schema-to-grammar.cpp
+    chat/json-schema-to-grammar.h
+    chat/json-schema.cpp
+    chat/json-schema.h
+    chat/json.cpp
+    chat/json.h
+    chat/parsers/parsers.cpp
+    chat/parsers/parsers.h
+    chat/parsers/qwen3-coder.cpp
+    chat/peg-parser.cpp
+    chat/peg-parser.h
+    chat/trie.cpp
+    chat/trie.h
+    chat/unicode.cpp
+    chat/unicode.h
+    chat/jinja/lexer.cpp
+    chat/jinja/lexer.h
+    chat/jinja/parser.cpp
+    chat/jinja/parser.h
+    chat/jinja/runtime.cpp
+    chat/jinja/runtime.h
+    chat/jinja/value.cpp
+    chat/jinja/value.h
+    chat/jinja/string.cpp
+    chat/jinja/string.h
+    chat/jinja/caps.cpp
+    chat/jinja/caps.h
+    sampling/reasoning-budget.cpp
+    sampling/reasoning-budget.h
+    sampling/sampling.cpp
+    sampling/sampling.h
+    speculative/speculative.cpp
+    speculative/speculative.h
     )
 
 set_target_properties(${TARGET} PROPERTIES
@@ -109,7 +109,7 @@ set_target_properties(${TARGET} PROPERTIES
     SOVERSION ${LLAMA_VERSION_MAJOR}
 )
 
-target_include_directories(${TARGET} PUBLIC .)
+target_include_directories(${TARGET} PUBLIC . cli chat sampling speculative)
 target_link_libraries     (${TARGET} PUBLIC vendor::nlohmann)
 target_compile_features   (${TARGET} PUBLIC cxx_std_17)
 
