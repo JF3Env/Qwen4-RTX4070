@@ -2,11 +2,11 @@
 
 **Nano Inference** is a minimal, zero-bloat, maximum-cohesion inference engine built specifically for `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` (`DFlash v9 Q4_K`) speculative decoding at 200k context (`-c 204800`, 190k active context, `Q8_0` KV cache, `F32` GDN recurrent state, 8 active routed experts) on a single 12 GiB RTX 4070 (`AD104`, `sm_89`) paired with an Intel Core `i5-12600K` and 64 GiB DDR5-4800 over PCIe 4.0 x8.
 
-Stripped to only the exact architectures (`qwen4exp`, `dflash2`, `delta-net-base`), tools (`llama-server`, `llama-perplexity`), and execution paths (`CUDA sm_89` + `x86-64 AVX2/AVX-VNNI`), Nano Inference trades general-purpose framework overhead for full-stack co-design against the physical ceilings of this machine. Every architectural decision, memory budget, latency figure, and throughput milestone in this document is grounded directly in the measured defect and experiment ledger ([DEFECTS.md](DEFECTS.md), `DEF-001` through `DEF-056`).
+Stripped to only the exact architectures (`qwen4exp`, `dflash2`, `delta-net-base`), tools (`llama-server`, `llama-perplexity`), 51 forward-only GGML ops, and execution paths (`CUDA sm_89` + `x86-64 AVX2/AVX-VNNI`), Nano Inference trades general-purpose framework overhead (`-383,459` net LOC, `73 -> 34 MiB` binaries, `0` strict unused warnings in [DEF-057](defects/DEF-057.md)) for full-stack co-design against the physical ceilings of this machine. Every architectural decision, memory budget, latency figure, and throughput milestone in this document is grounded directly in the measured defect and experiment ledger ([DEFECTS.md](DEFECTS.md), `DEF-001` through `DEF-057`).
 
 ## Executive Summary and Hardware Roofline
 
-Across `DEF-031` through `DEF-056`, steady-state 190k-context decode throughput progressed from **`123.7 tok/s` (`30.99 ms/round`)** pre-`DEF-031` (and `134.2 tok/s` / `26.65 ms/round` after `DEF-031` adaptive drafting) to **`202.2 tok/s` (`18.144 ms/round`, mean-of-categories `220.3 tok/s`)** on real un-taped 190k tool-calling workloads and **`200.8 tok/s` (`17.933 ms/round`, `8/8` exact text)** on the fixed 190k text tape (`DEF-056`, reaching `202.7 tok/s` / `17.764 ms/round` under quiet background load in `DEF-055`). All weights remain untouched `UD-Q4_K_XL`, with `Mean KLD = 0.000000` (`100.000%` top-1 match across text, code, and math) and `6/6` full `0 -> 190k -> 200k` context verification turns passing with zero OOMs and zero CUDA graph reallocations.
+Across `DEF-031` through `DEF-057`, steady-state 190k-context decode throughput progressed from **`123.7 tok/s` (`30.99 ms/round`)** pre-`DEF-031` (and `134.2 tok/s` / `26.65 ms/round` after `DEF-031` adaptive drafting) to **`205.6 tok/s` (`17.842 ms/round`, category mean `224.6 tok/s`)** on real un-taped 190k tool-calling workloads and **`203.1 tok/s` (`17.733 ms/round`, category mean `224.1 tok/s`, `8/8` exact text)** on the fixed 190k text tape (`q4-057`, matching golden `q4-056` `205.5` / `203.1 tok/s` with **0.0% regression** after halving the compiled footprint from `73 MiB` to `34 MiB`). All weights remain untouched `UD-Q4_K_XL`, with `Mean KLD = 0.000000` (`100.000%` top-1 match across text, code, and math), `4,316/4,316` `test-backend-ops -b CUDA0` passing, `17/17` `ctest` passing, and full `0 -> 190,576 -> 198,862` context verification passing with zero OOMs and zero CUDA graph reallocations.
 
 | Subsystem / Resource | Measured Specification | Physical Ceiling / Operational Rule | Ledger Reference |
 |---|---|---|---|
@@ -16,14 +16,119 @@ Across `DEF-031` through `DEF-056`, steady-state 190k-context decode throughput 
 | Host Memory | 64 GiB DDR5-4800 | `65-67 GB/s` plain DRAM read bandwidth shared between CPU MoE miss compute and PCIe DMA copies (`--moe-cache-cpu-share 0.7`) | [DEF-032](defects/DEF-032.md), [DEF-037](defects/DEF-037.md), [DEF-052](defects/DEF-052.md) |
 | Target Model (`Qwen4-35B-A3B-UD-Q4_K_XL`) | 40 layers (30 GDN `F32` + 10 QSA `Q8_0` sparse attn), 256 routed experts (top-8, `n_embd=2048`, `n_ff_exp=512`) + shared expert, `hc=4`, `248,320` vocab, `10.73 GiB` `IQ4_NL` PLE | `-lm dio -lzm off --moe-cache-mib 7530 --moe-cache-cpu-share 0.7`; `~8,083 MiB` effective MoE VRAM cache with compute-buffer borrowing | [DEF-035](defects/DEF-035.md), [DEF-040](defects/DEF-040.md), [DEF-043](defects/DEF-043.md), [DEF-052](defects/DEF-052.md) |
 | Drafter (`DFlash v9 Q4_K`) | 5 block-diffusion layers (20 local convs/round) + rank-256 top-k candidate selector lattice | Block size 8 (1 anchor + up to 7 draft tokens), adaptive early truncation `p_path = 0.4`, `15.9 MiB` reserve | [DEF-031](defects/DEF-031.md), [DEF-040](defects/DEF-040.md), [DEF-042](defects/DEF-042.md), [DEF-043](defects/DEF-043.md) |
+| Codebase & Binary Surface (`q4-057`) | `559` tracked files, `241,021` active C/C++/CUDA LOC (`397` files), `51` GGML ops, `34 MiB` total binaries | Zero unused warnings (`-Wall -Wextra -Wunused-*`); all Phase 1 C++/CUDA originals retained commented alongside Phase 2 PTX/ASM | [DEF-057](defects/DEF-057.md) |
 
 ---
 
-## 1. End-to-End 190k-Context Speculative Decode Round
+## 1. Cohesive Story-Telling Codebase & Zero-Bloat Footprint (`DEF-057`)
 
-A single speculative verification round evaluates `n_tokens = 2..8` tokens (1 confirmed anchor + 1..7 DFlash2 draft tokens) in one unbroken `CUDA0` captured graph (`<= 16` cached shape-keyed CUDA graphs, `MAX_DECODE_GRAPHS = 12`). Three asynchronous execution engines overlap continuously throughout the round: (1) Linux `io_uring` gathering Per-Layer Embeddings (PLE) behind Layer 0, (2) the 6 P-core CPU AVX2/VNNI pool computing 70% of MoE cache misses concurrently with GPU cached experts and `ffn_shexp`, and (3) CUDA side streams filling 30% of MoE misses and booking LRU/CRF metadata behind the main graph.
+Waves 1-6 ([DEF-057](defects/DEF-057.md), 14 commits on `main`, `8be5294 -> bc2e1c7`) stripped every non-essential subsystem from the inherited `llama.cpp`/`ggml` repository and reorganized all remaining sources into a 4-tier story-telling layout where directory boundaries match runtime execution boundaries one-to-one.
 
-### 1.1 System Execution Topology
+### 1.1 Directory-to-Runtime Architecture Map
+
+```mermaid
+flowchart LR
+    subgraph tier_tools ["Layer 1: Entrypoints (tools/, 15,428 LOC / 24 files)"]
+        TS1["tools/server/: server.cpp, server-http.cpp, server-routes.cpp, server-schema.cpp"]
+        TS2["tools/server/ Core Loop: server-context.cpp, server-context-impl.h, server-loop.cpp, server-slot.h, server-spec.h"]
+        TP1["tools/perplexity/: main.cpp, perplexity.cpp (3-Domain KLD & PPL Gate)"]
+    end
+
+    subgraph tier_common ["Layer 2: Control, Chat & Speculation (common/, 30,266 LOC / 50 files)"]
+        CC1["common/cli/: arg.cpp, common.cpp, log.cpp"]
+        CC2["common/chat/: chat.cpp, jinja/, parsers/qwen3-coder.cpp, peg-parser.cpp, json-schema.cpp"]
+        CC3["common/sampling/: sampling.cpp, reasoning-budget.cpp"]
+        CC4["common/speculative/: speculative.cpp (DFlash2 Draft & p_path=0.4 Early Stop)"]
+    end
+
+    subgraph tier_src ["Layer 3: Engine Orchestration (src/, 69,161 LOC / 66 files)"]
+        SR1["src/runtime/: llama.cpp, llama-context.cpp, llama-graph.cpp, llama-batch.cpp, llama-grammar.cpp"]
+        SR2["src/model/: llama-model.cpp, llama-model-loader.cpp, llama-mmap.cpp (O_DIRECT + io_uring PLE), llama-hparams.cpp"]
+        SR3["src/models/: qwen4exp-model.cpp, qwen4exp-ple.cpp, qwen4exp-qsa.cpp, qwen4exp-graph.cpp, dflash2.cpp, delta-net-base.cpp"]
+        SR4["src/memory/: llama-kv-cache.cpp, llama-kv-cells.h (AVX2), llama-memory-hybrid-idx.cpp, llama-memory-recurrent.cpp"]
+        SR5["src/moe/: moe-cache.cpp, moe-cache-borrow.cpp, moe-cache-copy.cpp, moe-cache-host.cpp, moe-cache-lru.h"]
+    end
+
+    subgraph tier_ggml ["Layer 4: Tensor IR & Hardware Kernels (ggml/src/, 84,587 LOC / 218 files)"]
+        GG1["ggml/src/core/: ggml.c (51 Forward Ops), ggml-alloc.c, ggml-backend.cpp, ggml-quants.c, gguf.cpp"]
+        GG2["ggml/src/ggml-cuda/runtime/ & elementwise/: ggml-cuda.cu, graph.cuh, fusion.cu, internal-ops.cu, argmax.cu, argsort.cu, dsv4-hc.cu"]
+        GG3["ggml/src/ggml-cuda/attention/ & matmul/: fattn-vec-quant.cuh, lightning-indexer.cu, kv-window.cu, mm-small-k.cu, mmvq.cu, mmq.cu"]
+        GG4["ggml/src/ggml-cuda/moe/, recurrent/ & speculative/: cache-ops.cu, host-call.cu, gated_delta_net.cu, dflash2-ops.cu, ple-sync.cu"]
+        GG5["ggml/src/ggml-cpu/: moe-fast/ (Q4K/Q5K/Q6K/Reduce ASM), quants/ (AVX2/VNNI q8_K), runtime/, ops/, tiled/"]
+    end
+
+    TS1 --> CC1
+    TS1 --> CC2
+    TS2 --> CC3
+    TS2 --> CC4
+    TP1 --> CC1
+    CC4 --> SR1
+    CC1 --> SR2
+    SR1 --> SR3
+    SR1 --> SR4
+    SR1 --> SR5
+    SR2 --> GG1
+    SR3 --> GG1
+    SR4 --> GG1
+    GG1 --> GG2
+    GG1 --> GG3
+    SR5 --> GG4
+    SR5 --> GG5
+    GG1 --> GG5
+```
+
+### 1.2 Binary Footprint Reduction (`q4-056` Bar vs `q4-057` Line, MiB)
+
+```mermaid
+xychart-beta
+    title "DEF-057 Binary Footprint Reduction: q4-056 (Bar) vs q4-057 (Line) (MiB)"
+    x-axis ["Total", "ggml-cuda", "common", "libllama", "ggml-cpu", "libmtmd", "ggml-base"]
+    y-axis "Size (MiB)" 0 --> 80
+    bar [73.0, 58.0, 6.0, 3.7, 1.5, 0.9, 0.8]
+    line [34.0, 24.0, 3.8, 3.2, 0.6, 0.0, 0.5]
+```
+
+### 1.3 Non-CUDA Library Shrinkage Zoom (MiB) & Footprint vs Throughput Retained (`%` of `q4-056`)
+
+```mermaid
+xychart-beta
+    title "Core & Removed Shared Libraries: q4-056 (Bar) vs q4-057 (Line) (MiB)"
+    x-axis ["common", "libllama", "ggml-cpu", "libmtmd", "ggml-base", "bench-impl", "quant-impl"]
+    y-axis "Size (MiB)" 0 --> 7
+    bar [6.0, 3.7, 1.5, 0.9, 0.8, 0.46, 0.13]
+    line [3.8, 3.2, 0.61, 0.0, 0.48, 0.0, 0.0]
+```
+
+```mermaid
+xychart-beta
+    title "DEF-057 Surface Remaining vs 190k Performance Retained (% of q4-056)"
+    x-axis ["Total MiB", "CUDA .so", "Files", "GGML Ops", "190k Tape", "190k Real"]
+    y-axis "Percent of q4-056 Baseline (%)" 0 --> 110
+    bar [46.6, 41.4, 45.2, 50.5, 100.0, 100.0]
+    line [100.0, 100.0, 100.0, 100.0, 100.0, 100.0]
+```
+
+### 1.4 Monolith Decompositions and Footprint Summary (`8be5294 -> bc2e1c7`)
+
+| Area / Artifact | `q4-056` | `q4-057` | Delta / Result |
+|---|---:|---:|---|
+| Total build binaries (`libggml-cuda.so` + core libs) | `73 MiB` | **`34 MiB`** | **`-53.4%`** (`libggml-cuda.so` `58 -> 24 MiB`, `libmtmd/bench/quant` deleted) |
+| Tracked files / Git diff (`8be5294 -> bc2e1c7`) | `1,238` files | **`559` files** | **`-54.8%` files**, **`-383,459` net LOC** (`+27,603 / -411,062`) |
+| `GGML_OP_COUNT` / Autodiff / Dead Quants | `101` ops | **`51` ops** | **`-49.5%` ops**, backward engine removed, 19 dead quants pruned |
+| Strict unused warnings (`-Wall -Wextra -Wunused-*`) | Unaudited | **`0` warnings** | 103 dead `hparams`, 174 `LLM_KV`, 329 `LLM_TENSOR`, 243 `llama_layer` fields removed |
+| `tools/server/server-context.cpp` | `5,244 L` monolith | 6 units | `server-spec.h`, `server-slot.h`, `server-context-impl.h`, `server-loop.cpp`, `server-routes.cpp`, `server-context.cpp` |
+| `src/llama-moe-cache.cpp` | `3,694 L` monolith | 6 units (`src/moe/`) | `moe-cache.cpp`, `moe-cache-borrow.cpp`, `moe-cache-copy.cpp`, `moe-cache-host.cpp`, `moe-cache-internal.h`, `moe-cache-lru.h` |
+| `ggml/src/ggml-cuda/internal-ops.cu` | `2,781 L` monolith | 5 units | `runtime/internal-ops.cu`, `moe/cache-ops.cu`, `moe/host-call.cu`, `speculative/dflash2-ops.cu`, `speculative/ple-sync.cu` |
+| `ggml/src/ggml-cpu/moe-fast-x86.h` | `2,149 L` monolith | 6 headers (`moe-fast/`) | `moe-fast-common.h`, `moe-fast-q4k-asm.h`, `moe-fast-q5k-asm.h`, `moe-fast-q6k-asm.h`, `moe-fast-reduce-asm.h`, `moe-fast-x86.h` |
+| `src/models/qwen4exp.cpp` | `2,073 L` monolith | 5 units (`src/models/`) | `qwen4exp-internal.h`, `qwen4exp-model.cpp`, `qwen4exp-ple.cpp`, `qwen4exp-qsa.cpp`, `qwen4exp-graph.cpp` |
+
+---
+
+## 2. End-to-End 190k-Context Speculative Decode Round
+
+A single speculative verification round evaluates `n_tokens = 2..8` tokens (1 confirmed anchor + 1..7 DFlash2 draft tokens) in one unbroken `CUDA0` captured graph (`<= 16` cached shape-keyed CUDA graphs, `MAX_DECODE_GRAPHS = 12`). Three asynchronous execution engines overlap continuously throughout the round: (1) Linux `io_uring` gathering Per-Layer Embeddings (PLE) behind Layer 0 (`src/model/llama-mmap.cpp` -> `ggml/src/ggml-cuda/speculative/ple-sync.cu`), (2) the 6 P-core CPU AVX2/VNNI pool computing 70% of MoE cache misses concurrently with GPU cached experts and `ffn_shexp` (`src/moe/moe-cache-host.cpp` -> `ggml/src/ggml-cpu/moe-fast/`), and (3) CUDA side streams filling 30% of MoE misses and booking LRU/CRF metadata behind the main graph (`ggml/src/ggml-cuda/moe/cache-ops.cu`).
+
+### 2.1 System Execution Topology
 
 ```mermaid
 flowchart TD
@@ -81,7 +186,7 @@ flowchart TD
     G10 -->|"accepted tokens + layer_inp features"| H1
 ```
 
-### 1.2 Per-Round Asynchronous Overlap Timeline
+### 2.2 Per-Round Asynchronous Overlap Timeline
 
 ```mermaid
 sequenceDiagram
@@ -131,14 +236,14 @@ sequenceDiagram
     end
 
     GPU->>GPU: LM Head + argmax_f32_split_ptx (20.4 us)
-    GPU-->>Host: Return verified token IDs (round ~17.9-18.1 ms avg)
+    GPU-->>Host: Return verified token IDs (round ~17.73-17.84 ms avg)
 ```
 
 ---
 
-## 2. MoE Weight Cache and Hybrid GPU/CPU Execution Flow
+## 3. MoE Weight Cache and Hybrid GPU/CPU Execution Flow
 
-`Qwen4-35B-A3B-UD-Q4_K_XL` holds `~20.4 GiB` of MoE experts (`256` experts/layer x `40` layers), which exceeds the RTX 4070's `11,924 MiB` usable VRAM. Placing all MoE experts in pinned `CUDA_Host` memory (`-lm dio` shard 1) and combining an `~8,083 MiB` VRAM cache (`7,530 MiB` dedicated + `~553 MiB` dynamically borrowed from the idle prefill compute buffer) with in-graph GPU routing and 6-P-core AVX2/VNNI CPU miss execution avoids both per-layer host sync stalls (`DEF-001`) and PCIe bottlenecks (`DEF-030`, `DEF-032`).
+`Qwen4-35B-A3B-UD-Q4_K_XL` holds `~20.4 GiB` of MoE experts (`256` experts/layer x `40` layers), which exceeds the RTX 4070's `11,924 MiB` usable VRAM. Placing all MoE experts in pinned `CUDA_Host` memory (`-lm dio` shard 1) and combining an `~8,083 MiB` VRAM cache (`7,530 MiB` dedicated + `~553 MiB` dynamically borrowed from the idle prefill compute buffer in `src/moe/moe-cache-borrow.cpp`) with in-graph GPU routing (`ggml/src/ggml-cuda/moe/cache-ops.cu`, `host-call.cu`) and 6-P-core AVX2/VNNI CPU miss execution (`src/moe/moe-cache-host.cpp`, `ggml/src/ggml-cpu/moe-fast/`) avoids both per-layer host sync stalls (`DEF-001`) and PCIe bottlenecks (`DEF-030`, `DEF-032`).
 
 ```mermaid
 flowchart TD
@@ -205,16 +310,16 @@ flowchart TD
 
 Key architectural takeaways from the MoE subsystem:
 - **Why `--moe-cache-cpu-share 0.7` wins (`DEF-030`, `DEF-034`, `DEF-037`):** On PCIe 4.0 x8 (`12.7 GB/s`) + DDR5-4800 (`65-67 GB/s`), the 6 P-cores read host experts at `54-59 GB/s` (`~4.5x` faster than PCIe upload). Copying every miss starves DDR5 and stalls PCIe; copying `0%` prevents the cache from adapting to topic shifts. `0.7` (CPU computes `100%` of misses during the round while `30%` are copied asynchronously behind the graph for future rounds) is the measured optimum.
-- **Reducing miss merge traffic by `3x-5x` (`DEF-053`):** Moving weighted expert reduction onto the CPU (`1.86 us` AVX2 ASM) and executing GPU `moe_weighted_reduction` before `host_call_wait_ptx` shrank the post-wait PCIe read from `176-280 KiB/layer` (up to 64 unreduced expert rows) down to `<= 64 KiB/layer` (`[n_tokens, 2048]`), cutting `host_add` from `17.0 us` to `4.73 us` per layer.
-- **Eliminating cold starts after topic switches (`DEF-039`):** Prompt ubatches previously left the cache cold for the first 30-50 generation rounds; learning CRF statistics during prefill and issuing batched VRAM-to-VRAM `store_learned()` copies after `flush_uploads()` delivered **`-6.5%` to `-7.0%` ms/round** (`164.8 -> 174.3 tok/s`) on 190k context.
+- **Reducing miss merge traffic by `3x-5x` (`DEF-053`):** Moving weighted expert reduction onto the CPU (`1.86 us` AVX2 ASM in `ggml/src/ggml-cpu/moe-fast/moe-fast-reduce-asm.h`) and executing GPU `moe_weighted_reduction` before `host_call_wait_ptx` shrank the post-wait PCIe read from `176-280 KiB/layer` (up to 64 unreduced expert rows) down to `<= 64 KiB/layer` (`[n_tokens, 2048]`), cutting `host_add` from `17.0 us` to `4.73 us` per layer.
+- **Eliminating cold starts after topic switches (`DEF-039`):** Prompt ubatches previously left the cache cold for the first 30-50 generation rounds; learning CRF statistics during prefill (`src/moe/moe-cache-copy.cpp`, `moe-cache-lru.h`) and issuing batched VRAM-to-VRAM `store_learned()` copies after `flush_uploads()` delivered **`-6.5%` to `-7.0%` ms/round** (`164.8 -> 174.3 tok/s`) on 190k context.
 
 ---
 
-## 3. 200k-Context Memory Architecture (12 GiB VRAM vs 64 GiB RAM)
+## 4. 200k-Context Memory Architecture (12 GiB VRAM vs 64 GiB RAM)
 
 At `-c 204800`, naive placement fills `11,924 MiB` VRAM with KV cache (`2,125 MiB`), cold lookup tables (`667 MiB`), and idle prefill scratch (`548-597 MiB`), starving the MoE cache down to `5,000 MiB` (`DEF-034`). Meanwhile, `-lm dio` previously allocated the `10.73 GiB` `IQ4_NL` Per-Layer Embedding table in unreclaimable private anonymous RAM (`RssAnon`), pushing `VmRSS` to `35.0 GiB` and triggering the Linux OOM killer during `0 -> 200k` prefill (`DEF-052`).
 
-### 3.1 Three-Tier Memory Placement Diagram
+### 4.1 Three-Tier Memory Placement Diagram
 
 ```mermaid
 flowchart LR
@@ -252,20 +357,20 @@ flowchart LR
     H_MAP3 -->|"~35 KiB/r (< 3 us PCIe)"| V_DFT
 ```
 
-### 3.2 VRAM Reclamation Progression (MoE Cache Capacity in MiB)
+### 4.2 VRAM Reclamation Progression (MoE Cache Capacity in MiB)
 
 ```mermaid
 xychart-beta
     title "Effective MoE Cache Capacity in 12 GiB VRAM at 200k Context (MiB)"
-    x-axis ["DEF-031/034 Base", "DEF-035 KV Window", "DEF-040 Step 1 Map", "DEF-040 + Borrow", "DEF-043/056 Final"]
+    x-axis ["DEF-031/034 Base", "DEF-035 KV Window", "DEF-040 Step 1 Map", "DEF-040 + Borrow", "DEF-043/057 Final"]
     y-axis "Effective MoE Cache (MiB)" 4000 --> 8500
     bar [4995, 6700, 7400, 7953, 8083]
     line [4995, 6700, 7400, 7953, 8083]
 ```
 
-### 3.3 Exact Before vs After Memory Allocation Table
+### 4.3 Exact Before vs After Memory Allocation Table
 
-| Memory Region | Before (`DEF-034` / pre-`DEF-052`) | After (`DEF-056`) | Delta | Defect Source |
+| Memory Region | Before (`DEF-034` / pre-`DEF-052`) | After (`DEF-056/057`) | Delta | Defect Source |
 |---|---:|---:|---:|---|
 | **VRAM: Effective MoE Weight Cache** | `4,995 MiB` | **`~8,083 MiB`** (`7,530` + `553` borrowed) | **`+3,088 MiB (+61.8%)`** | [DEF-035](defects/DEF-035.md), [DEF-040](defects/DEF-040.md), [DEF-043](defects/DEF-043.md) |
 | VRAM: 10-Layer Sparse Attention K+V | `2,125 MiB` | `362 MiB` (512-set x 16-way 4-cell window) | `-1,763 MiB` | [DEF-035](defects/DEF-035.md) |
@@ -281,17 +386,17 @@ xychart-beta
 
 ---
 
-## 4. DFlash2 Speculative Decoding and Verification Flow
+## 5. DFlash2 Speculative Decoding and Verification Flow
 
 DFlash2 generates a whole block of up to `7` candidate draft tokens in a single parallel block-diffusion pass conditioned on target-model hidden features (`t_layer_inp`). Adaptive path truncation (`p_path = 0.4`, `DEF-031`) solves a key MoE trade-off: verifying `8` tokens routes `~1,158` distinct experts across 40 layers versus `~488` for `2` tokens, yet in `55%` of fixed-7 rounds only `1-2` tokens are accepted. Stopping uncertain drafts early while preserving full `8`-token bursts in confident rounds (`17%` of rounds) works seamlessly because `DEF-031` and `DEF-040` keep captured CUDA graphs alive across variable draft lengths even while compute-buffer borrowing is active.
 
 ```mermaid
 sequenceDiagram
-    participant Driver as Speculative Loop (common/speculative.cpp)
-    participant DFlash as DFlash2 Drafter (CUDA0, 5 Layers)
-    participant Sel as Fused PTX Selector + Host-Mapped Tables
-    participant Target as Target Qwen4-35B-A3B (CUDA0 + 6 P-Cores)
-    participant State as KV Cells (AVX2) + GDN F32 State
+    participant Driver as Speculative Loop (common/speculative/speculative.cpp)
+    participant DFlash as DFlash2 Drafter (src/models/dflash2.cpp, CUDA0)
+    participant Sel as Fused PTX Selector (speculative/dflash2-ops.cu)
+    participant Target as Target Qwen4-35B-A3B (src/models/qwen4exp-*.cpp)
+    participant State as KV Cells (src/memory/) + GDN F32 State
 
     Note over Driver,DFlash: Step 1 - Target Feature Injection (SWA-Bounded)
     Driver->>DFlash: Inject accepted target t_layer_inp rows via build_inject()
@@ -331,9 +436,9 @@ sequenceDiagram
 
 ---
 
-## 5. Two-Phase Optimization Methodology and Dual Verification Gate
+## 6. Two-Phase Optimization Methodology and Dual Verification Gate
 
-Starting at `DEF-041`, every kernel optimization followed a disciplined two-phase workflow designed to avoid premature assembly complexity and reject microbenchmark illusions that fail on the full 190k server workload (such as `DEF-044` and `DEF-054`).
+Starting at `DEF-041`, every kernel optimization followed a disciplined two-phase workflow designed to avoid premature assembly complexity and reject microbenchmark illusions that fail on the full 190k server workload (such as `DEF-044` and `DEF-054`). All Phase 1 C++/CUDA originals remain preserved commented in-place alongside active Phase 2 kernels after Wave 6 ([DEF-057](defects/DEF-057.md)).
 
 ```mermaid
 flowchart TD
@@ -361,38 +466,38 @@ flowchart TD
 ```
 
 Key low-level techniques validated through Phase 2:
-- **`sm_89` PTX Tensor Core & Warp Primitives (`0` spills):** `mma.sync.aligned.m16n8k32` (INT8 `Q*K^T` in `DEF-045` and small-K `Q8_0` in `DEF-047`), `mma.sync.aligned.m16n8k16` (FP16 `P*V` in `DEF-045` and `lightning_indexer` in `DEF-046`), in-register `movmatrix.sync.aligned.m8n8.trans.b16` + `ldmatrix.x4.trans` (`DEF-045`), branchless float ordering via `shr.s32` + `lop3.b32 0x1E` (`DEF-048`, `DEF-049`), fire-and-forget SMEM histograms `red.shared.add.u32` (`DEF-048`), ballot/popc/bfind/bitonic sort (`DEF-051`), and strict PCIe coherence via `ld.global.cv` + `fence.sc.sys` + `st.global.wt` (`DEF-051`, `DEF-056`).
-- **x86-64 `AVX2` + `AVX-VNNI` + `F16C` Inline Assembly (`0` YMM/XMM spills):** Multi-token weight-sharing `{vex} vpdpwssd` and `vcvtph2ps` with pinned accumulator registers (`DEF-041`), single-pass 4-YMM FMA weighted MoE reduction (`DEF-053`), 8-superblock batched `vdivps` + `vpdpbusd` `quantize_row_q8_K` (`DEF-055`), and runtime-CPUID-guarded AVX2 `vpshufps`/`vpermq` KV cell extraction and `vpcmpgtd`/`vpblendvb` F16 attention mask generation (`DEF-050`).
+- **`sm_89` PTX Tensor Core & Warp Primitives (`0` spills):** `mma.sync.aligned.m16n8k32` (INT8 `Q*K^T` in `ggml/src/ggml-cuda/attention/fattn-vec-quant.cuh` `DEF-045` and small-K `Q8_0` in `matmul/mm-small-k.cu` `DEF-047`), `mma.sync.aligned.m16n8k16` (FP16 `P*V` in `DEF-045` and `attention/lightning-indexer.cu` `DEF-046`), in-register `movmatrix.sync.aligned.m8n8.trans.b16` + `ldmatrix.x4.trans` (`DEF-045`), branchless float ordering via `shr.s32` + `lop3.b32 0x1E` (`elementwise/argsort.cu` `DEF-048`, `elementwise/argmax.cu` `DEF-049`), fire-and-forget SMEM histograms `red.shared.add.u32` (`DEF-048`), ballot/popc/bfind/bitonic sort (`moe/cache-ops.cu` `DEF-051`), and strict PCIe coherence via `ld.global.cv` + `fence.sc.sys` + `st.global.wt` (`moe/host-call.cu` `DEF-051`, `speculative/ple-sync.cu` `DEF-056`).
+- **x86-64 `AVX2` + `AVX-VNNI` + `F16C` Inline Assembly (`0` YMM/XMM spills):** Multi-token weight-sharing `{vex} vpdpwssd` and `vcvtph2ps` with pinned accumulator registers (`ggml/src/ggml-cpu/moe-fast/moe-fast-{q4k,q5k,q6k}-asm.h` `DEF-041`), single-pass 4-YMM FMA weighted MoE reduction (`moe-fast/moe-fast-reduce-asm.h` `DEF-053`), 8-superblock batched `vdivps` + `vpdpbusd` `quantize_row_q8_K` (`ggml/src/ggml-cpu/quants/x86-quants.c` `DEF-055`), and runtime-CPUID-guarded AVX2 `vpshufps`/`vpermq` KV cell extraction and `vpcmpgtd`/`vpblendvb` F16 attention mask generation (`src/memory/llama-kv-cells.h`, `llama-kv-cache.cpp` `DEF-050`).
 
 ---
 
-## 6. Measured Performance Progression and Latency Breakdown
+## 7. Measured Performance Progression and Latency Breakdown
 
-### 6.1 190k-Context Throughput Progression (tok/s)
+### 7.1 190k-Context Throughput Progression (tok/s)
 
-Note: `Base` through `DEF-055` plot measured 190k fixed-tape totals (`LLAMA_SPEC_TAPE_TEXT=1`, `res.py`), and `DEF-056` plots the final 3-block interleaved real un-taped 190k `--tools` throughput (`202.2 tok/s`; the paired fixed-tape result for `DEF-056` is `200.8 tok/s` under `1.44` background cores).
+Note: `Base` through `DEF-055` plot measured 190k fixed-tape totals (`LLAMA_SPEC_TAPE_TEXT=1`, `res.py`); `DEF-056` plots its 3-block real `--tools` ledger value (`202.2 tok/s` under `1.58` other cores); and `DEF-057` plots the final paired idle-host 3-block real `--tools` total (`205.6 tok/s` vs golden `q4-056` `205.5 tok/s`, `-0.1%` ms/round; paired fixed-tape `203.1 vs 203.1 tok/s`, `-0.0%` ms/round = zero regression).
 
 ```mermaid
 xychart-beta
-    title "190k Context Throughput Progression: Baseline to DEF-056 (tok/s)"
-    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D041", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056"]
-    y-axis "Throughput (tok/s)" 110 --> 215
-    bar [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 185.5, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2]
-    line [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 185.5, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2]
+    title "190k Context Throughput Progression: Baseline to DEF-057 (tok/s)"
+    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D041", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056", "D057"]
+    y-axis "Throughput (tok/s)" 110 --> 220
+    bar [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 185.5, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2, 205.6]
+    line [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 185.5, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2, 205.6]
 ```
 
-### 6.2 Per-Round Latency Progression (ms/round)
+### 7.2 Per-Round Latency Progression (ms/round, Fixed Text Tape)
 
 ```mermaid
 xychart-beta
-    title "190k Context Round Latency Progression: Baseline to DEF-056 (ms/round)"
-    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D041", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056"]
+    title "190k Context Fixed-Tape Round Latency: Baseline to DEF-057 (ms/round)"
+    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D041", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056", "D057"]
     y-axis "Latency (ms/round)" 15 --> 33
-    bar [30.99, 26.65, 25.58, 24.28, 22.40, 22.08, 20.55, 19.59, 19.45, 19.17, 18.75, 18.59, 18.48, 18.31, 18.04, 17.76, 17.93]
-    line [30.99, 26.65, 25.58, 24.28, 22.40, 22.08, 20.55, 19.59, 19.45, 19.17, 18.75, 18.59, 18.48, 18.31, 18.04, 17.76, 17.93]
+    bar [30.99, 26.65, 25.58, 24.28, 22.40, 22.08, 20.55, 19.59, 19.45, 19.17, 18.75, 18.59, 18.48, 18.31, 18.04, 17.76, 17.93, 17.73]
+    line [30.99, 26.65, 25.58, 24.28, 22.40, 22.08, 20.55, 19.59, 19.45, 19.17, 18.75, 18.59, 18.48, 18.31, 18.04, 17.76, 17.93, 17.73]
 ```
 
-### 6.3 Subsystem Latency Before (Bar) vs After (Line) in Microseconds per Round
+### 7.3 Subsystem Latency Before (Bar) vs After (Line) in Microseconds per Round
 
 The chart below compares measured per-round latency (`us/round`, at `n_tokens = 8` / 190k context) before optimization (bars) against the active PTX / AVX2-VNNI optimized implementation (line) across the nine primary compute, I/O, and host-prep subsystems:
 
@@ -405,17 +510,17 @@ xychart-beta
     line [167, 291, 799, 189, 7, 143, 29, 18, 20]
 ```
 
-### 6.4 Final 190k Workload Category Throughput (`DEF-056`, Real Un-Taped `--tools`)
+### 7.4 Final 190k Workload Category Throughput (`DEF-057`, Real Un-Taped `--tools`)
 
 ```mermaid
 xychart-beta
-    title "Final Real Un-Taped 190k Throughput by Request Category (DEF-056, tok/s)"
+    title "Final Real Un-Taped 190k Throughput by Request Category (DEF-057, tok/s)"
     x-axis ["Prose", "Tool Calls", "Math", "Code", "Total Pool", "Cat Mean"]
-    y-axis "Throughput (tok/s)" 0 --> 280
-    bar [140.0, 208.3, 256.7, 264.1, 202.2, 220.3]
+    y-axis "Throughput (tok/s)" 0 --> 285
+    bar [140.8, 213.5, 263.2, 269.8, 205.6, 224.6]
 ```
 
-### 6.5 Detailed Component Latency Reduction Table
+### 7.5 Detailed Component Latency Reduction Table
 
 | Subsystem / Kernel Group | Calls / Round | Before (`ms/round`) | After (`ms/round`) | Saved (`ms/round`) | Measured Speedup | Primary Strategy & Defect |
 |---|---:|---:|---:|---:|---:|---|
@@ -432,7 +537,7 @@ xychart-beta
 | Greedy `argmax_f32` (`8 x 248,320` logits) | 1 | `0.069` (`71.8 us` cold) | **`0.020`** (`20.4 us` cold) | `-0.049` | **`3.52x`** (`4.77x` L2) | PTX multi-block (`192` CTAs) `float4` split argmax ([DEF-049](defects/DEF-049.md)) |
 | MoE Miss Volume & CPU Compute (`host_call_wait`) | 40 | `9.0-17.0` miss-heavy rounds | **`~2.2` avg** (further cut in `D053/055`) | **`~-8.0` overall** | Cache `+62%`, CPU `1.35x`, `q8_K` `14-20x` | VRAM reclaim (`5.0->8.08 GiB`), prompt learn, P-core pool, AVX2/VNNI ASM ([DEF-032](defects/DEF-032.md), [DEF-035](defects/DEF-035.md), [DEF-039](defects/DEF-039.md), [DEF-040](defects/DEF-040.md), [DEF-041](defects/DEF-041.md), [DEF-055](defects/DEF-055.md)) |
 
-### 6.6 Complete Milestone Progression Table (`DEF-031` to `DEF-056`)
+### 7.6 Complete Milestone Progression Table (`DEF-031` to `DEF-057`)
 
 | Milestone | MoE Cache (MiB) | `ms/round` | Total `tok/s` | Category Mean `tok/s` | Headline Change |
 |---|---:|---:|---:|---:|---|
@@ -457,11 +562,12 @@ xychart-beta
 | [DEF-052](defects/DEF-052.md) | `7,530 + 553` | `18.33` vs `18.60` sync | `197.2` vs `194.3` | `216.3` | File-backed lazy PLE (`-11.5 GiB` `VmRSS`, `-8 s` startup) + async `io_uring` + PTX dequant |
 | [DEF-053](defects/DEF-053.md) | `7,530 + 553` | `18.00` (quiet) | `200.1` | `219.9` | CPU AVX2 weighted MoE reduce + PTX `host_add_ptx` + `async_reorder` fusion fix |
 | [DEF-055](defects/DEF-055.md) | `7,530 + 553` | `17.76` (quiet) | `202.7` | `223.2` | x86-64 AVX2/VNNI ASM `quantize_row_q8_K` (`14.1x-20.1x`) + bulk `hid_vec` |
-| [DEF-056](defects/DEF-056.md) | `7,530 + 553` | **`18.14`** real / **`17.93`** tape | **`202.2`** real / **`200.8`** tape | **`220.3`** real / **`221.1`** tape | Coherent `ld.global.cv` + FIFO `hdr[2]` async PLE fix; `KLD = 0.000000`, `6/6` 200k pass |
+| [DEF-056](defects/DEF-056.md) | `7,530 + 553` | `18.14` real / `17.93` tape (`17.85 / 17.74` idle) | `202.2` real / `200.8` tape (`205.5 / 203.1` idle) | `220.3 / 221.1` (`224.4 / 223.9` idle) | Coherent `ld.global.cv` + FIFO `hdr[2]` async PLE fix; `KLD = 0.000000`, `6/6` 200k pass |
+| [DEF-057](defects/DEF-057.md) | `7,530 + 553` | **`17.84`** real / **`17.73`** tape | **`205.6`** real / **`203.1`** tape | **`224.6`** real / **`224.1`** tape | Waves 1-7 refactor: `-383,459` LOC, `73 -> 34 MiB`, `101 -> 51` ops, `0` warnings, `0.0%` regression |
 
 ---
 
-## 7. Optimization Strategy Map: What Worked vs Hardware Ceilings
+## 8. Optimization Strategy Map: What Worked vs Hardware Ceilings
 
 Not every micro-optimization translates to end-to-end speed. Mapping every accepted optimization (`FIXED`) against disproved experiments (`WONTFIX` / `OPEN`) reveals a sharp structural boundary defined by the machine's three bandwidth walls (`477 GB/s` VRAM, `65-67 GB/s` DDR5-4800, `12.7-13.0 GB/s` PCIe 4.0 x8) and `46`-SM / `36 MiB`-L2 silicon limits.
 
@@ -476,6 +582,7 @@ flowchart LR
         W4["Cut Critical-Path Launches & Serial Scans (DFlash2 DEF-042, Top-K DEF-048, Argmax DEF-049, CacheAssign DEF-051)"]
         W5["Zero-Spill x86-64 AVX2/VNNI ASM on CPU Critical Path (DEF-032, 041, 050, 053, 055)"]
         W6["Hide Cold Storage I/O & Drop RssAnon (Async io_uring PLE Behind L0 + PTX Dequant, DEF-052/056)"]
+        W7["Eliminate Dead Code & Decompose Monoliths (-383k LOC, 73->34 MiB, 0 Warnings, 0.0% Delta, DEF-057)"]
     end
 
     subgraph ceilings ["Strategies Blocked by Physical Ceilings (WONTFIX / OPEN)"]
@@ -486,12 +593,13 @@ flowchart LR
         C5["Linux VM / kswapd Contention: Startup RssFile Prefault -> 22,406 Major Faults (DEF-052), Serial pread QD=1 -> 21.3 ms/r"]
     end
 
-    ROOT -->|"Attack Byte Volume & Critical Path"| W1
-    ROOT -->|"Attack Byte Volume & Critical Path"| W2
-    ROOT -->|"Attack Byte Volume & Critical Path"| W3
-    ROOT -->|"Attack Byte Volume & Critical Path"| W4
-    ROOT -->|"Attack Byte Volume & Critical Path"| W5
-    ROOT -->|"Attack Byte Volume & Critical Path"| W6
+    ROOT -->|"Attack Byte Volume, Critical Path & Bloat"| W1
+    ROOT -->|"Attack Byte Volume, Critical Path & Bloat"| W2
+    ROOT -->|"Attack Byte Volume, Critical Path & Bloat"| W3
+    ROOT -->|"Attack Byte Volume, Critical Path & Bloat"| W4
+    ROOT -->|"Attack Byte Volume, Critical Path & Bloat"| W5
+    ROOT -->|"Attack Byte Volume, Critical Path & Bloat"| W6
+    ROOT -->|"Attack Byte Volume, Critical Path & Bloat"| W7
 
     ROOT -.->|"Hit Hardware / OS Ceiling"| C1
     ROOT -.->|"Hit Hardware / OS Ceiling"| C2

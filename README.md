@@ -2,43 +2,119 @@
 
 **Minimal, zero-bloat, maximum-cohesion LLM inference engine engineered specifically for `Qwen4-35B-A3B` + `DFlash2` at 200k context on a single 12 GiB RTX 4070 (`sm_89`) and Intel Core `i5-12600K` (64 GiB DDR5-4800, PCIe 4.0 x8).**
 
-Nano Inference strips away multi-vendor backends, unused model families, vision pipelines, LoRA/cvec adapters, and non-DFlash2 drafters so every layer of the stack -- from Linux `io_uring` and x86-64 `AVX2/AVX-VNNI` inline assembly to `sm_89` PTX Tensor Core kernels, 12 GiB VRAM allocation, and static CUDA graph capture -- operates as one cohesive, roofline-driven pipeline.
+Nano Inference strips away multi-vendor backends, unused model families, vision pipelines, LoRA/cvec adapters, dead GGML ops/quants, backward/autodiff scaffolding, and non-DFlash2 drafters (`-383,459` net LOC, `73 -> 34 MiB` binaries, `0` strict unused warnings in [DEF-057](docs/defects/DEF-057.md)) so every layer of the stack -- from Linux `io_uring` and x86-64 `AVX2/AVX-VNNI` inline assembly to `sm_89` PTX Tensor Core kernels, 12 GiB VRAM allocation, and static CUDA graph capture -- operates as one cohesive, roofline-driven pipeline.
 
-| Metric (190k Active Context, `-c 204800`) | Pre-`DEF-031` Base | `DEF-031` Baseline | **Nano Inference (`DEF-056`)** |
+| Metric (190k Active Context, `-c 204800`) | Pre-`DEF-031` Base | `DEF-031` Baseline | **Nano Inference (`DEF-057`)** |
 |---|---:|---:|---:|
-| Real un-taped `--tools` throughput | -- | -- | **`202.2 tok/s`** (`18.144 ms/round`, cat mean **`220.3 tok/s`**) |
-| Fixed 190k text-tape throughput (`8/8` exact text) | `123.7 tok/s` (`30.99 ms/r`) | `134.2 tok/s` (`26.65 ms/r`) | **`200.8 tok/s`** (`17.933 ms/r`, `202.7 tok/s` quiet `DEF-055`) |
+| Real un-taped `--tools` throughput (quiet 3-block) | -- | -- | **`205.6 tok/s`** (`17.842 ms/r`, cat mean **`224.6 tok/s`**, `0.0%` vs `q4-056` `205.5`) |
+| Fixed 190k text-tape throughput (`8/8` exact text) | `123.7 tok/s` (`30.99 ms/r`) | `134.2 tok/s` (`26.65 ms/r`) | **`203.1 tok/s`** (`17.733 ms/r`, cat mean **`224.1 tok/s`**, `0.0%` vs `q4-056` `203.1`) |
 | Effective MoE cache in 12 GiB VRAM | `5,400 MiB` (fixed-7) | `4,995 MiB` | **`~8,083 MiB`** (`7,530` dedicated + `~553` borrowed) |
 | Server Host RAM (`VmRSS` / `RssAnon`) | `35.0 GiB` / `11.05 GiB` | `35.0 GiB` / `11.05 GiB` | **`23.52 GiB` / `0.59 GiB`** (`VmSwap = 0`, `-8.0 s` startup) |
-| Weight & numerical fidelity (`UD-Q4_K_XL` untouched) | Reference | Reference | **`Mean KLD = 0.000000`**, **`100.000%` top-1**, **`6/6` 0->200k pass** |
+| Binary footprint & code surface (`q4-056 -> q4-057`) | `73 MiB` / `1,238` files | `73 MiB` / `101` ops | **`34 MiB` (`-53.4%`)**, **`-383,459` LOC**, **`559` files**, **`51` ops**, **`0` warnings** |
+| Weight & numerical fidelity (`UD-Q4_K_XL` untouched) | Reference | Reference | **`Mean KLD = 0.000000`**, **`100.000%` top-1**, **`4,316/4,316` CUDA ops**, **`17/17` ctest** |
 
 > Deep-dive engineering reference:
-> - [docs/ARCHITECTURE_FLOWS.md](docs/ARCHITECTURE_FLOWS.md) -- Complete execution flows, 200k 3-tier memory architecture, MoE hybrid GPU/CPU pipeline, DFlash2 speculative sequence, two-phase assembly methodology, and hardware ceiling analysis.
-> - [docs/DEFECTS.md](docs/DEFECTS.md) -- Full measured defect, constraint, and negative-experiment ledger (`DEF-001` through `DEF-056`).
+> - [docs/ARCHITECTURE_FLOWS.md](docs/ARCHITECTURE_FLOWS.md) -- Story-telling directory architecture, `DEF-057` footprint charts, complete execution flows, 200k 3-tier memory architecture, MoE hybrid GPU/CPU pipeline, DFlash2 speculative sequence, two-phase assembly methodology, and hardware ceiling analysis.
+> - [docs/DEFECTS.md](docs/DEFECTS.md) -- Full measured defect, constraint, refactoring, and negative-experiment ledger (`DEF-001` through `DEF-057`).
 
 ---
 
 ## Performance Progression at 190k Context
 
-Every step from `DEF-031` through `DEF-056` was validated via 3-block interleaved A/B runs on `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash v9 Q4_K` (`-c 204800`, `Q8_0` KV, `F32` GDN state, 8 active routed experts).
+Every step from `DEF-031` through `DEF-057` was validated via 3-block interleaved A/B runs on `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash v9 Q4_K` (`-c 204800`, `Q8_0` KV, `F32` GDN state, 8 active routed experts). In `DEF-057`, paired idle-host verification against golden `q4-056` confirmed **0.0% performance regression**: `205.6 vs 205.5 tok/s` (`17.842 vs 17.852 ms/r`, `-0.1%`, 95% CI `-0.2% to +0.1%`) on real un-taped `--tools` and `203.1 vs 203.1 tok/s` (`17.733 vs 17.735 ms/r`, `-0.0%`, 95% CI `-0.4% to +0.3%`) on the fixed text tape.
 
 ```mermaid
 xychart-beta
     title "Nano Inference 190k Context Throughput Progression (tok/s)"
-    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056"]
-    y-axis "Throughput (tok/s)" 110 --> 215
-    bar [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2]
-    line [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2]
+    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056", "D057"]
+    y-axis "Throughput (tok/s)" 110 --> 220
+    bar [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2, 205.6]
+    line [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2, 205.6]
 ```
 
-### Final Real 190k Throughput by Workload Category (`DEF-056`)
+### Final Real 190k Throughput by Workload Category (`DEF-057`, Paired `q4-057` vs `q4-056`)
 
 ```mermaid
 xychart-beta
-    title "Final Real Un-Taped 190k Throughput by Category (DEF-056, tok/s)"
+    title "Final Real Un-Taped 190k Throughput by Category (DEF-057, tok/s)"
     x-axis ["Prose", "Tool Calls", "Math", "Code", "Total Pool", "Cat Mean"]
-    y-axis "Throughput (tok/s)" 0 --> 280
-    bar [140.0, 208.3, 256.7, 264.1, 202.2, 220.3]
+    y-axis "Throughput (tok/s)" 0 --> 285
+    bar [140.8, 213.5, 263.2, 269.8, 205.6, 224.6]
+```
+
+---
+
+## Zero-Bloat Codebase Architecture & Footprint (`DEF-057`)
+
+Across Waves 1-6 (`8be5294 -> bc2e1c7`, [DEF-057](docs/defects/DEF-057.md)), Nano Inference eliminated **`-383,459` net LOC** (`1,130` files changed, `+27,603 / -411,062`), shrank tracked files from **`1,238 -> 559` (`-54.8%`)**, cut **`GGML_OP_COUNT` from `101 -> 51`** (removing the entire backward/autodiff engine and 19 dead quant formats), decomposed five 2,000-5,244 line monoliths into focused domain modules, and reached **`0` strict unused compiler warnings** with **0.0% 190k regression**.
+
+### Binary Footprint Reduction: `q4-056` (Bar) vs `q4-057` (Line)
+
+```mermaid
+xychart-beta
+    title "DEF-057 Binary Footprint: q4-056 (Bar) vs q4-057 (Line) (MiB)"
+    x-axis ["Total", "ggml-cuda", "common", "libllama", "ggml-cpu", "libmtmd", "ggml-base"]
+    y-axis "Size (MiB)" 0 --> 80
+    bar [73.0, 58.0, 6.0, 3.7, 1.5, 0.9, 0.8]
+    line [34.0, 24.0, 3.8, 3.2, 0.6, 0.0, 0.5]
+```
+
+| Refactor Metric (`8be5294 -> bc2e1c7`) | `q4-056` | `q4-057` | Delta |
+|---|---:|---:|---:|
+| Total Binary Footprint (`libggml-cuda.so` `58 -> 24 MiB`) | `73 MiB` | **`34 MiB`** | **`-53.4%`** (`-58.6%` CUDA) |
+| Tracked Repository Files / Active C/C++/CUDA LOC | `1,238` files | **`559` files** / `241,021` LOC (`397` files) | **`-54.8%` files**, **`-383,459` net LOC** |
+| Core IR & Strict Hygiene (`-Wall -Wextra -Wunused-*`) | `101` GGML ops | **`51` GGML ops** / **`0` warnings** | **`-49.5%` ops**, `0` unused warnings |
+| 190k Real / Fixed-Tape Throughput (`8/8` exact text) | `205.5` / `203.1 tok/s` | **`205.6` / `203.1 tok/s`** | **`0.0%` regression** (`-0.1% / -0.0%` ms/r) |
+
+### Cohesive Story-Telling Directory Map
+
+Every top-level directory maps cleanly to one runtime layer and execution stage -- from HTTP/CLI entrypoints through DFlash2 speculation and hybrid MoE orchestration down to `sm_89` PTX and `AVX2/AVX-VNNI` assembly kernels:
+
+```mermaid
+flowchart LR
+    subgraph L1 ["1. Entrypoints (tools/)"]
+        T1["tools/server/: server.cpp, server-routes.cpp, server-loop.cpp, server-context.cpp, server-slot.h, server-spec.h"]
+        T2["tools/perplexity/: perplexity.cpp (KLD & PPL Gate)"]
+    end
+
+    subgraph L2 ["2. Control & Protocols (common/)"]
+        C1["common/cli/: arg.cpp, common.cpp, log.cpp"]
+        C2["common/chat/: jinja/, parsers/qwen3-coder.cpp, peg-parser.cpp"]
+        C3["common/sampling/: sampling.cpp, reasoning-budget.cpp"]
+        C4["common/speculative/: speculative.cpp (DFlash2 p_path=0.4)"]
+    end
+
+    subgraph L3 ["3. Engine Orchestration (src/)"]
+        S1["src/runtime/: llama-context.cpp, llama-graph.cpp, llama-batch.cpp"]
+        S2["src/model/: llama-model-loader.cpp, llama-mmap.cpp (O_DIRECT + io_uring PLE)"]
+        S3["src/models/: qwen4exp-{model,ple,qsa,graph}.cpp, dflash2.cpp, delta-net-base.cpp"]
+        S4["src/memory/: llama-kv-cache.cpp, llama-kv-cells.h (AVX2), hybrid-idx, recurrent"]
+        S5["src/moe/: moe-cache.cpp, moe-cache-{borrow,copy,host}.cpp, moe-cache-lru.h"]
+    end
+
+    subgraph L4 ["4. Tensor IR & Hardware Backends (ggml/src/)"]
+        G1["ggml/src/core/: 51-Op Forward IR, Allocator, ggml-quants.c, gguf.cpp"]
+        G2["ggml/src/ggml-cuda/: runtime/, attention/, matmul/, moe/, recurrent/, speculative/, elementwise/"]
+        G3["ggml/src/ggml-cpu/: moe-fast/ (Q4K/Q5K/Q6K/Reduce ASM), quants/ (AVX2/VNNI q8_K), ops/, tiled/"]
+    end
+
+    T1 --> C1
+    T1 --> C2
+    T1 --> C3
+    T1 --> C4
+    T2 --> C1
+    C4 --> S1
+    C1 --> S2
+    S1 --> S3
+    S1 --> S4
+    S1 --> S5
+    S2 --> G1
+    S3 --> G1
+    S4 --> G1
+    S5 --> G2
+    S5 --> G3
+    G1 --> G2
+    G1 --> G3
 ```
 
 ---
@@ -102,23 +178,23 @@ Nano Inference applies a disciplined two-phase optimization workflow (Phase 1 hi
 | **12 GiB VRAM Reclamation** | Host-resident Q8_0 KV with `362 MiB` 4-cell VRAM window (`42.8 -> 3.63 MiB/r` host read); host-map cold lookup tables (`token_embd`, raw `indexer_k`, DFlash2 selector tables); borrow `~553 MiB` idle prefill compute buffer for 252 `q6_K` slots; shrink DFlash2 reserve (`507.5 -> 15.9 MiB`); cap graph cache at 16 | Effective MoE cache **`4,995 -> ~8,083 MiB` (`+61.8%`)**; **`+35 tok/s`** cumulative | [DEF-034](docs/defects/DEF-034.md), [DEF-035](docs/defects/DEF-035.md), [DEF-040](docs/defects/DEF-040.md), [DEF-043](docs/defects/DEF-043.md) |
 | **Adaptive Speculation & Warm Cache** | Retain variable-length decode CUDA graphs (`<= 16`) with `p_path = 0.4` draft early-stop; learn CRF/LRU expert statistics during large prompt ubatches and populate cache via deferred D2D copies | **`123.7 -> 134.2 tok/s`** (`DEF-031`) and **`164.8 -> 174.3 tok/s`** (`DEF-039`, `-7.0%` clean ms/r) | [DEF-031](docs/defects/DEF-031.md), [DEF-039](docs/defects/DEF-039.md) |
 | **`sm_89` PTX Tensor Core & Fusion Kernels** | Zero-spill PTX kernels for GQA-8 `Q8_0` FlashAttn (`4.25x`), FP16 TC `lightning_indexer` (`3.11x`), INT8 TC small-K `Q8_0` (`2.22x/1.53x`), 3-launch 11-bit radix `top_k` (`2.90x`), split `argmax` (`3.52x`), fused `dflash2_conv`/`selector` (`5.3x/7.9x`), `cache_assign_ptx` + zero-miss fence skip, and restored `dsv4_hc_post` fusion | Cuts `> 3.5 ms/round` of critical-path GPU latency; crosses `>= 200 tok/s` | [DEF-042](docs/defects/DEF-042.md), [DEF-045](docs/defects/DEF-045.md) - [DEF-049](docs/defects/DEF-049.md), [DEF-051](docs/defects/DEF-051.md), [DEF-053](docs/defects/DEF-053.md) |
-| **x86-64 `AVX2/AVX-VNNI` CPU Critical Path** | 6-P-core dynamic 64 KiB work-stealing pool; zero-spill `AVX2/AVX-VNNI` ASM `Q4_K`/`Q5_K`/`Q6_K` multi-token dot products (`-20%..-35%`); AVX2 weighted CPU MoE reduction (`1.95x`, cuts PCIe miss merge `176-280 KiB -> <= 64 KiB`); AVX2/VNNI `quantize_row_q8_K` (`14.1x-20.1x`); flat bitset + AVX2 KV extract (`68.6x`) & 190k mask (`4.65x`) | Sustains `54-59 GB/s` on DDR5-4800 (`65-67 GB/s` peak); pushes quiet tape to **`202.7 tok/s`** | [DEF-032](docs/defects/DEF-032.md), [DEF-041](docs/defects/DEF-041.md), [DEF-050](docs/defects/DEF-050.md), [DEF-053](docs/defects/DEF-053.md), [DEF-055](docs/defects/DEF-055.md) |
+| **x86-64 `AVX2/AVX-VNNI` CPU Critical Path** | 6-P-core dynamic 64 KiB work-stealing pool; zero-spill `AVX2/AVX-VNNI` ASM `Q4_K`/`Q5_K`/`Q6_K` multi-token dot products (`-20%..-35%`); AVX2 weighted CPU MoE reduction (`1.95x`, cuts PCIe miss merge `176-280 KiB -> <= 64 KiB`); AVX2/VNNI `quantize_row_q8_K` (`14.1x-20.1x`); flat bitset + AVX2 KV extract (`68.6x`) & 190k mask (`4.65x`) | Sustains `54-59 GB/s` on DDR5-4800 (`65-67 GB/s` peak); reaches **`203.1` tape / `205.6` real tok/s** | [DEF-032](docs/defects/DEF-032.md), [DEF-041](docs/defects/DEF-041.md), [DEF-050](docs/defects/DEF-050.md), [DEF-053](docs/defects/DEF-053.md), [DEF-055](docs/defects/DEF-055.md) |
 | **Zero-Copy Lazy PLE + Async `io_uring`** | Keep `10.73 GiB` `IQ4_NL` PLE shard `MAP_SHARED` file-backed under `-lm dio`; submit non-blocking fixed-file `io_uring` reads into 2-slot ping-pong `CUDA0_Mapped` buffer overlapped behind Layer 0; sync & dequantize on GPU via coherent `ld.global.cv` + FIFO `hdr[2]` PTX kernel (`7.3 us`) | **`VmRSS 35.0 -> 23.52 GiB`**, **`RssAnon 11.05 -> 0.59 GiB`**, startup **`20.1 -> 12.1 s`**, 100% of `549 us` I/O hidden | [DEF-052](docs/defects/DEF-052.md), [DEF-056](docs/defects/DEF-056.md) |
-| **Zero-Bloat Engine Scope** | Single-GPU `sm_89`, `qwen4exp` + `dflash2` only, `llama-server` + `llama-perplexity` only; pruned LoRA, cvec, mtmd/vision, disk prompt cache, non-DFlash2 drafters, unused backends and tools | Minimal binary surface, fast builds, zero dead dispatch paths | Repo structure (`src/models/`, `tools/`) |
+| **Zero-Bloat Engine & Story-Telling Layout** | Pruned 50 dead GGML ops (`101 -> 51`), autodiff, 19 unused quants, dead CUDA kernels, LoRA/cvec, mtmd/wuffs, non-DFlash2 drafters, and hundreds of dead model/hparams fields; decomposed 5 monoliths (`2k-5.2k` LOC) into cohesive directories (`tools/`, `common/`, `src/`, `ggml/src/`) | **`-383,459` net LOC**, **`73 -> 34 MiB` (`-53.4%`)**, **`1,238 -> 559` files**, **`0` strict warnings**, **`0.0%` regression** | [DEF-057](docs/defects/DEF-057.md) |
 
 ---
 
-## Hardware and Quality Guarantees (`DEF-056`)
+## Hardware and Quality Guarantees (`DEF-057`)
 
-Nano Inference never alters model weights, never degrades KV precision below `Q8_0`, never drops GDN recurrent state below `F32`, and never prunes active experts below `8`.
+Nano Inference never alters model weights, never degrades KV precision below `Q8_0`, never drops GDN recurrent state below `F32`, and never prunes active experts below `8`. All Phase 1 C++/CUDA originals remain preserved commented alongside active Phase 2 PTX/AVX2-VNNI ASM kernels.
 
-| Verification Gate | Exact Configuration | Measured Result |
+| Verification Gate | Exact Configuration | Measured Result (`q4-057` vs `q4-056`) |
 |---|---|---|
-| 3-Domain KL-Divergence & PPL (`text` / `code` / `math`) | `llama-perplexity -c 512 -b 512 -ub 512 --chunks 8` vs `UD-Q4_K_XL` reference | **`Mean KLD = 0.000000`** (`Max <= 0.000062`), **`Same top p = 100.000%`**, PPL delta `+0.0001%..+0.20%` |
-| Pipelined Small-Ubatch Async PLE Parity | `--moe-cache-mib 0 -c 512 -b 512 -ub 8 --chunks 2` (`q4-051` vs `q4-056`) | **`Mean KLD = 0.000000 +/- 0.000000`**, **`Same top p = 100.000%`**, `PPL 2.8076 vs 2.8076` |
-| Full-Context `0 -> 190,578 -> 198,889` 6-Turn Suite | `-c 204800 -ctk q8_0 -ctv q8_0 -lm dio -lzm off --moe-cache-mib 7530 --moe-cache-cpu-share 0.7` | **6/6 PASS** (3/3 needles across 190k, Python AST + execution, math, strict JSON tool call, 200k addendum recall, 400-tok anti-loop prose), `0` OOM, `0/0` graph reallocs |
-| Unit & Kernel Parity Suite | `test-moe-cache-ops`, `test-kv-window`, `test-backend-ops -b CUDA0` | `41/41` MoE cache ops; `5,308,416/5,308,416` KV window values (`0` diff); `465/465` Q8_0 FA, `448/448` K-quant `MUL_MAT`, `534/534` `TOP_K`, `320/320` `LIGHTNING_INDEXER`, `16/16` `ARGMAX`, `14/14` `DFLASH2` |
-| Short/Medium Context Regression Check | `~1.7k / ~15k / ~75k` context (`q4-038` -> `q4-055/056`) | `174.9 -> 189.9` (`+8.6%`), `167.3 -> 185.9` (`+11.1%`), `165.9 -> 185.4 tok/s` (`+11.8%`) |
+| Unit, Fuzz, Backend Parity & Compiler Hygiene | `ctest`, `test-tiled-mulmat --fuzz`, `test-backend-ops -b CUDA0`, strict `-Wall -Wextra -Wunused-*` | **`17/17` ctest PASS**, fuzz PASS, **`4,316/4,316` CUDA0 ops PASS**, **`0` strict unused warnings** |
+| 3-Domain KL-Divergence & PPL (`text` / `code` / `math`) | `llama-perplexity -c 512 -b 512 -ub 512 --chunks 8` vs `UD-Q4_K_XL` reference | **`Mean KLD = 0.000000`** (`Max <= 0.000062`, bit-identical to `q4-056`), **`Same top p = 100.000%`**, PPL delta `+0.0001%..+0.20%` |
+| Pipelined Small-Ubatch Async PLE Check | `llama-perplexity` `code` `-c 512 -b 512 -ub 8 --chunks 2` | `Mean KLD = 0.022665`, `PPL = 2.820683` (clean, no async PLE hazard) |
+| Full-Context `0 -> 190,576 -> 198,862` Live Suite + Tool-Call Parity | `-c 204800 -ctk q8_0 -ctv q8_0 -lm dio -lzm off --moe-cache-mib 7530 --moe-cache-cpu-share 0.7` | **All turns PASS**: 3/3 needles across 190k (`327 tok/s` prefill, `132.0 tok/s` gen), Python AST + runtime (`239.7 tok/s`), math (`255.0 tok/s`), 200k addendum (`360 tok/s` prefill), 400-tok prose (`136.0 tok/s`), Gate 4 `tool_calls` JSON bit-identical at `191,807` tok, `0` OOM, `0` graph reallocs |
+| 3-Block Interleaved 190k Speed Parity (`191,807` tok) | `--tools` real (`537` r) & `LLAMA_SPEC_TAPE_TEXT=1` (`547` r), `0.02-0.05` other cores | Real: **`205.6 vs 205.5 tok/s`** (`17.842 vs 17.852 ms/r`, `-0.1%`, `8/8` exact); Tape: **`203.1 vs 203.1 tok/s`** (`17.733 vs 17.735 ms/r`, `-0.0%`, `8/8` exact), `0.00` faults, `0%` stalls, `118 W` |
 
 ---
 
@@ -165,18 +241,18 @@ Notes on operational flags:
 ### 3. Run Verification Tests
 
 ```bash
-cmake --build build --target test-moe-cache-ops test-kv-window test-backend-ops -j
-./build/bin/test-moe-cache-ops
-./build/bin/test-kv-window
-./build/bin/test-backend-ops test -b CUDA0 -o DFLASH2_CONV -o DFLASH2_SELECTOR -o LIGHTNING_INDEXER -o TOP_K -o ARGMAX
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+./build/bin/test-tiled-mulmat --fuzz
+./build/bin/test-backend-ops test -b CUDA0
 ```
 
 ---
 
 ## Documentation
 
-- [Architecture, Execution Flows, and Optimization Analysis](docs/ARCHITECTURE_FLOWS.md) -- Detailed Mermaid execution flows, 3-tier 200k memory map, MoE cache hybrid pipeline, DFlash2 sequence, two-phase assembly workflow, latency tables, and ceiling map.
-- [Defect and Experiment Ledger](docs/DEFECTS.md) -- Complete chronological record (`DEF-001` through `DEF-056`) of fixes, silicon limits, and disproved hypotheses.
+- [Architecture, Execution Flows, and Optimization Analysis](docs/ARCHITECTURE_FLOWS.md) -- Story-telling directory architecture, `DEF-057` footprint charts, detailed Mermaid execution flows, 3-tier 200k memory map, MoE cache hybrid pipeline, DFlash2 sequence, two-phase assembly workflow, latency tables, and ceiling map.
+- [Defect and Experiment Ledger](docs/DEFECTS.md) -- Complete chronological record (`DEF-001` through `DEF-057`) of fixes, silicon limits, refactoring milestones, and disproved hypotheses.
 - [MoE Weight Cache Reference](docs/moe-cache.md) -- In-graph GPU cache, direct I/O, and argument tuning guide.
 - [Speculative Decoding Reference](docs/speculative.md) -- DFlash2 block-diffusion and selector overview.
 - [Bibliography](docs/BIBLIOGRAPHY.md) -- Research references and candidate technique rankings.
