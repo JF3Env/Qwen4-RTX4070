@@ -50,15 +50,7 @@ if (CUDAToolkit_FOUND)
         add_compile_definitions(GGML_CUDA_USE_GRAPHS)
     endif()
 
-    if (GGML_CUDA_NO_VMM)
-        add_compile_definitions(GGML_CUDA_NO_VMM)
-    endif()
-
-    target_link_libraries(ggml-cuda PRIVATE CUDA::cudart CUDA::cublas CUDA::cublasLt)
-
-    if (NOT GGML_CUDA_NO_VMM)
-        target_link_libraries(ggml-cuda PRIVATE CUDA::cuda_driver)
-    endif()
+    target_link_libraries(ggml-cuda PRIVATE CUDA::cudart CUDA::cublas CUDA::cublasLt CUDA::cuda_driver)
 
     set(CUDA_CXX_FLAGS "")
 

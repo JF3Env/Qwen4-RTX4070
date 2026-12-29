@@ -86,7 +86,6 @@ option(GGML_SCHED_NO_REALLOC                "ggml: disallow reallocations in ggm
 
 # CUDA backend
 option(GGML_CUDA                            "ggml: use CUDA"                                  OFF)
-option(GGML_CUDA_NO_VMM                     "ggml: do not try to use CUDA VMM"                OFF)
 set   (GGML_CUDA_FA_QUANTS "q8_0-q8_0;f16-f16" CACHE STRING
                                             "ggml: FlashAttention K-V type combinations to compile, \"all\" or a list such as \"q8_0-q8_0;f16-f16\"")
 option(GGML_CUDA_GRAPHS                     "ggml: use CUDA graphs (Nano Inference)"          ${GGML_CUDA_GRAPHS_DEFAULT})

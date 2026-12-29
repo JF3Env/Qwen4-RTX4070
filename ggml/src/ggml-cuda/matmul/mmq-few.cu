@@ -35,7 +35,6 @@ static constexpr __host__ __device__ int mmq_few_unit_size(const ggml_type type)
         case GGML_TYPE_Q4_K:   return mmq_few_unit_size_of<GGML_TYPE_Q4_K>();
         case GGML_TYPE_Q5_K:   return mmq_few_unit_size_of<GGML_TYPE_Q5_K>();
         case GGML_TYPE_Q6_K:   return mmq_few_unit_size_of<GGML_TYPE_Q6_K>();
-        case GGML_TYPE_IQ4_NL: return mmq_few_unit_size_of<GGML_TYPE_IQ4_NL>();
         default:               return 0;
     }
 }
@@ -93,7 +92,6 @@ bool ggml_cuda_mmq_few_fusion_supported(const ggml_type type) {
         case GGML_TYPE_Q4_K:
         case GGML_TYPE_Q5_K:
         case GGML_TYPE_Q6_K:
-        case GGML_TYPE_IQ4_NL:
             return true;
         default:
             return false;
@@ -102,7 +100,7 @@ bool ggml_cuda_mmq_few_fusion_supported(const ggml_type type) {
 
 // With Q6_K and Q8_0 two CUDA blocks with 32-row tiles would not fit into an SM.
 static constexpr __host__ __device__ bool mmq_few_tall_supported(const ggml_type type) {
-    return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K || type == GGML_TYPE_IQ4_NL;
+    return type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K;
 }
 
 // MUL_MAT_ID with fewer than 2 units of 256 values per warp: the warps split the rows, each warp has its own 16 rows.
@@ -356,9 +354,9 @@ static __device__ __forceinline__ void mmq_few_vec_dot_q6_K(const char * const (
     mmq_few_add_scaled(sum, d, sum_d);
 }
 
-// Q8_0 and IQ4_NL have a block with its own scale per 32 values.
-template <ggml_type type, int ncg>
-static __device__ __forceinline__ void mmq_few_vec_dot_q8_0_iq4_nl(const char * const (&x)[2], const mmq_few_y_frag (&yf)[ncg], float (&sum)[ncg][4]) {
+// Q8_0 has a block with its own scale per 32 values.
+template <int ncg>
+static __device__ __forceinline__ void mmq_few_vec_dot_q8_0(const char * const (&x)[2], const mmq_few_y_frag (&yf)[ncg], float (&sum)[ncg][4]) {
     const int t = threadIdx.x % 4;
 
 #pragma unroll
@@ -368,27 +366,19 @@ static __device__ __forceinline__ void mmq_few_vec_dot_q8_0_iq4_nl(const char * 
         float d[2];
 #pragma unroll
         for (int r = 0; r < 2; ++r) {
-            if constexpr (type == GGML_TYPE_Q8_0) {
-                const block_q8_0 * bx = (const block_q8_0 *) x[r] + s;
-                lo[r] = get_int_b2(bx->qs,      t);
-                hi[r] = get_int_b2(bx->qs + 16, t);
-                d[r]  = __half2float(bx->d);
-            } else {
-                const block_iq4_nl * bx = (const block_iq4_nl *) x[r] + s;
-                const int2 v = get_int_from_table_16(get_int_b2(bx->qs, t), kvalues_iq4nl);
-                lo[r] = v.x;
-                hi[r] = v.y;
-                d[r]  = __half2float(bx->d);
-            }
+            const block_q8_0 * bx = (const block_q8_0 *) x[r] + s;
+            lo[r] = get_int_b2(bx->qs,      t);
+            hi[r] = get_int_b2(bx->qs + 16, t);
+            d[r]  = __half2float(bx->d);
         }
-        mmq_few_mma_add<type>(lo, hi, d, yf, s, sum);
+        mmq_few_mma_add<GGML_TYPE_Q8_0>(lo, hi, d, yf, s, sum);
     }
 }
 
 template <ggml_type type, int ncg>
 static __device__ __forceinline__ void mmq_few_vec_dot(const char * const (&x)[2], const mmq_few_y_frag (&yf)[ncg], float (&sum)[ncg][4]) {
-    if constexpr (type == GGML_TYPE_Q8_0 || type == GGML_TYPE_IQ4_NL) {
-        mmq_few_vec_dot_q8_0_iq4_nl<type, ncg>(x, yf, sum);
+    if constexpr (type == GGML_TYPE_Q8_0) {
+        mmq_few_vec_dot_q8_0<ncg>(x, yf, sum);
     } else if constexpr (type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) {
         mmq_few_vec_dot_q45_K<type, ncg>(x, yf, sum);
     } else if constexpr (type == GGML_TYPE_Q6_K) {
@@ -845,9 +835,6 @@ void ggml_cuda_mul_mat_q_few(ggml_backend_cuda_context & ctx, const ggml_tensor 
         case GGML_TYPE_Q6_K:
             launch_mul_mat_q_few_switch_ncg<GGML_TYPE_Q6_K>(src0, src1, dst, src1_q_ptr, pairs.get(), npairs_max, ncg, stream, gate, glu_op, glu_limit);
             break;
-        case GGML_TYPE_IQ4_NL:
-            launch_mul_mat_q_few_switch_ncg<GGML_TYPE_IQ4_NL>(src0, src1, dst, src1_q_ptr, pairs.get(), npairs_max, ncg, stream, gate, glu_op, glu_limit);
-            break;
         default:
             GGML_ABORT("unsupported type for few-row MMQ");
     }
@@ -865,7 +852,6 @@ static int ggml_cuda_mmq_few_min_ncols(const ggml_type type, const int64_t ne00,
     switch (type) { // tuned on RTX 4070 / Ada Lovelace
         case GGML_TYPE_Q5_K:   return 3;
         case GGML_TYPE_Q4_K:   return 4;
-        case GGML_TYPE_IQ4_NL: return 4;
         case GGML_TYPE_Q6_K:   return 4;
         case GGML_TYPE_Q8_0:   return 5;
         default:               return 0;

@@ -22,7 +22,6 @@ static constexpr __device__ vec_dot_q_cuda_t get_vec_dot_q_cuda(ggml_type type) 
         case GGML_TYPE_Q4_K:   return vec_dot_q4_K_q8_1;
         case GGML_TYPE_Q5_K:   return vec_dot_q5_K_q8_1;
         case GGML_TYPE_Q6_K:   return vec_dot_q6_K_q8_1;
-        case GGML_TYPE_IQ4_NL: return vec_dot_iq4_nl_q8_1;
         default:               return nullptr;
     }
 }
@@ -33,7 +32,6 @@ static constexpr __host__ __device__ int get_vdr_mmvq(ggml_type type) {
         case GGML_TYPE_Q4_K:   return VDR_Q4_K_Q8_1_MMVQ;
         case GGML_TYPE_Q5_K:   return VDR_Q5_K_Q8_1_MMVQ;
         case GGML_TYPE_Q6_K:   return VDR_Q6_K_Q8_1_MMVQ;
-        case GGML_TYPE_IQ4_NL: return VDR_IQ4_NL_Q8_1_MMVQ;
         default:               return 1;
     }
 }
@@ -1256,12 +1254,6 @@ static void mul_mat_vec_q_switch_type(
                  nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
                  nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
             break;
-        case GGML_TYPE_IQ4_NL:
-            mul_mat_vec_q_switch_ncols_dst<GGML_TYPE_IQ4_NL>
-                (vx, vy, ids, fusion, dst, type_dst, ncols_x, nrows_x, ncols_dst, nrows_dst, stride_row_x, stride_col_y, stride_col_dst,
-                 nchannels_x, nchannels_y, nchannels_dst, stride_channel_x, stride_channel_y, stride_channel_dst,
-                 nsamples_x, nsamples_dst, stride_sample_x, stride_sample_y, stride_sample_dst, ids_stride, stream);
-            break;
         default:
             GGML_ABORT("fatal error");
     }
@@ -1356,7 +1348,6 @@ static bool mul_mat_vec_q_group_switch_type(const ggml_type type, const F & f) {
         case GGML_TYPE_Q4_K:   f(std::integral_constant<ggml_type, GGML_TYPE_Q4_K>{});   return true;
         case GGML_TYPE_Q5_K:   f(std::integral_constant<ggml_type, GGML_TYPE_Q5_K>{});   return true;
         case GGML_TYPE_Q6_K:   f(std::integral_constant<ggml_type, GGML_TYPE_Q6_K>{});   return true;
-        case GGML_TYPE_IQ4_NL: f(std::integral_constant<ggml_type, GGML_TYPE_IQ4_NL>{}); return true;
         default:               return false;
     }
 }

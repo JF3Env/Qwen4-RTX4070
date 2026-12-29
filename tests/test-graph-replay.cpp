@@ -442,7 +442,7 @@ static bool test_device(ggml_backend_dev_t dev) {
 
     printf("%s\n", ggml_backend_dev_name(dev));
     for (const ggml_type type : {
-             GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_NL, GGML_TYPE_BF16, GGML_TYPE_F16,
+             GGML_TYPE_Q8_0, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_BF16, GGML_TYPE_F16,
          }) {
         for (const bool experts : { false, true }) {
             for (const bool many_first : { true, false }) {
