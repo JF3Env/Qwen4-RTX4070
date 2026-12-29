@@ -203,24 +203,6 @@ static void ggml_set_op_params_f32(struct ggml_tensor * tensor, uint32_t i, floa
     ((float *)(tensor->op_params))[i] = value;
 }
 
-struct ggml_map_custom1_op_params {
-    ggml_custom1_op_t  fun;
-    int                n_tasks;
-    void             * userdata;
-};
-
-struct ggml_map_custom2_op_params {
-    ggml_custom2_op_t   fun;
-    int                 n_tasks;
-    void              * userdata;
-};
-
-struct ggml_map_custom3_op_params {
-    ggml_custom3_op_t fun;
-    int               n_tasks;
-    void            * userdata;
-};
-
 struct ggml_custom_op_params {
     ggml_custom_op_t fun;
     int              n_tasks;

@@ -38,8 +38,6 @@ double mean_abs_asymm(const float * a, const float * b, const size_t n, const st
 std::string var_to_str(const std::string & x);
 std::string var_to_str(ggml_type type);
 std::string var_to_str(ggml_prec prec);
-std::string var_to_str(ggml_op_pool pool);
-std::string var_to_str(ggml_scale_mode mode);
 std::string var_to_str(const std::array<int32_t, GGML_MAX_OP_PARAMS / sizeof(int32_t)> & params);
 
 template<typename T>
@@ -289,7 +287,7 @@ const char * test_group_name(test_group group);
 
 // when adding a ggml op: list it here if its tests belong in a group other than TEST_GROUP_OTHER,
 // then update the count
-static_assert(GGML_OP_COUNT == 101, "GGML_OP_COUNT changed: check the group of the new op in test_op_group()");
+static_assert(GGML_OP_COUNT == 51, "GGML_OP_COUNT changed: check the group of the new op in test_op_group()");
 
 test_group test_op_group(ggml_op op);
 
@@ -428,8 +426,6 @@ struct test_case {
     bool eval_perf(ggml_backend_t backend, const char * op_names_filter, printer * output_printer);
 
     bool eval_support(ggml_backend_t backend, const char * op_names_filter, printer * output_printer);
-
-    bool eval_grad(ggml_backend_t backend, const char * op_names_filter, printer * output_printer);
 };
 
 // the test cases of each group, defined in tests/test-backend-ops/<group>.cpp

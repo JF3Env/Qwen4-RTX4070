@@ -422,7 +422,7 @@ static void test_fill_leftover_space() {
     ggml_tensor * x[4];
     x[0] = make_input_with_size(ctx, 8);
     x[1] = ggml_pad(ctx, x[0], 2, 0, 0, 0);
-    x[3] = ggml_mean(ctx, x[1]);
+    x[3] = ggml_sum_rows(ctx, x[1]);
     assign_names(ctx);
 
     ggml_gallocr_ptr galloc = allocate_graph(graph, x[3], &backend.buffer_type);
@@ -504,8 +504,8 @@ static void test_merge_free_block(size_t max_buffer_size) {
     x[0] = make_input_with_size(ctx, 16);
     x[1] = make_input_with_size(ctx, 16);
     x[2] = make_input_with_size(ctx, 16);
-    x[3] = ggml_mean(ctx, x[0]);
-    x[4] = ggml_mean(ctx, x[1]);
+    x[3] = ggml_sum_rows(ctx, x[0]);
+    x[4] = ggml_sum_rows(ctx, x[1]);
     x[5] = ggml_pad(ctx, x[2], 2, 0, 0, 0);
     x[6] = ggml_add(ctx, x[3], x[4]);
     x[7] = ggml_pad(ctx, x[6], 5, 0, 0, 0);
@@ -533,7 +533,7 @@ static void test_free_zero_size() {
     x[5]  = ggml_pad(ctx, x[2], 1, 0, 0, 0);    // [56, 80), frees x2: [0, 32) is free
     x[6]  = ggml_cont(ctx, x[1]);               // frees x1 inside the free block [0, 32)
     x[7]  = ggml_concat(ctx, x[3], x[5], 0);    // [80, 120), frees x3 and x5: [0, 80) is free
-    x[8]  = ggml_mean(ctx, x[7]);               // [0, 8), frees x7: [8, inf) is free
+    x[8]  = ggml_sum_rows(ctx, x[7]);               // [0, 8), frees x7: [8, inf) is free
     x[9]  = ggml_pad(ctx, x[8], 31, 0, 0, 0);   // 128 bytes, fits at 8
     assign_names(ctx);
 
@@ -554,8 +554,8 @@ static void test_prefer_already_allocated_memory() {
 
     ggml_tensor * x[3];
     x[0] = make_input_with_size(ctx, 24);  // [24b][8b unused]
-    x[1] = ggml_mean(ctx, x[0]);           // [24b free][4b][4b unused]
-    x[2] = ggml_mean(ctx, x[1]);           // should be allocated in the 24b block
+    x[1] = ggml_sum_rows(ctx, x[0]);           // [24b free][4b][4b unused]
+    x[2] = ggml_sum_rows(ctx, x[1]);           // should be allocated in the 24b block
     assign_names(ctx);
 
     ggml_gallocr_ptr galloc = allocate_graph(graph, x[2], &backend.buffer_type);
@@ -589,7 +589,7 @@ static void test_multiple_buffer_types() {
     x[1] = ggml_mul(ctx, x[0], a[0]);
     x[2] = ggml_pad(ctx, x[1], 2, 0, 0, 0);
     x[3] = ggml_mul(ctx, x[2], b[0]);
-    x[4] = ggml_mean(ctx, x[3]);
+    x[4] = ggml_sum_rows(ctx, x[3]);
     x[5] = ggml_add(ctx, x[4], b[1]);
     x[6] = ggml_pad(ctx, x[5], 3, 0, 0, 0);
     x[7] = ggml_add(ctx, x[6], a[1]);

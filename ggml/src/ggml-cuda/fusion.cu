@@ -3141,8 +3141,8 @@ static bool ggml_cuda_can_move_before(const ggml_cgraph * cgraph, int first, int
     const ggml_tensor * node = cgraph->nodes[j];
     for (int k = first; k < j; ++k) {
         const ggml_tensor * t = cgraph->nodes[k];
-        // these ops can write srcs that their result does not view (e.g. ggml_internal_cache_fill writes src[1], OPT_STEP_ADAMW writes m and v)
-        if (t->op == GGML_OP_CUSTOM || t->op == GGML_OP_OPT_STEP_ADAMW) {
+        // custom ops can write srcs that their result does not view (e.g. ggml_internal_cache_fill writes src[1])
+        if (t->op == GGML_OP_CUSTOM) {
             return false;
         }
         for (int s = 0; s < GGML_MAX_SRC; ++s) {

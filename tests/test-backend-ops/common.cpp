@@ -412,31 +412,6 @@ std::string var_to_str(ggml_prec prec) {
     }
 }
 
-std::string var_to_str(ggml_op_pool pool) {
-    switch (pool) {
-        case GGML_OP_POOL_AVG:  return "avg";
-        case GGML_OP_POOL_MAX:  return "max";
-        default:                return std::to_string(pool);
-    }
-}
-
-std::string var_to_str(ggml_scale_mode mode) {
-    std::string str;
-    switch (mode & 0xFF) {
-        case GGML_SCALE_MODE_NEAREST:  str = "nearest"; break;
-        case GGML_SCALE_MODE_BILINEAR: str = "bilinear"; break;
-        case GGML_SCALE_MODE_BICUBIC:  str = "bicubic"; break;
-        default:                       str = std::to_string(mode); break;
-    }
-    if (mode & GGML_SCALE_FLAG_ALIGN_CORNERS) {
-        str += "|align_corners";
-    }
-    if (mode & GGML_SCALE_FLAG_ANTIALIAS) {
-        str += "|antialias";
-    }
-    return str;
-}
-
 std::string var_to_str(const std::array<int32_t, GGML_MAX_OP_PARAMS / sizeof(int32_t)>& params) {
     std::ostringstream oss;
     oss << "[";
@@ -1033,36 +1008,18 @@ test_group test_op_group(ggml_op op) {
     switch (op) {
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
-        case GGML_OP_OUT_PROD:
             return TEST_GROUP_GEMM;
-        case GGML_OP_CONV_2D:
-        case GGML_OP_CONV_3D:
         case GGML_OP_CONV_2D_DW:
-        case GGML_OP_CONV_TRANSPOSE_1D:
-        case GGML_OP_CONV_TRANSPOSE_2D:
         case GGML_OP_IM2COL:
-        case GGML_OP_IM2COL_BACK:
-        case GGML_OP_IM2COL_3D:
-        case GGML_OP_COL2IM_1D:
-        case GGML_OP_POOL_1D:
-        case GGML_OP_POOL_2D:
-        case GGML_OP_POOL_2D_BACK:
             return TEST_GROUP_CONV;
         case GGML_OP_FLASH_ATTN_EXT:
-        case GGML_OP_FLASH_ATTN_BACK:
         case GGML_OP_SOFT_MAX:
-        case GGML_OP_SOFT_MAX_BACK:
         case GGML_OP_ROPE:
-        case GGML_OP_ROPE_BACK:
         case GGML_OP_TOP_K_MASK:
         case GGML_OP_LIGHTNING_INDEXER:
             return TEST_GROUP_ATTENTION;
         case GGML_OP_SSM_CONV:
-        case GGML_OP_SSM_SCAN:
         case GGML_OP_GATED_DELTA_NET:
-        case GGML_OP_RWKV_WKV6:
-        case GGML_OP_RWKV_WKV7:
-        case GGML_OP_GATED_LINEAR_ATTN:
             return TEST_GROUP_RECURRENT;
         default:
             return TEST_GROUP_OTHER;
@@ -1571,256 +1528,6 @@ bool test_case::eval_support(ggml_backend_t backend, const char * op_names_filte
     return true;
 }
 
-bool test_case::eval_grad(ggml_backend_t backend, const char * op_names_filter, printer * output_printer) {
-    mode = MODE_GRAD;
-    const std::vector<float> expect = grad_expect();
-
-    ggml_init_params params = {
-        /* .mem_size = */ ggml_tensor_overhead()*128 + 2*ggml_graph_overhead_custom(GGML_DEFAULT_GRAPH_SIZE, true),
-        /* .mem_base = */ NULL,
-        /* .no_alloc = */ true,
-    };
-    ggml_context_ptr ctx(ggml_init(params)); // smart ptr
-    GGML_ASSERT(ctx);
-
-    gf = ggml_new_graph_custom(ctx.get(), GGML_DEFAULT_GRAPH_SIZE, true);
-    gb = ggml_new_graph_custom(ctx.get(), GGML_DEFAULT_GRAPH_SIZE, true);
-
-    ggml_tensor * out = build_graph(ctx.get());
-
-    if (!matches_filter(out, op_names_filter) || out->op == GGML_OP_OPT_STEP_ADAMW) {
-        return true;
-    }
-
-    if (out->type != GGML_TYPE_F32) {
-        output_printer->print_operation(test_operation_info(op_desc(out), vars(), ggml_backend_name(backend),
-                                                            test_status_t::NOT_SUPPORTED,
-                                                            out->name + std::string("->type != FP32")));
-        return true;
-    }
-
-    // Print operation info first
-    output_printer->print_operation(test_operation_info(op_desc(out), vars(), ggml_backend_name(backend)));
-
-    // check if the backend supports the ops
-    bool        supported  = true;
-    bool        any_params = false;
-    std::string failure_reason;
-
-    for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != NULL; t = ggml_get_next_tensor(ctx.get(), t)) {
-        if (!ggml_backend_supports_op(backend, t)) {
-            supported      = false;
-            failure_reason = ggml_backend_name(backend);
-            break;
-        }
-        if ((t->flags & GGML_TENSOR_FLAG_PARAM)) {
-            any_params = true;
-            if (t->type != GGML_TYPE_F32) {
-                supported      = false;
-                failure_reason = std::string(t->name) + "->type != FP32";
-                break;
-            }
-        }
-    }
-    if (!any_params) {
-        supported      = false;
-        failure_reason = op_desc(out);
-    }
-
-    if (!supported) {
-        output_printer->print_operation(test_operation_info(op_desc(out), vars(), ggml_backend_name(backend),
-                                                            test_status_t::NOT_SUPPORTED, failure_reason));
-        return true;
-    }
-
-    int64_t ngrads = 0;
-    for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != NULL; t = ggml_get_next_tensor(ctx.get(), t)) {
-        if (t->flags & GGML_TENSOR_FLAG_PARAM) {
-            ngrads += ggml_nelements(t);
-        }
-    }
-    if (ngrads > grad_nmax()) {
-        test_operation_info info(op_desc(out), vars(), ggml_backend_name(backend));
-        info.set_large_tensor_skip();
-        output_printer->print_operation(info);
-        return true;
-    }
-
-
-    if (!ggml_is_scalar(out)) {
-        out = ggml_sum(ctx.get(), out);
-        ggml_set_name(out, "sum_of_out");
-    }
-    ggml_set_loss(out);
-
-    ggml_build_forward_expand(gf, out);
-    ggml_graph_cpy(gf, gb);
-    ggml_build_backward_expand(ctx.get(), gb, nullptr);
-    if (expect.size() != 1 || expect[0] != 0.0f) {
-        GGML_ASSERT(ggml_graph_n_nodes(gb) > ggml_graph_n_nodes(gf));
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != NULL; t = ggml_get_next_tensor(ctx.get(), t)) {
-            GGML_ASSERT(!(t->flags & GGML_TENSOR_FLAG_PARAM) || ggml_graph_get_grad(gb, t)->op != GGML_OP_NONE);
-        }
-    }
-
-    for (ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != NULL; t = ggml_get_next_tensor(ctx.get(), t)) {
-        if (!ggml_backend_supports_op(backend, t)) {
-            output_printer->print_operation(test_operation_info(op_desc(out), vars(), ggml_backend_name(backend),
-                                                                test_status_t::NOT_SUPPORTED,
-                                                                ggml_backend_name(backend)));
-            supported = false;
-            break;
-        }
-        if ((t->flags & GGML_TENSOR_FLAG_PARAM) && t->type != GGML_TYPE_F32) {
-            output_printer->print_operation(test_operation_info(op_desc(out), vars(), ggml_backend_name(backend),
-                                                                test_status_t::NOT_SUPPORTED,
-                                                                std::string(t->name) + "->type != FP32"));
-            supported = false;
-            break;
-        }
-    }
-    if (!supported) {
-        return true;
-    }
-
-    // allocate
-    ggml_backend_buffer_ptr buf(ggml_backend_alloc_ctx_tensors(ctx.get(), backend)); // smart ptr
-    if (buf == NULL) {
-        test_operation_info info(op_desc(out), vars(), ggml_backend_name(backend));
-        info.set_error("allocation", "");
-        output_printer->print_operation(info);
-        return false;
-    }
-
-    initialize_tensors(ctx.get()); // Randomizes all tensors (including gradients).
-    ggml_graph_reset(gb);    // Sets gradients to 1 if loss, 0 otherwise.
-
-    ggml_status status = ggml_backend_graph_compute(backend, gf);
-    if (status != GGML_STATUS_SUCCESS) {
-        fprintf(stderr, "%s: ggml_backend_graph_compute failed. status=%s \n", __func__, ggml_status_to_string(status));
-        return false;
-    }
-    status = ggml_backend_graph_compute(backend, gb);
-    if (status != GGML_STATUS_SUCCESS) {
-        fprintf(stderr, "%s: ggml_backend_graph_compute failed. status=%s \n", __func__, ggml_status_to_string(status));
-        return false;
-    }
-
-    bool ok = true;
-    for (struct ggml_tensor * t = ggml_get_first_tensor(ctx.get()); t != nullptr; t = ggml_get_next_tensor(ctx.get(), t)) {
-        if (!(t->flags & GGML_TENSOR_FLAG_PARAM)) {
-            continue;
-        }
-
-        const char * bn = ggml_backend_name(backend);
-        const int64_t ne = ggml_nelements(t);
-
-        std::vector<float> ga;
-        struct ggml_tensor * grad = ggml_graph_get_grad(gb, t);
-        if (grad) {
-            ga = tensor_to_float(grad);
-        } else {
-            ga.resize(ne); // default value is 0.0f
-        }
-
-        for (int64_t i = 0; i < ne; ++i) { // gradient algebraic
-            // check for nans
-            if (!std::isfinite(ga[i])) {
-                test_operation_info info(op_desc(out), vars(), ggml_backend_name(backend));
-                info.set_gradient_info(i, bn, ga[i]);
-                output_printer->print_operation(info);
-                ok = false;
-                break;
-            }
-        }
-        if (!ok) {
-            break;
-        }
-
-        std::vector<float> gn(ne); // gradient numeric
-        GGML_ASSERT(ga.size() == gn.size());
-
-        std::vector<float> x0 = tensor_to_float(t); // original t data
-        GGML_ASSERT(ggml_is_scalar(out));
-        GGML_ASSERT(out->type == GGML_TYPE_F32);
-
-        const float eps = grad_eps();
-        for (int64_t i = 0; i < ne; ++i) {
-            const float xiu  = x0[i] + 1.0f*eps; // x, index i, up
-            const float xiuh = x0[i] + 0.5f*eps; // x, index i, up half
-            const float xidh = x0[i] - 0.5f*eps; // x, index i, down half
-            const float xid  = x0[i] - 1.0f*eps; // x, index i, down
-
-            float fu, fuh, fdh, fd; // output values for xiu, xiuh, xid, xidh
-
-            ggml_backend_tensor_set(t, &xiu, i*sizeof(float), sizeof(float));
-            status = ggml_backend_graph_compute(backend, gf);
-            if (status != GGML_STATUS_SUCCESS) {
-                fprintf(stderr, "%s: ggml_backend_graph_compute failed. status=%s \n", __func__, ggml_status_to_string(status));
-                return false;
-            }
-            ggml_backend_tensor_get(out, &fu, 0, ggml_nbytes(out));
-
-            ggml_backend_tensor_set(t, &xid, i*sizeof(float), sizeof(float));
-            status = ggml_backend_graph_compute(backend, gf);
-            if (status != GGML_STATUS_SUCCESS) {
-                fprintf(stderr, "%s: ggml_backend_graph_compute failed. status=%s \n", __func__, ggml_status_to_string(status));
-                return false;
-            }
-            ggml_backend_tensor_get(out, &fd, 0, ggml_nbytes(out));
-
-            if (grad_precise()) {
-                ggml_backend_tensor_set(t, &xiuh, i*sizeof(float), sizeof(float));
-                status = ggml_backend_graph_compute(backend, gf);
-                if (status != GGML_STATUS_SUCCESS) {
-                    fprintf(stderr, "%s: ggml_backend_graph_compute failed. status=%s \n", __func__, ggml_status_to_string(status));
-                    return false;
-                }
-                ggml_backend_tensor_get(out, &fuh, 0, ggml_nbytes(out));
-
-                ggml_backend_tensor_set(t, &xidh, i*sizeof(float), sizeof(float));
-                status = ggml_backend_graph_compute(backend, gf);
-                if (status != GGML_STATUS_SUCCESS) {
-                    fprintf(stderr, "%s: ggml_backend_graph_compute failed. status=%s \n", __func__, ggml_status_to_string(status));
-                    return false;
-                }
-                ggml_backend_tensor_get(out, &fdh, 0, ggml_nbytes(out));
-
-                gn[i] = (8.0*(double)fuh + (double)fd - (8.0*(double)fdh + (double)fu)) / (6.0*(double)eps);
-            } else {
-                gn[i] = (fu - fd) / (2.0f*eps);
-            }
-
-            ggml_backend_tensor_set(t, x0.data(), 0, ggml_nbytes(t));
-        }
-
-        const double err = mean_abs_asymm(gn.data(), ga.data(), gn.size(), expect);
-        if (err > max_maa_err()) {
-            test_operation_info info(op_desc(out), vars(), ggml_backend_name(backend));
-            info.set_maa_error(err, max_maa_err());
-            output_printer->print_operation(info);
-            ok = false;
-            break;
-        }
-        if (!ok) {
-            break;
-        }
-    }
-
-    // Create final test result
-    test_operation_info final_info(op_desc(out), vars(), ggml_backend_name(backend));
-    if (!ok) {
-        final_info.set_compare_failure();
-    }
-    final_info.status = ok ? test_status_t::OK : test_status_t::FAIL;
-    output_printer->print_operation(final_info);
-
-    if (ok) {
-        return true;
-    }
-
-    return false;
-}
 
 void init_set_rows_row_ids(ggml_tensor * t, int num_rows) {
     std::random_device rd;

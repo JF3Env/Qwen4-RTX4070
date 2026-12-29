@@ -517,7 +517,6 @@ enum llm_tensor {
     LLM_TENSOR_SSM_X,
     LLM_TENSOR_SSM_DT,
     LLM_TENSOR_SSM_DT_NORM,
-    LLM_TENSOR_SSM_A,
     LLM_TENSOR_SSM_A_NOSCAN,        // qwen3next special case with MUL instead of SSM_SCAN
     LLM_TENSOR_SSM_B_NORM,
     LLM_TENSOR_SSM_C_NORM,
@@ -571,7 +570,6 @@ enum llm_tensor {
     LLM_TENSOR_TIME_MIX_LERP_R,
     LLM_TENSOR_TIME_MIX_LERP_G,
     LLM_TENSOR_TIME_MIX_LERP_FUSED,
-    LLM_TENSOR_TIME_MIX_FIRST,
     LLM_TENSOR_TIME_MIX_DECAY,
     LLM_TENSOR_TIME_MIX_DECAY_W1,
     LLM_TENSOR_TIME_MIX_DECAY_W2,
@@ -850,4 +848,3 @@ bool llm_arch_is_diffusion      (const llm_arch & arch);
 bool llm_arch_supports_rs_rollback(const llm_arch & arch);
 bool llm_arch_supports_mixed_batch(const llm_arch & arch);
 bool llm_arch_supports_act_bf16(const llm_arch & arch); // tested with BF16 activations, the other architectures use F32
-bool llm_arch_mmid_down_bf16(const llm_arch & arch);

@@ -77,7 +77,6 @@ enum llm_ffn_gate_type {
 enum llm_norm_type {
     LLM_NORM,
     LLM_NORM_RMS,
-    LLM_NORM_GROUP,
 };
 
 // TODO: tmp - need something better to pass the data from the encoder to the decoder
@@ -1038,11 +1037,6 @@ struct llm_graph_context {
 
     // set the precisions of a MUL_MAT_ID with the experts w
     void set_prec_mm_id(ggml_tensor * res, const ggml_tensor * w) const;
-
-    // rescale `cur` (the src1 of a matmul) by a power of two, computed from its maximum absolute
-    // keep both individual values and Q8 activation block sums within F16 range
-    llm_graph_amax_src1 build_amax_src1_f16(
-              ggml_tensor * cur) const;
 
     ggml_tensor * build_norm(
              ggml_tensor * cur,

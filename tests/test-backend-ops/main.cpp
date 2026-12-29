@@ -111,20 +111,7 @@ struct test_generic_op : public test_case {
             }
         }
 
-        // Ops with an inplace flag create a view of src[0] as their output.
-        bool inplace = false;
-        if (op == GGML_OP_SET || op == GGML_OP_ACC) {
-            inplace = op_params[4] != 0;
-        } else if (op == GGML_OP_ADD_REL_POS) {
-            inplace = op_params[0] != 0;
-        }
-
-        ggml_tensor * out;
-        if (inplace && source_count > 0) {
-            out = ggml_view_tensor(ctx, source_tensors[0]);
-        } else {
-            out = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        }
+        ggml_tensor * out = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
         out->op = op;
         for (size_t i = 0; i < source_count; ++i) {
             out->src[i] = source_tensors[i];
@@ -140,18 +127,12 @@ struct test_generic_op : public test_case {
         switch (op) {
         case GGML_OP_MUL_MAT:
         case GGML_OP_MUL_MAT_ID:
-        case GGML_OP_OUT_PROD:
-        case GGML_OP_CONV_TRANSPOSE_2D:
         case GGML_OP_IM2COL:
-        case GGML_OP_CONV_2D:
-        case GGML_OP_CONV_3D:
         case GGML_OP_SET_ROWS:
         case GGML_OP_CPY:
             return 5e-4;
         case GGML_OP_SOFT_MAX:
             return 1e-6;
-        case GGML_OP_RWKV_WKV7:
-            return 5e-3;
         case GGML_OP_FLASH_ATTN_EXT:
         {
             // Scale error with kv length to account for accumulating floating point error
@@ -182,7 +163,7 @@ struct test_generic_op : public test_case {
             }
 
             if (t->type == GGML_TYPE_I32 || t->type == GGML_TYPE_I64) {
-                if (op == GGML_OP_GET_ROWS || op == GGML_OP_GET_ROWS_BACK) {
+                if (op == GGML_OP_GET_ROWS) {
                     const int64_t num_rows = sources[0].ne[1];
                     const int64_t nels = ggml_nelements(t);
                     std::vector<int32_t> data(nels);
@@ -208,15 +189,6 @@ struct test_generic_op : public test_case {
                         std::vector<int32_t> data(t->ne[0]);
                         for (int32_t i = 0; i < t->ne[0]; i++) {
                             data[i] = i % n_expert;
-                        }
-                        std::shuffle(data.begin(), data.end(), rng);
-                        ggml_backend_tensor_set(t, data.data(), r * t->nb[1], t->ne[0] * sizeof(int32_t));
-                    }
-                } else if (op == GGML_OP_SSM_SCAN) {
-                    for (int64_t r = 0; r < ggml_nrows(t); r++) {
-                        std::vector<int32_t> data(t->ne[0]);
-                        for (int32_t i = 0; i < t->ne[0]; i++) {
-                            data[i] = i;
                         }
                         std::shuffle(data.begin(), data.end(), rng);
                         ggml_backend_tensor_set(t, data.data(), r * t->nb[1], t->ne[0] * sizeof(int32_t));
@@ -493,16 +465,6 @@ static bool test_backend(ggml_backend_t backend, ggml_backend_dev_t dev, test_mo
         return n_ok == tests_run && slice_ok && ran_any;
     }
 
-    if (mode == MODE_GRAD) {
-        size_t n_ok = 0;
-        for (auto & test : test_cases) {
-            if (test->eval_grad(backend, op_names_filter, output_printer)) { n_ok++; }
-        }
-        output_printer->print_summary(test_summary_info(n_ok, test_cases.size(), false));
-
-        return n_ok == test_cases.size();
-    }
-
     if (mode == MODE_PERF) {
         for (auto & test : test_cases) {
             test->eval_perf(backend, op_names_filter, output_printer);
@@ -697,8 +659,6 @@ int main(int argc, char ** argv) {
             mode = MODE_TEST;
         } else if (strcmp(argv[i], "perf") == 0) {
             mode = MODE_PERF;
-        } else if (strcmp(argv[i], "grad") == 0) {
-            mode = MODE_GRAD;
         } else if (strcmp(argv[i], "support") == 0) {
             mode = MODE_SUPPORT;
         } else if (strcmp(argv[i], "-o") == 0) {

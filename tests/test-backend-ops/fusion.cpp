@@ -1334,73 +1334,6 @@ struct test_short_conv : public test_case {
     }
 };
 
-// the depth mix of Inkling 2 as mix() builds it: states = [stack; rms_norm(cur)], softmax of the scores against Q queries,
-// the weighted sum as [n, Q, T]; shared_norm: the norm of cur also has another use, so it is computed before the mix
-struct test_depth_mix : public test_case {
-    const int64_t n, B, Q, T;
-    const bool    shared_norm;
-    const int64_t cur_pad;
-    const int64_t cur_off;
-
-    std::vector<ggml_tensor *> verify;
-
-    std::string op_desc(ggml_tensor * t) override {
-        GGML_UNUSED(t);
-        return "DEPTH_MIX";
-    }
-
-    bool run_whole_graph() override { return true; }
-    std::vector<ggml_tensor *> fusion_test_nodes() override { return verify; }
-
-    std::string vars() override {
-        return VARS_TO_STR7(n, B, Q, T, shared_norm, cur_pad, cur_off);
-    }
-
-    test_depth_mix(int64_t n = 2304, int64_t B = 8, int64_t Q = 1, int64_t T = 1, bool shared_norm = false, int64_t cur_pad = 0,
-                    int64_t cur_off = 0)
-        : n(n), B(B), Q(Q), T(T), shared_norm(shared_norm), cur_pad(cur_pad), cur_off(cur_off) {}
-
-    double max_nmse_err() override {
-        return 5e-4;
-    }
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        verify.clear();
-        ggml_tensor * stack = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, B, T);
-        ggml_tensor * cur   = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n + cur_pad, T);
-        ggml_tensor * query = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, Q);
-        ggml_set_name(stack, "stack");
-        ggml_set_name(cur, "cur");
-
-        // the rows of cur are cur_pad elements apart and start cur_off elements into the row (cur_off <= cur_pad)
-        ggml_tensor * cur_rows = cur_pad == 0 ? ggml_reshape_3d(ctx, cur, n, 1, T) :
-            ggml_view_3d(ctx, cur, n, 1, T, cur->nb[1], cur->nb[1], cur_off * sizeof(float));
-
-        ggml_tensor * norm = ggml_rms_norm(ctx, cur_rows, 1e-6f);
-        if (shared_norm) {
-            ggml_tensor * other = ggml_scale(ctx, norm, 2.0f);
-            if (gf) {
-                ggml_build_forward_expand(gf, other);
-            }
-            verify.push_back(other);
-        }
-
-        ggml_tensor * states  = ggml_concat(ctx, stack, norm, 1);
-        ggml_tensor * queries = T == 1 ? query : ggml_repeat(ctx, query, ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, Q, T));
-        ggml_tensor * scores  = ggml_soft_max_ext(ctx, ggml_mul_mat(ctx, states, queries), nullptr, 1.0f/sqrtf((float) n), 0.0f);
-        ggml_tensor * out     = ggml_out_prod(ctx, states, ggml_transpose(ctx, scores));
-        ggml_set_name(out, "out");
-        verify.push_back(out);
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, -3.0f, 3.0f);
-        }
-    }
-};
-
 // the loop controller of Inkling 2 as control() builds it: one rms_norm of [cur; msg], the rank r down projection, the gain
 // and forget projections and (cur - tanh(forget)*cur) + tanh(gain)*msg
 struct test_loop_ctrl : public test_case {
@@ -1472,69 +1405,6 @@ struct test_loop_ctrl : public test_case {
     }
 };
 
-struct test_snake_fuse : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;   // [T, C, D2, D3]
-
-    std::string op_desc(ggml_tensor * t) override {
-        GGML_UNUSED(t);
-        return "SNAKE_FUSE";
-    }
-
-    bool run_whole_graph() override { return true; }
-
-    double max_nmse_err() override {
-        // BF16 epsilon ~ 7.8e-3, F16 epsilon ~ 9.7e-4: relax tolerance to match
-        // the natural roundoff drift between the naive CPU chain and the fused
-        // CUDA kernel. F32 keeps the default tight bound.
-        switch (type) {
-            case GGML_TYPE_BF16: return 5e-3;
-            case GGML_TYPE_F16:  return 5e-5;
-            default:             return 1e-7;
-        }
-    }
-
-    std::string vars() override {
-        return VARS_TO_STR2(type, ne);
-    }
-
-    test_snake_fuse(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {256, 192, 1, 1})
-        : type(type), ne(ne) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * x = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_name(x, "x");
-
-        ggml_tensor * a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, ne[1]);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * inv_b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 1, ne[1]);
-        ggml_set_name(inv_b, "inv_b");
-
-        // exact 5-op chain that BigVGAN / Vocos frontends emit
-        ggml_tensor * ax     = ggml_mul(ctx, x, a);
-        ggml_tensor * sin_ax = ggml_sin(ctx, ax);
-        ggml_tensor * sin_sq = ggml_sqr(ctx, sin_ax);
-        ggml_tensor * scaled = ggml_mul(ctx, sin_sq, inv_b);
-        ggml_tensor * out    = ggml_add(ctx, x, scaled);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        // x in [-pi, pi] to exercise sin periodicity, params in default [-1, 1]
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
-            const std::string name = ggml_get_name(t);
-            if (name == "x") {
-                init_tensor_uniform(t, -3.14159f, 3.14159f);
-            } else {
-                init_tensor_uniform(t);
-            }
-        }
-    }
-};
 
 // MUL -> ADD -> SIGMOID -> SCALE of the pre/post weights, used by HC_PRE and HC_POST
 struct test_dsv4_hc_weights : public test_case {
@@ -2806,211 +2676,8 @@ struct test_ssm_conv_concat_fusion : public test_case {
     }
 };
 
-struct test_ssm_scan_rollback : public test_case {
-    const ggml_type type;
-
-    const int64_t d_state;
-    const int64_t head_dim;
-    const int64_t n_head;
-    const int64_t n_group;
-    const int64_t n_seq_tokens;
-    const int64_t n_seqs;
-    const int64_t K;
-
-    std::string vars() override {
-        return VARS_TO_STR8(type, d_state, head_dim, n_head, n_group, n_seq_tokens, n_seqs, K);
-    }
-
-    std::string op_desc(ggml_tensor * t) override {
-        GGML_UNUSED(t);
-        return "SSM_SCAN_ROLLBACK";
-    }
-
-    bool run_whole_graph() override {
-        return true;
-    }
-
-    double max_err() override {
-        return 1e-6;
-    }
-
-    double err(const float * a, const float * b, size_t n) override {
-        double result = 0.0;
-        for (size_t i = 0; i < n; ++i) {
-            result = std::max(result, (double) fabsf(a[i]));
-            result = std::max(result, (double) fabsf(b[i]));
-        }
-        return result;
-    }
-
-    test_ssm_scan_rollback(ggml_type type = GGML_TYPE_F32,
-            int64_t d_state = 32,
-            int64_t head_dim = 64,
-            int64_t n_head  = 16,
-            int64_t n_group = 2,
-            int64_t n_seq_tokens = 8,
-            int64_t n_seqs = 2,
-            int64_t K = 3)
-        : type(type), d_state(d_state), head_dim(head_dim), n_head(n_head), n_group(n_group),
-          n_seq_tokens(n_seq_tokens), n_seqs(n_seqs), K(K) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * s   = ggml_new_tensor_4d(ctx, type, d_state,  head_dim,     n_head,       n_seqs);
-        ggml_tensor * x   = ggml_new_tensor_4d(ctx, type, head_dim, n_head,       n_seq_tokens, n_seqs);
-        ggml_tensor * dt  = ggml_new_tensor_3d(ctx, type, n_head,   n_seq_tokens, n_seqs);
-        ggml_tensor * A   = ggml_new_tensor_2d(ctx, type, 1,        n_head);
-        ggml_tensor * B   = ggml_new_tensor_4d(ctx, type, d_state,  n_group,      n_seq_tokens, n_seqs);
-        ggml_tensor * C   = ggml_new_tensor_4d(ctx, type, d_state,  n_group,      n_seq_tokens, n_seqs);
-        ggml_tensor * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32,  n_seqs);
-
-        ggml_tensor * full = ggml_ssm_scan(ctx, s, x, dt, A, B, C, ids, K);
-
-        const int64_t y_elems     = head_dim * n_head * n_seq_tokens * n_seqs;
-        const int64_t state_elems = d_state  * head_dim * n_head      * n_seqs;
-
-        ggml_tensor * out = nullptr;
-        for (int64_t slot = 0; slot < K; ++slot) {
-            const int64_t prefix_tokens = n_seq_tokens - slot;
-
-            ggml_tensor * x_prefix  = ggml_cont(ctx, ggml_view_4d(ctx, x,  head_dim, n_head,  prefix_tokens, n_seqs, x->nb[1],  x->nb[2],  x->nb[3],  0));
-            ggml_tensor * dt_prefix = ggml_cont(ctx, ggml_view_3d(ctx, dt, n_head,   prefix_tokens, n_seqs, dt->nb[1], dt->nb[2], 0));
-            ggml_tensor * B_prefix  = ggml_cont(ctx, ggml_view_4d(ctx, B,  d_state,  n_group, prefix_tokens, n_seqs, B->nb[1],  B->nb[2],  B->nb[3],  0));
-            ggml_tensor * C_prefix  = ggml_cont(ctx, ggml_view_4d(ctx, C,  d_state,  n_group, prefix_tokens, n_seqs, C->nb[1],  C->nb[2],  C->nb[3],  0));
-
-            ggml_tensor * prefix = ggml_ssm_scan(ctx, s, x_prefix, dt_prefix, A, B_prefix, C_prefix, ids, /*K=*/1);
-
-            ggml_tensor * full_state   = ggml_view_1d(ctx, full,   state_elems, (y_elems + slot*state_elems)*ggml_element_size(full));
-            ggml_tensor * prefix_state = ggml_view_1d(ctx, prefix, state_elems, (head_dim*n_head*prefix_tokens*n_seqs)*ggml_element_size(prefix));
-            ggml_tensor * diff         = ggml_sum(ctx, ggml_sqr(ctx, ggml_sub(ctx, full_state, prefix_state)));
-
-            out = out == nullptr ? diff : ggml_add(ctx, out, diff);
-        }
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        std::random_device rd;
-        std::default_random_engine rng(rd());
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            if (t->type == GGML_TYPE_I32) {
-                if (ggml_is_view_op(t->op)) { continue; }
-                for (int64_t r = 0; r < ggml_nrows(t); r++) {
-                    std::vector<int32_t> data(t->ne[0]);
-                    for (int i = 0; i < t->ne[0]; i++) {
-                        data[i] = i;
-                    }
-                    std::shuffle(data.begin(), data.end(), rng);
-                    ggml_backend_tensor_set(t, data.data(), r * t->nb[1], t->ne[0] * sizeof(int32_t));
-                }
-            } else if (ggml_is_view_op(t->op)) {
-                continue;
-            } else if (t->ne[1] == n_head && t->ne[2] == 1) {
-                init_tensor_uniform(t, -1.0f, -0.5f);
-            } else {
-                init_tensor_uniform(t);
-            }
-        }
-    }
-};
 
 // GGML_OP_SSM_SCAN + GGML_OP_CPY (recurrent cache fusion)
-struct test_ssm_scan_cache_fusion : public test_case {
-    const ggml_type type;
-
-    const int64_t d_state;
-    const int64_t head_dim;
-    const int64_t n_head;
-    const int64_t n_group;
-    const int64_t n_seq_tokens;
-    const int64_t n_seqs;
-    const int64_t K; // snapshot slot count (1 = final state only)
-
-    ggml_tensor * cpy_node = nullptr;
-
-    std::string vars() override {
-        return VARS_TO_STR8(type, d_state, head_dim, n_head, n_group, n_seq_tokens, n_seqs, K);
-    }
-
-    test_ssm_scan_cache_fusion(ggml_type type = GGML_TYPE_F32,
-            int64_t d_state = 128, int64_t head_dim = 64, int64_t n_head = 16, int64_t n_group = 2,
-            int64_t n_seq_tokens = 4, int64_t n_seqs = 1, int64_t K = 4)
-        : type(type), d_state(d_state), head_dim(head_dim), n_head(n_head), n_group(n_group),
-          n_seq_tokens(n_seq_tokens), n_seqs(n_seqs), K(K) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        const int64_t D         = d_state * head_dim * n_head;
-        const int64_t n_written = std::min<int64_t>(n_seq_tokens, K);
-
-        // more cache rows per slot than seqs and a non-zero first row, so a wrong slot stride or offset shows up
-        const int64_t mem_size = n_seqs + 2;
-        const int64_t kv_head  = 1;
-
-        ggml_tensor * s   = ggml_new_tensor_4d(ctx, type, d_state,  head_dim,     n_head,       n_seqs);
-        ggml_tensor * x   = ggml_new_tensor_4d(ctx, type, head_dim, n_head,       n_seq_tokens, n_seqs);
-        ggml_tensor * dt  = ggml_new_tensor_3d(ctx, type, n_head,   n_seq_tokens, n_seqs);
-        ggml_tensor * A   = ggml_new_tensor_2d(ctx, type, 1,        n_head);
-        ggml_tensor * B   = ggml_new_tensor_4d(ctx, type, d_state,  n_group,      n_seq_tokens, n_seqs);
-        ggml_tensor * C   = ggml_new_tensor_4d(ctx, type, d_state,  n_group,      n_seq_tokens, n_seqs);
-        ggml_tensor * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32,  n_seqs);
-        ggml_set_name(A,   "A");
-        ggml_set_name(ids, "ids");
-
-        ggml_tensor * out = ggml_ssm_scan(ctx, s, x, dt, A, B, C, ids, K);
-        ggml_set_name(out, "ssm_out");
-
-        // snapshot tail view [D, n_seqs, n_written]
-        ggml_tensor * src = ggml_view_3d(ctx, out,
-                D, n_seqs, n_written,
-                ggml_row_size(out->type, D),
-                ggml_row_size(out->type, D * n_seqs),
-                ggml_row_size(out->type, ggml_nelements(x)));
-
-        // recurrent cache view [D, n_seqs, n_written]
-        ggml_tensor * cache = ggml_new_tensor_2d(ctx, type, D, mem_size * n_written);
-        ggml_set_name(cache, "cache");
-        ggml_tensor * dst = ggml_view_3d(ctx, cache,
-                D, n_seqs, n_written,
-                cache->nb[1],
-                mem_size * cache->nb[1],
-                kv_head * cache->nb[1]);
-
-        ggml_tensor * cpy = ggml_cpy(ctx, src, dst);
-        ggml_set_name(cpy, "ssm_cache_cpy");
-        cpy_node = cpy;
-
-        // read the cpy output so that neither the scan nor the cpy is the graph output (cont, since the cache view is strided)
-        ggml_tensor * res = ggml_sum(ctx, ggml_cont(ctx, cpy));
-        return res;
-    }
-
-    std::string op_desc(ggml_tensor * t) override {
-        GGML_UNUSED(t);
-        return "SSM_SCAN_CACHE_FUSION";
-    }
-
-    bool run_whole_graph() override { return true; }
-    std::vector<ggml_tensor *> fusion_test_nodes() override { return { cpy_node }; }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
-            if (ggml_is_view_op(t->op)) { continue; }
-            if (strcmp(t->name, "ids") == 0) {
-                std::vector<int32_t> data(t->ne[0]);
-                for (int i = 0; i < t->ne[0]; i++) {
-                    data[i] = i;
-                }
-                ggml_backend_tensor_set(t, data.data(), 0, t->ne[0] * sizeof(int32_t));
-            } else if (strcmp(t->name, "A") == 0) {
-                init_tensor_uniform(t, -1.0f, -0.5f);
-            } else if (strcmp(t->name, "cache") == 0) {
-                init_tensor_uniform(t, 0.0f, 0.0f);
-            } else {
-                init_tensor_uniform(t);
-            }
-        }
-    }
-};
 
 // the conv state of a recurrent layer, then silu(ssm_conv), with the nodes in the order of the CUDA graph_optimize
 // replay: the window columns gathered from the history, the new columns appended and stored back (build_conv_state_replay)
@@ -5081,52 +4748,6 @@ struct test_mul_mat_epilogue : public test_case {
 // An OUT_PROD followed by elementwise ops a backend may fuse into it, as in the depth mix of Inkling 2:
 // [n, Q, T] = states [n, k, T] times the transposed scores [k, Q, T]. With query, the ops follow a strided
 // view of one query's output instead. Each entry of ops is scale, tanh, or mul or add with a new operand.
-struct test_out_prod_epilogue : public test_case {
-    const bool query;
-    const std::vector<std::string> ops;
-
-    test_out_prod_epilogue(bool query, std::vector<std::string> ops)
-        : query(query), ops(std::move(ops)) {}
-
-    std::string vars() override {
-        std::string chain;
-        for (const std::string & op : ops) {
-            chain += (chain.empty() ? "" : "+") + op;
-        }
-        return VARS_TO_STR2(query, chain);
-    }
-
-    std::string op_desc(ggml_tensor * t) override {
-        GGML_UNUSED(t);
-        return "OUT_PROD_EPILOGUE";
-    }
-
-    bool run_whole_graph() override { return true; }
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        const int64_t n = 64, k = 6, Q = 3, T = 5;
-        ggml_tensor * states = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n, k, T);
-        ggml_tensor * scores = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, k, Q, T);
-        ggml_tensor * x = ggml_out_prod(ctx, states, ggml_transpose(ctx, scores));
-        if (query) {
-            x = ggml_view_2d(ctx, x, n, T, x->nb[2], x->nb[1]);
-        }
-
-        for (const std::string & op : ops) {
-            if (op == "scale") {
-                x = ggml_scale(ctx, x, 0.5f);
-            } else if (op == "tanh") {
-                x = ggml_tanh(ctx, x);
-            } else {
-                ggml_tensor * o = ggml_new_tensor(ctx, GGML_TYPE_F32, GGML_MAX_DIMS, x->ne);
-                ggml_set_name(o, "operand");
-                x = op == "mul" ? ggml_mul(ctx, x, o) : ggml_add(ctx, x, o);
-            }
-        }
-        ggml_set_name(x, "out");
-        return x;
-    }
-};
 
 // Mat-vecs whose result is split into parts (slices, permutations) that are processed and stored
 // separately, as when a fused projection is split up afterwards. A backend may fuse each part's ops
@@ -5184,7 +4805,7 @@ struct test_mul_mat_branches : public test_case {
             output(ggml_cont(ctx, ggml_view_2d(ctx, x, 64, n, x->nb[1], 0)), "z");
             ggml_tensor * bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 16);
             output(ggml_add(ctx, ggml_cont(ctx, ggml_view_2d(ctx, x, 16, n, x->nb[1], 144 * f)), bias), "dt");
-            return output(ggml_sin(ctx, ggml_view_2d(ctx, x, 80, n, x->nb[1], 64 * f)), "out");
+            return output(ggml_floor(ctx, ggml_view_2d(ctx, x, 80, n, x->nb[1], 64 * f)), "out");
         }
         if (pattern == "heads") {
             // per-head slices of a [128 + 32, n] projection, viewed as strided [32, 4, n] and made contiguous
@@ -5225,7 +4846,7 @@ struct test_mul_mat_branches : public test_case {
             ggml_tensor * o = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, m);
             ggml_tensor * y = ggml_add(ctx, x, o);
             output(ggml_mul(ctx, y, o), "z");
-            return output(ggml_sin(ctx, y), "out");
+            return output(ggml_floor(ctx, y), "out");
         }
         GGML_ABORT("unknown pattern %s", pattern.c_str());
     }
@@ -5660,46 +5281,6 @@ struct test_mul_mat_fusion_w4a4_req : public test_mul_mat_fusion {
 };
 
 // GGML_OP_GROUP_NORM + GGML_OP_MUL + GGML_OP_ADD
-struct test_group_norm_mul_add : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    int num_groups;
-    float eps;
-
-    std::string op_desc(ggml_tensor * t) override {
-        GGML_UNUSED(t);
-        return "GROUP_NORM_MUL_ADD";
-    }
-
-    bool run_whole_graph() override { return true; }
-
-    std::string vars() override {
-        return VARS_TO_STR4(type, ne, num_groups, eps);
-    }
-
-    test_group_norm_mul_add(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {128, 1, 1, 1},
-            int num_groups = 4,
-            float eps = 1e-5f)
-        : type(type), ne(ne), num_groups(num_groups), eps(eps) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_tensor * w = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_tensor * b = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_param(a); ggml_set_param(w); ggml_set_param(b);
-        ggml_set_name(a, "a"); ggml_set_name(w, "w"); ggml_set_name(b, "b");
-
-        // Use a, w and b early to avoid OP_NONE in graph
-        a = ggml_add(ctx, ggml_add(ctx, a, w), b);
-
-        ggml_tensor * n = ggml_group_norm(ctx, a, num_groups, eps);
-        ggml_tensor * m = ggml_mul(ctx, n, w);
-        ggml_tensor * out = ggml_add(ctx, m, b);
-        ggml_set_name(out, "out");
-        return out;
-    }
-};
 
 // GGML_OP_L2_NORM x N: independent same-shape norms in one graph (strided qkv views or
 // contiguous), consuming adds nested so the norms stay adjacent in the graph.
@@ -5816,21 +5397,6 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     }
     test_cases.emplace_back(new test_unary_scale_fusion(GGML_UNARY_OP_SIGMOID, GGML_TYPE_F32, { 256, 16, 1, 1 }, 0.25f, 0.0f, 2.0f, 0.0f, "lower"));
 
-    // SNAKE activation fusion: x + sin(a*x)^2 * inv_b
-    for (ggml_type type : { GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16 }) {
-        test_cases.emplace_back(new test_snake_fuse(type, {   5,   7, 1, 1}));   // primes sub-block
-        test_cases.emplace_back(new test_snake_fuse(type, {  33,  32, 1, 1}));   // boundary
-        test_cases.emplace_back(new test_snake_fuse(type, {1025,  13, 1, 1}));   // large prime, grid-stride
-        test_cases.emplace_back(new test_snake_fuse(type, { 128,  16, 1, 1}));   // power-of-two
-        test_cases.emplace_back(new test_snake_fuse(type, { 256, 192, 1, 1}));   // BigVGAN-ish
-        test_cases.emplace_back(new test_snake_fuse(type, {   3, 65537, 1, 1}));
-        // higher-rank shapes: matcher must reject fusion, fallback to naive chain
-        test_cases.emplace_back(new test_snake_fuse(type, {  64,  32, 2, 1}));   // ne[2] > 1
-        test_cases.emplace_back(new test_snake_fuse(type, {  64,  32, 1, 2}));   // ne[3] > 1
-        test_cases.emplace_back(new test_snake_fuse(type, {  64,  32, 2, 3}));   // ne[2] > 1 and ne[3] > 1
-    }
-    test_cases.emplace_back(new test_snake_fuse(GGML_TYPE_F32, {16776961, 1, 1, 1}));
-
     // the fused op chains of the Inkling 2 graph
     for (int64_t n_tokens : { 1, 3, 32 }) {
         test_cases.emplace_back(new test_situ({1152, 8, n_tokens}, 4.0f, 25.0f));
@@ -5875,26 +5441,6 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
             }
         }
     }
-    for (int64_t T : { 1, 3 }) {
-        for (int64_t Q : { 1, 3, 4 }) {
-            for (int64_t B : { 1, 3, 12, 16 }) {
-                test_cases.emplace_back(new test_depth_mix(2304, B, Q, T));
-            }
-        }
-        test_cases.emplace_back(new test_depth_mix(2304, 5, 3, T, true));
-        test_cases.emplace_back(new test_depth_mix(100, 2, 2, T));
-        // around one block of elements, with and without n % 4 == 0
-        for (int64_t n : { 256, 257, 1001 }) {
-            test_cases.emplace_back(new test_depth_mix(n, 4, 1, T));
-            test_cases.emplace_back(new test_depth_mix(n, 4, 3, T));
-        }
-    }
-    test_cases.emplace_back(new test_depth_mix(2304, 4, 1, 1, true));
-    // rows of cur that are not 16 byte aligned
-    test_cases.emplace_back(new test_depth_mix(2304, 4, 1, 3, false, 1));
-    // rows of cur that are 16 byte apart but start 4 bytes off a 16 byte boundary: the scalar fallback on the base address
-    test_cases.emplace_back(new test_depth_mix(2304, 4, 1, 3, false, 4, 1));
-    test_cases.emplace_back(new test_depth_mix(2304, 4, 3, 3, false, 4, 1));
     for (int64_t T : { 1, 4, 8 }) {
         test_cases.emplace_back(new test_loop_ctrl(2304, 64, T));
     }
@@ -6299,19 +5845,8 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
             }
         }
     } // d_state=96 SSD multi-chunk (partial 2nd chunk, 2 seqs)
-    test_cases.emplace_back(new test_ssm_scan_rollback(GGML_TYPE_F32, 96, 64, 16, 8, 8, 2, /*K=*/3)); // Mamba-2 rollback overflow
-    test_cases.emplace_back(new test_ssm_scan_rollback(GGML_TYPE_F32, 128, 64, 16, 2, 8, 2, /*K=*/3));        // Nemotron-3-Puzzle
 
     // ssm_scan + cache cpy fusion
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32, 128, 64, 16, 2, 4, 1, 4));
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32, 128, 64, 16, 2, 1, 1, 4)); // n_seq_tokens < K
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32, 128, 64, 16, 2, 8, 1, 3)); // n_seq_tokens > K
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32,  64, 64, 112, 2, 4, 1, 4)); // Zamba2
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32,  96, 64, 16, 2, 4, 1, 4));
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32, 256, 64,  8, 2, 4, 1, 4));
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32, 128, 64, 16, 2, 1, 1, 1)); // K == 1, final state only
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32, 128, 64, 16, 2, 4, 1, 1));
-    test_cases.emplace_back(new test_ssm_scan_cache_fusion(GGML_TYPE_F32, 128, 64, 16, 2, 300, 1, 1));
 
     // few src1 rows (speculative verify): odd m, a single K block, long K, every tile width, broadcast batches
     for (int64_t n : {2, 3, 5, 8, 9, 13, 16}) {
@@ -6346,12 +5881,6 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
         for (const char * pattern : {"permute", "slices", "heads", "cpy", "multi_use", "inplace", "cpy_transposed", "concat_conv", "concat_rows"}) {
             test_cases.emplace_back(new test_mul_mat_branches(GGML_TYPE_F16, n, pattern));
             test_cases.emplace_back(new test_mul_mat_branches(GGML_TYPE_Q4_K, n, pattern));
-        }
-    }
-    // fusable ops after an outer product
-    for (bool query : {false, true}) {
-        for (std::vector<std::string> ops : std::vector<std::vector<std::string>>{{}, {"scale"}, {"mul", "add"}, {"scale", "tanh", "scale"}}) {
-            test_cases.emplace_back(new test_out_prod_epilogue(query, ops));
         }
     }
     for (const char * mode : {"scatter", "double_store", "empty_concat", "reshape_rms", "concat_rms", "inplace_branch",
@@ -6435,10 +5964,6 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     test_cases.emplace_back(new test_topk_qsa(512,  2048,  1, 1, 1500));
     test_cases.emplace_back(new test_topk_qsa(512,  2048,  2, 1, 1500));
     test_cases.emplace_back(new test_topk_qsa(256,  2048,  4, 2, 2000));
-    test_cases.emplace_back(new test_topk_qsa(64,   256,   2, 1, 200));
-    test_cases.emplace_back(new test_group_norm_mul_add(GGML_TYPE_F32, {64, 64, 320, 1}));
-    test_cases.emplace_back(new test_group_norm_mul_add(GGML_TYPE_F32, {9, 9, 1280, 1}));
-    test_cases.emplace_back(new test_group_norm_mul_add(GGML_TYPE_F32, {64, 64, 320, 2}));
 
     for (bool with_bias : {false, true}) {
         test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_F8_E4M3, GGML_GLU_OP_SWIGLU, 16, 32, 256,
@@ -6901,9 +6426,6 @@ void add_perf_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     }
 
     // SNAKE activation fusion at BigVGAN scale (T=7680 = 24 kHz x 320 ms, C=192)
-    test_cases.emplace_back(new test_snake_fuse(GGML_TYPE_F32,  {7680, 192, 1, 1}));
-    test_cases.emplace_back(new test_snake_fuse(GGML_TYPE_F16,  {7680, 192, 1, 1}));
-    test_cases.emplace_back(new test_snake_fuse(GGML_TYPE_BF16, {7680, 192, 1, 1}));
 
     // qwen3-30b-a3b
     for (int bs : {1, 4, 8, 32, 64, 128, 256, 512}) {

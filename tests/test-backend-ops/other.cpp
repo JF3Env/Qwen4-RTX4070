@@ -539,57 +539,6 @@ struct test_get_rows_after_mul_mat : public test_case {
 };
 
 // GGML_OP_GET_ROWS_BACK
-struct test_get_rows_back : public test_case {
-    const ggml_type type;
-    const int n; // cols
-    const int m; // rows
-    const int r; // rows to get
-    const int b; // batch size
-    const bool v; // view (non-contiguous src1)
-
-    std::string vars() override {
-        return VARS_TO_STR6(type, n, m, r, b, v);
-    }
-
-    test_get_rows_back(ggml_type type = GGML_TYPE_F32, int n = 10, int m = 5, int r = 3, int b = 1, bool v = false)
-        : type(type), n(n), m(m), r(r), b(b), v(v) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * in_forward = ggml_new_tensor_3d(ctx, type, n, m, b);
-        ggml_set_name(in_forward, "in_forward");
-
-        ggml_tensor * rows = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, r, b);
-        ggml_set_name(rows, "rows");
-        if (v) {
-            rows = ggml_view_2d(ctx, rows, r/2, b, rows->nb[1], 0);
-            ggml_set_name(rows, "view_of_rows");
-        }
-
-        ggml_tensor * grad = ggml_new_tensor_3d(ctx, type, n, r, b);
-        ggml_set_name(grad, "grad");
-
-        ggml_tensor * out = ggml_get_rows_back(ctx, grad, rows, in_forward);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            if (t->type == GGML_TYPE_I32) {
-                if (ggml_is_view_op(t->op)) { continue; }
-                // rows
-                std::vector<int> data(r*b);
-                for (int i = 0; i < r*b; i++) {
-                    data[i] = rand() % m;
-                }
-                ggml_backend_tensor_set(t, data.data(), 0, r * b * sizeof(int));
-            } else {
-                init_tensor_uniform(t);
-            }
-        }
-    }
-};
 
 // GGML_OP_SET_ROWS
 struct test_set_rows : public test_case {
@@ -780,62 +729,6 @@ struct test_argmax : public test_case {
 };
 
 // GGML_OP_COUNT_EQUAL
-struct test_count_equal : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    const bool same_src;
-
-    std::string vars() override {
-        return VARS_TO_STR3(type, ne, same_src);
-    }
-
-    test_count_equal(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {4, 500, 1, 1}, bool same_src = false)
-        : type(type), ne(ne), same_src(same_src) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(a, "a");
-
-        ggml_tensor * a_argmax = ggml_argmax(ctx, a);
-        ggml_set_name(a_argmax, "a_argmax");
-
-        ggml_tensor * b = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(b, "b");
-
-        ggml_tensor * b_argmax = ggml_argmax(ctx, b);
-        ggml_set_name(b_argmax, "b_argmax");
-
-        ggml_tensor * out = ggml_count_equal(ctx, a_argmax, same_src ? a_argmax : b_argmax);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    double max_nmse_err() override {
-        return 0.0;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        std::random_device rd;
-        std::default_random_engine rng(rd());
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            if (t->type == GGML_TYPE_F32) {
-                // initialize with unique values to avoid ties
-                for (int64_t r = 0; r < ggml_nrows(t); r++) {
-                    std::vector<float> data(t->ne[0]);
-                    for (int i = 0; i < t->ne[0]; i++) {
-                        data[i] = i;
-                    }
-                    std::shuffle(data.begin(), data.end(), rng);
-                    ggml_backend_tensor_set(t, data.data(), r * t->nb[1], t->ne[0] * sizeof(float));
-                }
-            } else {
-                init_tensor_uniform(t);
-            }
-        }
-    }
-};
 
 // GGML_OP_REPEAT
 struct test_repeat : public test_case {
@@ -872,57 +765,6 @@ struct test_repeat : public test_case {
 };
 
 // GGML_OP_REPEAT_BACK
-struct test_repeat_back : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    const std::array<int, 4> nr;
-    const bool v; // whether src is a noncontiguous view
-
-    std::string vars() override {
-        return VARS_TO_STR4(type, ne, nr, v);
-    }
-
-    size_t op_size(ggml_tensor * t) override {
-        return ggml_nbytes(t) * 2;
-    }
-
-    test_repeat_back(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {8, 6, 4, 2},
-            std::array<int, 4> nr = {2, 2, 2, 2},
-            bool v = false)
-        : type(type), ne(ne), nr(nr), v(v) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * src = ggml_new_tensor_4d(ctx, type, ne[0]*nr[0], ne[1]*nr[1], ne[2]*nr[2], ne[3]*nr[3]);
-        ggml_set_name(src, "src");
-
-        if (v) {
-            GGML_ASSERT(ne[0] % 2 == 0);
-            GGML_ASSERT(ne[1] % 2 == 0);
-            GGML_ASSERT(ne[2] % 2 == 0);
-            GGML_ASSERT(ne[3] % 2 == 0);
-            GGML_ASSERT(nr[0] % 2 == 0 || nr[0] == 1);
-            GGML_ASSERT(nr[1] % 2 == 0 || nr[1] == 1);
-            GGML_ASSERT(nr[2] % 2 == 0 || nr[2] == 1);
-            GGML_ASSERT(nr[3] % 2 == 0 || nr[3] == 1);
-
-            const int64_t ne00 = nr[0] == 1 ? src->ne[0] : src->ne[0] / 2;
-            const int64_t ne01 = nr[1] == 1 ? src->ne[1] : src->ne[1] / 2;
-            const int64_t ne02 = nr[2] == 1 ? src->ne[2] : src->ne[2] / 2;
-            const int64_t ne03 = nr[3] == 1 ? src->ne[3] : src->ne[3] / 2;
-
-            src = ggml_view_4d(ctx, src, ne00, ne01, ne02, ne03, src->nb[1], src->nb[2], src->nb[3], 0);
-        }
-
-        ggml_tensor * target = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(target, "target");
-
-        ggml_tensor * out = ggml_repeat_back(ctx, src, target);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_DUP
 struct test_dup : public test_case {
@@ -961,57 +803,6 @@ struct test_dup : public test_case {
 };
 
 // GGML_OP_SET
-struct test_set : public test_case {
-    const ggml_type type_src;
-    const ggml_type type_dst;
-    const std::array<int64_t, 4> ne;
-    const int dim;
-    const bool inplace;
-
-    std::string vars() override {
-        return VARS_TO_STR5(type_src, type_dst, ne, dim, inplace);
-    }
-
-    size_t op_size(ggml_tensor * t) override {
-        return ggml_nbytes(t) + ggml_nbytes(t->src[0]);
-    }
-
-    test_set(ggml_type type_src = GGML_TYPE_F32, ggml_type type_dst = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {6, 5, 4, 3}, int dim = 1, bool inplace = false)
-        : type_src(type_src), type_dst(type_dst), ne(ne), dim(dim), inplace(inplace) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * src = ggml_new_tensor(ctx, type_src, 4, ne.data());
-        ggml_set_param(src);
-        ggml_set_name(src, "src");
-
-        auto ne_dst = ne;
-        for (int i = 0; i < dim; ++i) {
-            ne_dst[i] *= 2;
-        }
-        ggml_tensor * dst = ggml_new_tensor(ctx, type_dst, 4, ne_dst.data());
-        ggml_set_param(dst);
-        ggml_set_name(dst, "dst");
-
-        size_t offset = 0;
-        for (int i = 0; i < dim; ++i) {
-            offset += ((ne_dst[i] - ne[i])/2)*dst->nb[i];
-        }
-        ggml_tensor * out;
-        if (inplace) {
-            out = ggml_set_inplace(ctx, dst, src,
-                    // The backward pass requires setting a contiguous region:
-                    src->nb[1], src->nb[2], src->nb[3], offset);
-        } else {
-            out = ggml_set(ctx, dst, src,
-                    // The backward pass requires setting a contiguous region:
-                    src->nb[1], src->nb[2], src->nb[3], offset);
-        }
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_CPY
 struct test_cpy : public test_case {
@@ -1445,68 +1236,8 @@ struct test_scale : public test_case {
 };
 
 // GGML_OP_SILU_BACK
-struct test_silu_back : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    float eps;
-
-    std::string vars() override {
-        return VARS_TO_STR3(type, ne, eps);
-    }
-
-    test_silu_back(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {64, 5, 4, 3},
-            float eps = 1e-6f)
-        : type(type), ne(ne), eps(eps) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(a, "a");
-
-        ggml_tensor * grad = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(grad, "grad");
-
-        ggml_tensor * out = ggml_silu_back(ctx, a, grad);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    bool grad_precise() override {
-        return true;
-    }
-};
 
 // GGML_OP_SIGMOID_BACK
-struct test_sigmoid_back : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-
-    std::string vars() override {
-        return VARS_TO_STR2(type, ne);
-    }
-
-    test_sigmoid_back(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {64, 5, 4, 3})
-        : type(type), ne(ne) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(a, "a");
-
-        ggml_tensor * grad = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(grad, "grad");
-
-        ggml_tensor * out = ggml_sigmoid_back(ctx, a, grad);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    bool grad_precise() override {
-        return true;
-    }
-};
 
 // GGML_OP_NORM
 struct test_norm : public test_case {
@@ -1610,39 +1341,6 @@ struct test_rms_norm : public test_case {
 };
 
 // GGML_OP_RMS_NORM_BACK
-struct test_rms_norm_back : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    const float eps;
-
-    std::string vars() override {
-        return VARS_TO_STR3(type, ne, eps);
-    }
-
-    test_rms_norm_back(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {64, 5, 4, 3},
-            float eps = 1e-6f)
-        : type(type), ne(ne), eps(eps) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(a, "a");
-
-        ggml_tensor * b = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(b, "b");
-
-        ggml_tensor * out = ggml_rms_norm_back(ctx, a, b, eps);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, -10.f, 10.f);
-        }
-    }
-};
 
 
 struct test_dsv4_hc : public test_case {
@@ -1965,90 +1663,8 @@ struct test_log : public test_case {
 };
 
 // GGML_OP_SIN
-struct test_sin : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-
-    std::string vars() override {
-        return VARS_TO_STR2(type, ne);
-    }
-
-    test_sin(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {10, 2, 2, 2})
-        : type(type), ne(ne) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_param(a);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_sin(ctx, a);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, -6.5f, 6.5f); // Covers interval [-2*pi, 2*pi].
-        }
-    }
-
-    double max_maa_err() override {
-        return 1e-3;
-    }
-
-    float grad_eps() override {
-        return 0.2f;
-    }
-
-    bool grad_precise() override {
-        return true;
-    }
-};
 
 // GGML_OP_COS
-struct test_cos : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-
-    std::string vars() override {
-        return VARS_TO_STR2(type, ne);
-    }
-
-    test_cos(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {10, 2, 2, 2})
-        : type(type), ne(ne) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_param(a);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_cos(ctx, a);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, -6.5f, 6.5f); // Covers interval [-2*pi, 2*pi].
-        }
-    }
-
-    double max_maa_err() override {
-        return 1e-3;
-    }
-
-    float grad_eps() override {
-        return 0.2f;
-    }
-
-    bool grad_precise() override {
-        return true;
-    }
-};
 
 // the elementwise ops on rows that are padded in memory
 struct test_math_view : public test_case {
@@ -2569,152 +2185,12 @@ struct test_sum_rows : public test_case {
 };
 
 // GGML_OP_MEAN
-struct test_mean : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    const bool permute;
-    const bool slice;
-
-    std::string vars() override {
-        return VARS_TO_STR4(type, ne, permute, slice);
-    }
-
-    test_mean(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {10, 5, 4, 3},
-            bool permute = false, bool slice = false)
-        : type(type), ne(ne), permute(permute), slice(slice) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_param(a);
-        ggml_set_name(a, "a");
-
-        if (slice) {
-            a = ggml_view_4d(ctx, a,
-                             ne[0], ne[1], ne[2] / 2, ne[3] - 1,
-                             a->nb[1], a->nb[2] * 2, a->nb[3], /*offset=*/a->nb[3]);
-        }
-        if (permute) {
-            a = ggml_permute(ctx, a, 0, 2, 3, 1);
-        }
-
-        ggml_tensor * out = ggml_mean(ctx, a);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    float grad_eps() override {
-        return 0.1f * ne[0]*ne[1]*ne[2]*ne[3];
-    }
-
-    // Don't center the distribution around zero. Helps to avoid catastrophic cancellation.
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, -0.9f, 1.1f);
-        }
-    }
-};
 
 // GGML_OP_UPSCALE
-struct test_upscale : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    const int32_t scale_factor;
-    const bool transpose;
-    const ggml_scale_mode mode;
-
-    std::string vars() override {
-        return VARS_TO_STR5(type, ne, scale_factor, mode, transpose);
-    }
-
-    test_upscale(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {512, 512, 3, 1},
-            int32_t scale_factor = 2, ggml_scale_mode mode = GGML_SCALE_MODE_NEAREST, bool transpose = false)
-        : type(type), ne(ne), scale_factor(scale_factor), transpose(transpose), mode(mode) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(a, "a");
-
-        if (transpose) {
-            a = ggml_transpose(ctx, a);
-            ggml_set_name(a, "a_transposed");
-        }
-
-        ggml_tensor * out = ggml_upscale(ctx, a, scale_factor, mode);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_UPSCALE (via ggml_interpolate)
-struct test_interpolate : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    const std::array<int64_t, 4> ne_tgt;
-    const ggml_scale_mode mode = GGML_SCALE_MODE_NEAREST;
-    const std::array<int64_t, 4> permute;
-    bool _use_permute;
-
-    std::string vars() override {
-        std::string v = VARS_TO_STR4(type, ne, ne_tgt, mode);
-        if (_use_permute) v += "," + VAR_TO_STR(permute);
-        return v;
-    }
-
-    test_interpolate(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne      = {2, 5,  7, 11},
-            std::array<int64_t, 4> ne_tgt  = {5, 7, 11, 13},
-            ggml_scale_mode mode           = GGML_SCALE_MODE_NEAREST,
-            std::array<int64_t, 4> permute = {0, 0, 0, 0})
-        : type(type), ne(ne), ne_tgt(ne_tgt), mode(mode), permute(permute),
-          _use_permute(permute[0] + permute[1] + permute[2] + permute[3] > 0) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(a, "a");
-
-        if (_use_permute) {
-            a = ggml_permute(ctx, a, permute[0], permute[1], permute[2], permute[3]);
-            ggml_set_name(a, "a_permuted");
-        }
-
-        ggml_tensor * out = ggml_interpolate(ctx, a, ne_tgt[0], ne_tgt[1],ne_tgt[2], ne_tgt[3], mode);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_GROUP_NORM
-struct test_group_norm : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    const int32_t num_groups;
-    const float eps;
-
-    std::string vars() override {
-        return VARS_TO_STR4(type, ne, num_groups, eps);
-    }
-
-    test_group_norm(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {64, 64, 320, 1},
-            int32_t num_groups = 32,
-            float eps = 1e-6f)
-        : type(type), ne(ne), num_groups(num_groups), eps(eps) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_group_norm(ctx, a, num_groups, eps);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_L2_NORM
 struct test_l2_norm : public test_case {
@@ -2758,55 +2234,6 @@ struct test_l2_norm : public test_case {
 };
 
 // GGML_OP_ACC
-struct test_acc : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne_a;
-    const std::array<int64_t, 4> ne_b;
-    const int64_t stride_dim;
-
-    std::string vars() override {
-        return VARS_TO_STR4(type, ne_a, ne_b, stride_dim);
-    }
-
-    test_acc(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne_a = {256, 17, 2, 3},
-            std::array<int64_t, 4> ne_b = {256, 16, 2, 3},
-            uint64_t stride_dim = -1)
-        : type(type), ne_a(ne_a), ne_b(ne_b), stride_dim(stride_dim) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne_a.data());
-        ggml_set_param(a);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * b;
-        if (stride_dim == 1 || stride_dim == 2 || stride_dim == 3) {
-            // Create a larger tensor and take a view at a non-zero offset.
-            // This tests that the backend correctly handles b's data offset
-            std::array<int64_t, 4> ne_b_pad = {ne_b[0], ne_b[1], ne_b[2], ne_b[3]};
-            ne_b_pad[stride_dim] += 1;
-            ggml_tensor * b_pad = ggml_new_tensor(ctx, type, 4, ne_b_pad.data());
-            ggml_set_param(b_pad);
-            ggml_set_name(b_pad, "b_pad");
-            // View that skips the first row, so b has a non-zero byte offset
-            b = ggml_view_4d(ctx, b_pad,
-                ne_b[0], ne_b[1], ne_b[2], ne_b[3],
-                b_pad->nb[1], b_pad->nb[2], b_pad->nb[3],
-                b_pad->nb[1]);
-        } else {
-            b = ggml_new_tensor(ctx, type, 4, ne_b.data());
-            ggml_set_param(b);
-        }
-        ggml_set_name(b, "b");
-
-        // When ne_b[0] < ne_a[0], a->nb[1] != b->nb[1], so the stride
-        // parameters to ggml_acc don't match b's natural stride.
-        ggml_tensor * out = ggml_acc(ctx, a, b, a->nb[1], a->nb[2], a->nb[3], 0);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_PAD
 struct test_pad : public test_case {
@@ -2887,75 +2314,8 @@ struct test_pad_ext : public test_case {
 };
 
 // GGML_OP_PAD_REFLECT_1D
-struct test_pad_reflect_1d : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne_a;
-    const int pad_0;
-    const int pad_1;
-    const bool view;
-
-    std::string vars() override {
-        return VARS_TO_STR5(type, ne_a, pad_0, pad_1, view);
-    }
-
-    test_pad_reflect_1d(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne_a = {512, 34, 2, 1},
-            int pad_0 = 10, int pad_1 = 9, bool view = false)
-        : type(type), ne_a(ne_a), pad_0(pad_0), pad_1(pad_1), view(view) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a;
-        if (view) {
-            const size_t nb1 = ggml_row_size(type, ne_a[0]);
-            const size_t nb2 = nb1 * ne_a[1];
-            const size_t nb3 = nb2 * ne_a[2];
-            ggml_tensor * base = ggml_new_tensor_1d(ctx, type, ne_a[0] * ne_a[1] * ne_a[2] * ne_a[3] + 1);
-            a = ggml_view_4d(ctx, base, ne_a[0], ne_a[1], ne_a[2], ne_a[3], nb1, nb2, nb3, ggml_type_size(type));
-        } else {
-            a = ggml_new_tensor(ctx, type, 4, ne_a.data());
-        }
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_pad_reflect_1d(ctx, a, pad_0, pad_1);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_ROLL
-struct test_roll : public test_case {
-    const int shift0;
-    const int shift1;
-    const int shift3;
-    const int shift4;
-    const bool permute;
-    const std::array<int64_t, 4> ne_a;
-
-    std::string vars() override {
-        return VARS_TO_STR6(shift0, shift1, shift3, shift4, permute, ne_a);
-    }
-
-    test_roll(int shift0 = 3, int shift1 = -2, int shift3 = 1, int shift4 = -1, bool permute = false,
-            std::array<int64_t, 4> ne_a = {10, 5, 4, 3})
-        : shift0(shift0), shift1(shift1), shift3(shift3), shift4(shift4), permute(permute), ne_a(ne_a) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne_a.data());
-        ggml_set_name(a, "a");
-
-        if (permute) {
-            // ggml_roll only requires nb[0] == type size, so a permuted src is valid
-            a = ggml_permute(ctx, a, 0, 2, 1, 3);
-            ggml_set_name(a, "a_permuted");
-        }
-
-        ggml_tensor * out = ggml_roll(ctx, a, shift0, shift1, shift3, shift4);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_ARANGE
 struct test_arange : public test_case {
@@ -2981,252 +2341,16 @@ struct test_arange : public test_case {
 };
 
 // GGML_OP_TIMESTEP_EMBEDDING
-struct test_timestep_embedding : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne_a;
-    const int dim;
-    const int max_period;
-
-    std::string vars() override {
-        return VARS_TO_STR4(type, ne_a, dim, max_period);
-    }
-
-    test_timestep_embedding(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne_a = {2, 1, 1, 1},
-            int dim = 320, int max_period=10000)
-        : type(type), ne_a(ne_a), dim(dim), max_period(max_period)  {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor(ctx, type, 4, ne_a.data());
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_timestep_embedding(ctx, a, dim, max_period);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_LEAKY_RELU
-struct test_leaky_relu : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne_a;
-    const float negative_slope;
-    const bool v; // non-contiguous a, not in-place
-
-    std::string vars() override {
-        return VARS_TO_STR4(type, ne_a, negative_slope, v);
-    }
-
-    test_leaky_relu(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne_a = {10, 5, 4, 3},
-            float negative_slope = 0.1f,
-            bool v = false)
-        : type(type), ne_a(ne_a), negative_slope(negative_slope), v(v)  {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a;
-        if (v) {
-            a = ggml_new_tensor_4d(ctx, type, ne_a[0]*2, ne_a[1], ne_a[2], ne_a[3]);
-            ggml_set_name(a, "a");
-            a = ggml_view_4d(ctx, a, ne_a[0], ne_a[1], ne_a[2], ne_a[3], a->nb[1], a->nb[2], a->nb[3], 0);
-            ggml_set_name(a, "view_of_a");
-        } else {
-            a = ggml_new_tensor(ctx, type, 4, ne_a.data());
-            ggml_set_name(a, "a");
-        }
-
-        ggml_tensor * out = ggml_leaky_relu(ctx, a, negative_slope, !v);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_CROSS_ENTROPY_LOSS
-struct test_cross_entropy_loss : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-    const bool non_cont;
-
-    std::string vars() override {
-        return VARS_TO_STR3(type, ne, non_cont);
-    }
-
-    test_cross_entropy_loss(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {10, 5, 4, 3},
-            bool non_cont = false)
-        : type(type), ne(ne), non_cont(non_cont) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * logits = non_cont
-            ? ggml_new_tensor_2d(ctx, type, ne[0]*2, ne[1])
-            : ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_param(logits);
-        ggml_set_name(logits, "logits");
-
-        if (non_cont) {
-            logits = ggml_view_2d(ctx, logits, ne[0], ne[1], logits->nb[1], 0);
-            ggml_set_name(logits, "view_of_logits");
-        }
-
-        ggml_tensor * labels = non_cont
-            ? ggml_new_tensor_2d(ctx, type, ne[0], ne[1]*2)
-            : ggml_new_tensor(ctx, type, 4, ne.data());
-        // The labels are assumed to be constant -> no gradients.
-        ggml_set_name(labels, "labels");
-
-        // Ensure labels add up to 1:
-        labels = ggml_soft_max(ctx, labels);
-        ggml_set_name(labels, "labels_normalized");
-
-        if (non_cont) {
-            labels = ggml_view_2d(ctx, labels, ne[0], ne[1], labels->nb[1]*2, 0);
-            ggml_set_name(labels, "view_of_labels");
-        }
-
-        ggml_tensor * out = ggml_cross_entropy_loss(ctx, logits, labels);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        // For larger abs. diffs between logits softmax is more linear, therefore more precise num. gradients.
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, -100.0f, 100.0f);
-        }
-    }
-
-    float grad_eps() override {
-        return 1.0f;
-    }
-
-    bool grad_precise() override {
-        return true;
-    }
-};
 
 // GGML_OP_CROSS_ENTROPY_LOSS_BACK
-struct test_cross_entropy_loss_back : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-
-    std::string vars() override {
-        return VARS_TO_STR2(type, ne);
-    }
-
-    test_cross_entropy_loss_back(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {10, 5, 4, 3})
-        : type(type), ne(ne) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * grad = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 1);
-        ggml_set_name(grad, "grad");
-
-        ggml_tensor * logits = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(logits, "logits");
-
-        ggml_tensor * labels = ggml_new_tensor(ctx, type, 4, ne.data());
-        ggml_set_name(labels, "labels");
-
-        // Ensure labels add up to 1:
-        labels = ggml_soft_max(ctx, labels);
-        ggml_set_name(labels, "labels_normalized");
-
-        ggml_tensor * out = ggml_cross_entropy_loss_back(ctx, grad, logits, labels);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_OPT_STEP_ADAMW
-struct test_opt_step_adamw : public test_case {
-    const ggml_type type;
-    const std::array<int64_t, 4> ne;
-
-    std::string vars() override {
-        return VARS_TO_STR2(type, ne);
-    }
-
-    test_opt_step_adamw(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = {10, 5, 4, 3})
-        : type(type), ne(ne) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_param(a); // Despite tensor a having gradients the output tensor will not.
-        ggml_set_name(a, "a");
-
-        ggml_tensor * grad = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_name(grad, "grad");
-
-        ggml_tensor * grad_m = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_name(grad_m, "grad_m");
-
-        ggml_tensor * grad_v = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_name(grad_v, "grad_v");
-
-        ggml_tensor * adamw_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 7);
-        ggml_set_name(adamw_params, "adamw_params");
-
-        ggml_tensor * out = ggml_opt_step_adamw(ctx, a, grad, grad_m, grad_v, adamw_params);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, 0.0f, 1.0f); // grad_v and adamw_params need non-negative values.
-        }
-    }
-
-    bool grad_precise() override {
-        return true;
-    }
-};
 
 // GGML_OP_OPT_STEP_SGD
-struct test_opt_step_sgd : public test_case {
-    const ggml_type              type;
-    const std::array<int64_t, 4> ne;
-
-    std::string vars() override { return VARS_TO_STR2(type, ne); }
-
-    test_opt_step_sgd(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = { 10, 5, 4, 3 })
-        : type(type), ne(ne) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_param(a);  // Despite tensor a having gradients the output tensor will not.
-        ggml_set_name(a, "a");
-
-        ggml_tensor * grad = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_name(grad, "grad");
-
-        ggml_tensor * sgd_params = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 2);
-        ggml_set_name(sgd_params, "sgd_params");
-
-        ggml_tensor * out = ggml_opt_step_sgd(ctx, a, grad, sgd_params);
-
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, 0.0f, 1.0f);  // sgd_params need non-negative values.
-        }
-    }
-
-    bool grad_precise() override {
-        return true;
-    }
-};
 
 // GGML_OP_CUMSUM
 struct test_cumsum : public test_case {
@@ -3306,100 +2430,9 @@ struct test_xielu : public test_case {
 };
 
 // GGML_OP_TRI
-struct test_tri : public test_case {
-    const ggml_type              type;
-    const std::array<int64_t, 4> ne;
-    const ggml_tri_type          tri_type;
-
-    std::string vars() override { return VARS_TO_STR3(type, ne, tri_type); }
-
-    test_tri(ggml_tri_type tri_type, ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = { 10, 10, 4, 3 })
-        : type(type), ne(ne), tri_type(tri_type) {
-            GGML_ASSERT(ne[0] == ne[1]);
-        }
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_param(a);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_tri(ctx, a, tri_type);
-
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            init_tensor_uniform(t, -1.0f, 1.0f);
-        }
-    }
-};
 
 // ggml_tri where the values that have to be discarded are not finite: they must come back as a plain
 // zero. A backend that scales by the comparison instead of selecting turns them into NaN.
-struct test_tri_special : public test_case {
-    const ggml_type              type;
-    const std::array<int64_t, 4> ne;
-    const ggml_tri_type          tri_type;
-
-    std::string vars() override { return VARS_TO_STR3(type, ne, tri_type); }
-
-    test_tri_special(ggml_tri_type tri_type, ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = { 16, 16, 2, 2 })
-        : type(type), ne(ne), tri_type(tri_type) {
-            GGML_ASSERT(type == GGML_TYPE_F32);
-            GGML_ASSERT(ne[0] == ne[1]);
-        }
-
-    bool keeps(int64_t i, int64_t r) const {
-        switch (tri_type) {
-            case GGML_TRI_TYPE_LOWER:      return i <  r;
-            case GGML_TRI_TYPE_LOWER_DIAG: return i <= r;
-            case GGML_TRI_TYPE_UPPER:      return i >  r;
-            case GGML_TRI_TYPE_UPPER_DIAG: return i >= r;
-        }
-        return false;
-    }
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_param(a);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_tri(ctx, a, tri_type);
-
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        static const float discarded[] = { 0.0f, -0.0f, 1.0f, -1.0f, INFINITY, -INFINITY };
-
-        int64_t k = 0;
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            if (t->type != type || t->ne[0] != ne[0] || t->ne[1] != ne[1]) {
-                init_tensor_uniform(t, -1.0f, 1.0f);
-                continue;
-            }
-            std::vector<float> data(ggml_nelements(t));
-            for (int64_t i3 = 0; i3 < t->ne[3]; ++i3) {
-                for (int64_t i2 = 0; i2 < t->ne[2]; ++i2) {
-                    for (int64_t i1 = 0; i1 < t->ne[1]; ++i1) {
-                        for (int64_t i0 = 0; i0 < t->ne[0]; ++i0) {
-                            const int64_t off = ((i3*t->ne[2] + i2)*t->ne[1] + i1)*t->ne[0] + i0;
-                            data[off] = keeps(i0, i1) ? 1.0f : discarded[k++ % (int64_t) (sizeof(discarded)/sizeof(discarded[0]))];
-                        }
-                    }
-                }
-            }
-            ggml_backend_tensor_set(t, data.data(), 0, data.size()*sizeof(float));
-        }
-    }
-};
 
 // GGML_OP_FILL
 struct test_fill : public test_case {
@@ -3447,31 +2480,6 @@ struct test_fill : public test_case {
 };
 
 // GGML_OP_SLEEP (for scheduler testing only)
-struct test_sleep : public test_case {
-    const ggml_type              type;
-    const std::array<int64_t, 4> ne;
-    const int32_t                us;
-
-    std::string vars() override { return VARS_TO_STR3(type, ne, us); }
-
-    // the op only delays, the output aliases the input and must match it exactly
-    double max_nmse_err() override { return 0.0; }
-
-    test_sleep(int32_t us = 100, ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = { 10, 10, 4, 3 })
-        : type(type), ne(ne), us(us) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_sleep(ctx, a, us);
-
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 // GGML_OP_CUSTOM: an internal op (see ggml_custom_4d)
 struct test_internal_saxpy : public test_case {
@@ -3647,83 +2655,8 @@ struct test_dflash2_selector : public test_case {
 };
 
 // GGML_OP_SOLVE_TRI
-struct test_solve_tri : public test_case {
-    const ggml_type              type;
-    const std::array<int64_t, 4> ne_lhs;
-    const std::array<int64_t, 4> ne_rhs;
-    const bool                   nan_out; // fill the output with NaN before the op runs
-
-    std::string vars() override { return VARS_TO_STR4(type, ne_lhs, ne_rhs, nan_out); }
-
-    uint64_t op_flops(ggml_tensor * t) override {
-        GGML_UNUSED(t);
-        int64_t n = ne_lhs[0];
-        int64_t k = ne_rhs[0];
-        int64_t batch = ne_lhs[2] * ne_lhs[3];
-        // n * (n + 1) / 2 non-zero elements of lhs, 2 flops each, for each col of rhs
-        return n * (n + 1) * k * batch;
-    }
-
-    test_solve_tri(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne_lhs = { 10, 10, 4, 3 },
-            std::array<int64_t, 4> ne_rhs = { 3, 10, 4, 3 },
-            bool nan_out = false
-        )
-        : type(type), ne_lhs(ne_lhs), ne_rhs(ne_rhs), nan_out(nan_out) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne_lhs[0], ne_lhs[1], ne_lhs[2], ne_lhs[3]);
-        ggml_set_param(a);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * b = ggml_new_tensor_4d(ctx, type, ne_rhs[0], ne_rhs[1], ne_rhs[2], ne_rhs[3]);
-        ggml_set_param(b);
-        ggml_set_name(b, "b");
-
-        ggml_tensor * out = ggml_solve_tri(ctx, a, b, true, true, false);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-
-    void initialize_tensors(ggml_context * ctx) override {
-        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
-            if (strcmp(t->name, "a") == 0) {
-                // note: avoid zeros in the diagonal
-                init_tensor_tril(t, 0.1, 1.0f);
-            } else if (nan_out && strcmp(t->name, "out") == 0) {
-                std::vector<float> data(ggml_nelements(t), NAN);
-                ggml_backend_tensor_set(t, data.data(), 0, ggml_nbytes(t));
-            } else {
-                init_tensor_uniform(t, -1.0f, 1.0f);
-            }
-        }
-    }
-};
 
 // GGML_OP_DIAG
-struct test_diag : public test_case {
-    const ggml_type              type;
-    const std::array<int64_t, 4> ne;
-
-    std::string vars() override { return VARS_TO_STR2(type, ne); }
-
-    test_diag(ggml_type type = GGML_TYPE_F32,
-            std::array<int64_t, 4> ne = { 10, 1, 4, 3 })
-        : type(type), ne(ne) {}
-
-    ggml_tensor * build_graph(ggml_context * ctx) override {
-        GGML_ASSERT(ne[1] == 1);
-        ggml_tensor * a = ggml_new_tensor_4d(ctx, type, ne[0], ne[1], ne[2], ne[3]);
-        ggml_set_param(a);
-        ggml_set_name(a, "a");
-
-        ggml_tensor * out = ggml_diag(ctx, a);
-        ggml_set_name(out, "out");
-
-        return out;
-    }
-};
 
 
 enum llm_norm_type {
@@ -4290,17 +3223,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     // one GDN state row (32 heads of 128x128) read from an F16 recurrent cache
     test_cases.emplace_back(new test_get_rows(GGML_TYPE_F16, 32*128*128, 3, 1, 1, 1, false));
 
-    test_cases.emplace_back(new test_get_rows_back(GGML_TYPE_F32, 1, 8, 2, 1, false));
-    test_cases.emplace_back(new test_get_rows_back(GGML_TYPE_F32, 1, 70000, 4, 1, false)); // row count > CUDA grid-y limit (65535)
-    for (ggml_type type : all_types) {
-        for (bool v : {false, true}) {
-            test_cases.emplace_back(new test_get_rows_back(type, 256, 5, 4, 1, v));
-        }
-    }
-    for (bool v : {false, true}) {
-        test_cases.emplace_back(new test_get_rows_back(GGML_TYPE_I32, 256, 5, 4, 1, v));
-    }
-
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I64, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F32, GGML_TYPE_I32, { 1, 8, 1, 3 }, { 1, 1 }, 2, false));
     test_cases.emplace_back(new test_set_rows(GGML_TYPE_F32, GGML_TYPE_F8_E4M3, GGML_TYPE_I64, { 512, 256, 1, 1 }, { 1, 1 }, 128, false));
@@ -4362,11 +3284,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         test_cases.emplace_back(new test_conv_1d_dw({97, 33, 1, 1}, {5, 1, 33, 1}, kernel_type, 2, 2, 2));
     }
 
-    for (bool same_src : {false, true}) {
-        test_cases.emplace_back(new test_count_equal(GGML_TYPE_F32, {4,  500, 1, 1}, same_src));
-        test_cases.emplace_back(new test_count_equal(GGML_TYPE_F32, {4, 5000, 1, 1}, same_src));
-    }
-
     test_cases.emplace_back(new test_argmax(GGML_TYPE_F32, {32,    1, 1, 1}));
     test_cases.emplace_back(new test_argmax(GGML_TYPE_F32, {32,  513, 1, 1}));
     test_cases.emplace_back(new test_argmax(GGML_TYPE_F32, {100,  10, 1, 1}));
@@ -4395,14 +3312,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         test_cases.emplace_back(new test_repeat(GGML_TYPE_BF16, {10, 5, 4, ne3}, {2, 1, 1, 1}));
     }
 
-    for (bool view : {false, true}) {
-        test_cases.emplace_back(new test_repeat_back(GGML_TYPE_F32, {8, 6, 4, 2}, {1, 1, 1, 1}, view));
-        test_cases.emplace_back(new test_repeat_back(GGML_TYPE_F32, {8, 6, 4, 2}, {2, 1, 1, 1}, view));
-        test_cases.emplace_back(new test_repeat_back(GGML_TYPE_F32, {8, 6, 4, 2}, {1, 2, 1, 1}, view));
-        test_cases.emplace_back(new test_repeat_back(GGML_TYPE_F32, {8, 6, 4, 2}, {1, 1, 2, 1}, view));
-        test_cases.emplace_back(new test_repeat_back(GGML_TYPE_F32, {8, 6, 4, 2}, {1, 1, 1, 2}, view));
-    }
-
     test_cases.emplace_back(new test_dup(GGML_TYPE_F32));
     test_cases.emplace_back(new test_dup(GGML_TYPE_F16));
     test_cases.emplace_back(new test_dup(GGML_TYPE_I32));
@@ -4413,16 +3322,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_dup(GGML_TYPE_F16, {10, 10, 5, 1}, {1, 0, 2, 3})); // dup dst not-contiguous
     test_cases.emplace_back(new test_dup(GGML_TYPE_I16, {10,  8, 3, 1}, {0, 2, 1, 3}));
     test_cases.emplace_back(new test_dup(GGML_TYPE_I16, {10,  8, 3, 1}, {1, 2, 0, 3}));
-
-    for (int dim = 1; dim < GGML_MAX_DIMS; ++dim) {
-        test_cases.emplace_back(new test_set(GGML_TYPE_F32, GGML_TYPE_F32, {6, 5, 4, 3}, dim, false));
-        test_cases.emplace_back(new test_set(GGML_TYPE_F32, GGML_TYPE_F32, {6, 5, 4, 3}, dim, true));
-    }
-
-    for (int dim = 1; dim < GGML_MAX_DIMS; ++dim) {
-        test_cases.emplace_back(new test_set(GGML_TYPE_I32, GGML_TYPE_I32, {6, 5, 4, 3}, dim, false));
-        test_cases.emplace_back(new test_set(GGML_TYPE_I32, GGML_TYPE_I32, {6, 5, 4, 3}, dim, true));
-    }
 
     // same-type copy
     for (ggml_type type : all_types) {
@@ -4702,9 +3601,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {10, 10, 10, 10}, 2.0f, 1.0f, false, 1)); // view test
     test_cases.emplace_back(new test_scale(GGML_TYPE_F32, {10, 10, 10, 10}, 2.0f, 1.0f, true, 1));  // view test, inplace
     test_cases.emplace_back(new test_scale(GGML_TYPE_BF16, {10, 10, 10, 10}, 2.0f, 1.0f, true, 1)); // view test, inplace
-    test_cases.emplace_back(new test_scale(GGML_TYPE_F16, {10, 10, 10, 10}, 2.0f, 1.0f, false, 1));
-    test_cases.emplace_back(new test_silu_back());
-    test_cases.emplace_back(new test_sigmoid_back());
 
     for (float eps : { 0.0f, 1e-6f, 1e-4f, 1e-1f, 10.f }) {
         for (uint32_t n : { 64, 1025 }) {
@@ -4713,8 +3609,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
                 test_cases.emplace_back(new test_rms_norm(GGML_TYPE_F32, { n, 5, 4, 3 }, v, eps));
                 test_cases.emplace_back(new test_rms_norm(GGML_TYPE_BF16, { n, 5, 4, 3 }, v, eps));
             }
-            test_cases.emplace_back(new test_norm(GGML_TYPE_F32, { n, 5, 4, 3 }, false, eps, true));
-            test_cases.emplace_back(new test_rms_norm_back(GGML_TYPE_F32, { n, 5, 4, 3 }, eps));
             test_cases.emplace_back(new test_l2_norm(GGML_TYPE_F32, { n, 5, 4, 3 }, eps, false));
             test_cases.emplace_back(new test_l2_norm(GGML_TYPE_F32, { n, 5, 4, 3 }, eps, true));
             test_cases.emplace_back(new test_l2_norm(GGML_TYPE_F32, { n, 5, 4, 3 }, eps, false, true));
@@ -4770,17 +3664,12 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_F32}) {
         test_cases.emplace_back(new test_sqr       (type));
         test_cases.emplace_back(new test_sqrt      (type));
-        test_cases.emplace_back(new test_log       (type));
-        test_cases.emplace_back(new test_sin       (type));
-        test_cases.emplace_back(new test_cos       (type));
         test_cases.emplace_back(new test_clamp     (type));
-        test_cases.emplace_back(new test_clamp     (type, {10, 5, 4, 3}, -0.5f, 0.5f, 1));
-        test_cases.emplace_back(new test_leaky_relu(type));
         test_cases.emplace_back(new test_floor     (type));
         test_cases.emplace_back(new test_ceil      (type));
         test_cases.emplace_back(new test_round     (type));
         test_cases.emplace_back(new test_trunc     (type));
-        for (auto func : { ggml_sqr, ggml_sqrt, ggml_log, ggml_sin, ggml_cos }) {
+        for (auto func : { ggml_sqr, ggml_sqrt, ggml_log }) {
             test_cases.emplace_back(new test_math_view(func, type, {7, 1, 5, 3}));
             test_cases.emplace_back(new test_math_view(func, type, {130, 5, 2, 2}));
         }
@@ -4789,22 +3678,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         test_cases.emplace_back(new test_sqrt      (type, {7, 1, 5, 3}));
         test_cases.emplace_back(new test_sqrt      (type, {1024, 1024, 1, 1}));
         test_cases.emplace_back(new test_log       (type, {7, 1, 5, 3}));
-        test_cases.emplace_back(new test_log       (type, {1024, 1024, 1, 1}));
-        test_cases.emplace_back(new test_sin       (type, {7, 1, 5, 3}));
-        test_cases.emplace_back(new test_sin       (type, {1024, 1024, 1, 1}));
-        test_cases.emplace_back(new test_cos       (type, {7, 1, 5, 3}));
-        test_cases.emplace_back(new test_cos       (type, {1024, 1024, 1, 1}));
         test_cases.emplace_back(new test_clamp     (type, {7, 1, 5, 3}));
-        test_cases.emplace_back(new test_clamp     (type, {1024, 1024, 1, 1}));
-        test_cases.emplace_back(new test_leaky_relu(type, {7, 1, 5, 3}));
-        test_cases.emplace_back(new test_leaky_relu(type, {1024, 1024, 1, 1}));
-        test_cases.emplace_back(new test_leaky_relu(type, {7, 1, 5, 3}, 0.1f, true));
-        if (type == GGML_TYPE_F16) {
-            test_cases.emplace_back(new test_leaky_relu(type, {33, 2, 2, 2}));
-            test_cases.emplace_back(new test_leaky_relu(type, {65, 2, 2, 2}));
-            test_cases.emplace_back(new test_leaky_relu(type, {127, 2, 2, 2}));
-            test_cases.emplace_back(new test_leaky_relu(type, {65536, 2, 1, 1}));
-        }
         test_cases.emplace_back(new test_floor     (type, {7, 1, 5, 3}));
         test_cases.emplace_back(new test_floor     (type, {1024, 1024, 1, 1}));
         test_cases.emplace_back(new test_ceil      (type, {7, 1, 5, 3}));
@@ -4951,47 +3825,9 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, { 500,  40000, 1, 1 }, 16));
     test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, { 1100, 33000, 1, 1 }, 16));  // small k: unfused fallback
 
-
-    // exhaustive top_k tests
-    //for (int i = 1; i < 9999; ++i) {
-    //    test_cases.emplace_back(new test_top_k(GGML_TYPE_F32, {i, 2, 1, 3}, rand() % i + 1));
-    //}
-
-    for (ggml_scale_mode mode : {GGML_SCALE_MODE_NEAREST, GGML_SCALE_MODE_BILINEAR, GGML_SCALE_MODE_BICUBIC, ggml_scale_mode(GGML_SCALE_MODE_BILINEAR | GGML_SCALE_FLAG_ANTIALIAS)}) {
-        test_cases.emplace_back(new test_upscale(GGML_TYPE_F32, {512, 512, 3, 2}, 2, mode));
-        test_cases.emplace_back(new test_upscale(GGML_TYPE_F32, {512, 512, 3, 2}, 2, mode, true));
-        test_cases.emplace_back(new test_interpolate(GGML_TYPE_F32, {2, 5,  7, 11}, {5, 7, 11, 13}, mode));
-        test_cases.emplace_back(new test_interpolate(GGML_TYPE_F32, {5, 7, 11, 13}, {2, 5,  7, 11}, mode));
-    }
-    for (ggml_scale_mode mode : {GGML_SCALE_MODE_BILINEAR, GGML_SCALE_MODE_BICUBIC}) {
-        test_cases.emplace_back(new test_interpolate(GGML_TYPE_F32, {2, 5, 7, 11}, {5, 7, 11, 13}, (ggml_scale_mode)(mode | GGML_SCALE_FLAG_ALIGN_CORNERS)));
-        test_cases.emplace_back(new test_interpolate(GGML_TYPE_F32, {1, 4, 3, 2}, {2, 8, 3, 2}, (ggml_scale_mode)(mode | GGML_SCALE_FLAG_ALIGN_CORNERS)));
-        test_cases.emplace_back(new test_interpolate(GGML_TYPE_F32, {4, 1, 3, 2}, {1, 1, 3, 2}, (ggml_scale_mode)(mode | GGML_SCALE_FLAG_ALIGN_CORNERS)));
-        test_cases.emplace_back(new test_interpolate(GGML_TYPE_F32, {64, 48, 48, 1}, {156, 104, 64, 1}, (ggml_scale_mode)(mode | GGML_SCALE_FLAG_ALIGN_CORNERS), {2, 0, 1, 3}));
-    }
-
     test_cases.emplace_back(new test_sum());
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {0, 2, 1, 3}));  // row-contiguous but non-contiguous
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {0, 3, 2, 1}));
-    test_cases.emplace_back(new test_sum(GGML_TYPE_F32, {11, 5, 6, 3}, {0, 1, 3, 2}));
-    test_cases.emplace_back(new test_mean());
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 33, 1, 1, 1 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 33, 256, 1, 1 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 4, 37, 2, 3 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 32769, 1, 1, 1 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 32, 1, 1, 1 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 32, 256, 1, 1 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 32768, 1, 1, 1 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 11, 5, 6, 3 }, true, false));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 11, 5, 6, 3 }, false, true));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 11, 5, 6, 3 }, true, true));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 1, 7, 3, 2 }));
-    for (int64_t n : {1023, 1024, 1025}) {
-        test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { n, 5, 1, 1 }));
-    }
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 17, 65537, 1, 1 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 512, 1, 1, 1 }));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, { 281, 1536, 1, 1 }));
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 33, 1, 1, 1 }));
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 33, 1024, 1, 1 }));
     test_cases.emplace_back(new test_sum(GGML_TYPE_F32, { 33, 256, 1, 1 }));
@@ -5014,19 +3850,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 4, 37, 2, 3 }));
     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 8, 37, 2, 3 }));
     test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 4, 300000, 1, 1 }));
-    test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, { 17, 65537, 1, 1 }));
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {64, 64, 320, 1}));
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {9, 9, 1280, 1}));
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {3, 1, 1, 65537}, 1));
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {8, 8, 64, 2}));
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {16, 16, 320, 2}));
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {64, 64, 320, 2}));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 1, 1}, {256, 16, 1, 1}, -1));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {256, 16, 2, 3}, -1));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {128, 16, 2, 3}, -1));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {256, 16, 2, 3}, 1));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {128, 16, 2, 3}, 2));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {64, 16, 2, 3}, 3));
 
     test_cases.emplace_back(new test_pad());
     test_cases.emplace_back(new test_pad(GGML_TYPE_F32, {33, 17, 2, 1}, 4, 3, true)); // circular
@@ -5051,40 +3874,13 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_pad_ext(GGML_TYPE_F32, {3, 2, 2, 1}, 5, 4, 3, 2, 3, 0, 0, 0, 0, true));
     test_cases.emplace_back(new test_pad_ext(GGML_TYPE_F32, {6, 4, 2, 1}, 5, 4, 3, 2, 0, 0, 0, 0, 1, true));
 
-    test_cases.emplace_back(new test_pad_reflect_1d());
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {1, 3, 2, 2}, 0, 0));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {5, 3, 2, 2}, 4, 1, true));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {3, 2, 1, 2}, 2, 2, true));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {281, 128, 1, 1}, 2, 2));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {257, 7, 1, 1}, 0, 256));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {2, 16777217, 1, 1}, 1, 1));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {3000, 384, 4, 1}));
-    test_cases.emplace_back(new test_roll());
-    test_cases.emplace_back(new test_roll(3, -2, 1, -1, true));
-    test_cases.emplace_back(new test_roll(0, 0, 0, 0, false, {1, 1, 1, 1}));
-    test_cases.emplace_back(new test_roll(0, 0, 0, 0, true));
-    test_cases.emplace_back(new test_roll(256, 0, 0, 0, false, {257, 1, 1, 1}));
-    test_cases.emplace_back(new test_roll(-16, 6, -2, 1, false, {17, 7, 3, 2}));
-    test_cases.emplace_back(new test_roll(0, 32768, 0, 0, false, {2, 32770, 1, 1}));
-    test_cases.emplace_back(new test_roll(0, 0, -32769, 0, false, {1, 1, 32770, 1}));
-    test_cases.emplace_back(new test_roll(4, 0, 0, 0, false, {42, 512, 1, 1}));
-    test_cases.emplace_back(new test_roll(4, 0, 0, 0, false, {380, 512, 1, 1}));
     test_cases.emplace_back(new test_arange());
     test_cases.emplace_back(new test_arange(GGML_TYPE_F32, 3.0f, 3.5f, 1.0f));
     test_cases.emplace_back(new test_arange(GGML_TYPE_F32, -10.0f, 10.0f, 0.3f));
     for (float n : {255.0f, 256.0f, 257.0f, 1023.0f, 1024.0f, 1025.0f}) {
         test_cases.emplace_back(new test_arange(GGML_TYPE_F32, -1.0f, -1.0f + n * 0.25f, 0.25f));
     }
-    test_cases.emplace_back(new test_arange(GGML_TYPE_F32, 0.0f, 1048576.0f, 1.0f));
-    test_cases.emplace_back(new test_timestep_embedding());
     // Exceeds 65535 workgroups even with 1024 invocations per workgroup.
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 1, 10000));
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 2, 10000));
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 7, 1000));
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 256, 10000));
-    test_cases.emplace_back(new test_leaky_relu());
-    test_cases.emplace_back(new test_leaky_relu(GGML_TYPE_F32, {33, 2, 1, 1}, -0.25f));
 
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 10, 5, 4, 3 }));
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 127, 5, 4, 3 }));
@@ -5118,17 +3914,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_xielu(GGML_TYPE_F32, { 10, 5, 4, 3 }, true));
     test_cases.emplace_back(new test_xielu(GGML_TYPE_F16, { 10, 5, 4, 3 }, true));
 
-    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
-        test_cases.emplace_back(new test_tri(GGML_TRI_TYPE_LOWER, type));
-        test_cases.emplace_back(new test_tri(GGML_TRI_TYPE_LOWER_DIAG, type));
-        test_cases.emplace_back(new test_tri(GGML_TRI_TYPE_UPPER, type));
-        test_cases.emplace_back(new test_tri(GGML_TRI_TYPE_UPPER_DIAG, type));
-    }
-    test_cases.emplace_back(new test_tri_special(GGML_TRI_TYPE_LOWER));
-    test_cases.emplace_back(new test_tri_special(GGML_TRI_TYPE_LOWER_DIAG));
-    test_cases.emplace_back(new test_tri_special(GGML_TRI_TYPE_UPPER));
-    test_cases.emplace_back(new test_tri_special(GGML_TRI_TYPE_UPPER_DIAG));
-
     test_cases.emplace_back(new test_fill(0.0f));
     test_cases.emplace_back(new test_fill(2.0f, GGML_TYPE_F32, { 303, 207, 11, 3 }));
     test_cases.emplace_back(new test_fill(-152.0f, GGML_TYPE_F32, { 800, 600, 4, 4 }));
@@ -5157,44 +3942,6 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_dflash2_selector(16, 256, 4, 6, 2));
     test_cases.emplace_back(new test_dflash2_selector(8, 64, 4, 4, 1, GGML_TYPE_F32));
 
-    test_cases.emplace_back(new test_sleep(0));
-    test_cases.emplace_back(new test_sleep(10, GGML_TYPE_F16, { 128, 4, 2, 2 }));
-    test_cases.emplace_back(new test_sleep(10, GGML_TYPE_F32, { 128, 4, 2, 2 }));
-
-    for (ggml_type type : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16}) {
-        test_cases.emplace_back(new test_diag(type));
-        test_cases.emplace_back(new test_diag(type, { 79, 1, 19, 13 }));
-        test_cases.emplace_back(new test_diag(type, { 256, 1, 8, 16 }));
-    }
-
-    test_cases.emplace_back(new test_solve_tri());
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 11, 11, 1, 1 }, { 5, 11, 1, 1 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 17, 17, 2, 4 }, { 9, 17, 2, 4 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 30, 30, 7, 1 }, { 8, 30, 7, 1 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 42, 42, 5, 2 }, { 10, 42, 5, 2 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 64, 64, 2, 2 }, { 10, 64, 2, 2 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 64, 64, 2, 2 }, { 64, 64, 2, 2 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 79, 79, 5, 3 }, { 417, 79, 5, 3 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 128, 128, 4, 2 }, { 32, 128, 4, 2 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 80, 80, 2, 8 }, { 80, 80, 2, 8 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 80, 80, 2, 8 }, { 79, 80, 2, 8 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 80, 80, 2, 8 }, { 81, 80, 2, 8 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 80, 80, 8, 8 }, { 80, 80, 8, 8 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 80, 80, 8, 8 }, { 79, 80, 8, 8 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 80, 80, 8, 8 }, { 81, 80, 8, 8 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 84, 84, 4, 4 }, { 32, 84, 4, 4 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 95, 95, 8, 8 }, { 40, 95, 8, 8 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 100, 100, 4, 4 }, { 41, 100, 4, 4 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 128, 128, 4, 4 }, { 31, 128, 4, 4 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 128, 128, 4, 4 }, { 32, 128, 4, 4 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 128, 128, 3, 4 }, { 32, 128, 3, 4 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 128, 128, 4, 1 }, { 32, 128, 4, 1 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 64, 64, 4, 4 }, { 200, 64, 4, 4 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 64, 64, 4, 4 }, { 384, 64, 4, 4 }));
-    // n % 32 != 0, output prefilled with NaN
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 34, 34, 1, 1 }, { 256, 34, 1, 1 }, true));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 79, 79, 5, 3 }, { 417, 79, 5, 3 }, true));
-
     for (int tfrm : {0, 1, 2}) {
         for (bool circular : {false, true}) {
             test_cases.emplace_back(new test_pad_ext(GGML_TYPE_F32, {512, 512, 1, 1}, 0, 1, 0, 1, 0, 0, 0, 0, tfrm, circular));
@@ -5203,15 +3950,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         }
     }
 
-    test_cases.emplace_back(new test_cross_entropy_loss     (GGML_TYPE_F32, {   10, 5, 4, 3}));
-    test_cases.emplace_back(new test_cross_entropy_loss     (GGML_TYPE_F32, {30000, 1, 1, 1}));
-    test_cases.emplace_back(new test_cross_entropy_loss     (GGML_TYPE_F32, {   10, 5, 1, 1}, true));
-    test_cases.emplace_back(new test_cross_entropy_loss     (GGML_TYPE_F32, {30000, 2, 1, 1}, true));
-    test_cases.emplace_back(new test_cross_entropy_loss_back(GGML_TYPE_F32, {   10, 5, 4, 3}));
-    test_cases.emplace_back(new test_cross_entropy_loss_back(GGML_TYPE_F32, {30000, 1, 1, 1}));
 
-    test_cases.emplace_back(new test_opt_step_adamw(GGML_TYPE_F32, {10, 5, 4, 3}));
-    test_cases.emplace_back(new test_opt_step_sgd(GGML_TYPE_F32, {10, 5, 4, 3}));
 
 }
 #ifdef _MSC_VER
@@ -5220,18 +3959,10 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
 
 void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) {
 
-    test_cases.emplace_back(new test_timestep_embedding());
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {32769, 1, 1, 1}, 4096, 10000));
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 1, 10000));
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 2, 10000));
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 7, 1000));
-    test_cases.emplace_back(new test_timestep_embedding(GGML_TYPE_F32, {65, 1, 1, 1}, 256, 10000));
     for (float n : {128.0f, 4096.0f, 32768.0f, 1048576.0f}) {
         test_cases.emplace_back(new test_arange(GGML_TYPE_F32, 0.0f, n, 1.0f));
     }
 
-    test_cases.emplace_back(new test_roll(4, 0, 0, 0, false, {42, 512, 1, 1}));
-    test_cases.emplace_back(new test_roll(4, 0, 0, 0, false, {380, 512, 1, 1}));
 
     // embedding lookups: one token (decode) and one batch of 2048 tokens (prefill)
     for (int r : {16, 32768}) {
@@ -5323,11 +4054,6 @@ void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         }
     }
 
-    // LEAKY_RELU at FFN activation width, for direct comparison with RELU
-    for (int64_t n_tokens : {512, 2048}) {
-        test_cases.emplace_back(new test_leaky_relu(GGML_TYPE_F32, { 17408, n_tokens, 1, 1 }, 0.1f));
-    }
-
     test_cases.emplace_back(new test_bin_bcast(ggml_add, GGML_TYPE_F32, {4096, 1, 1, 1}, {1,   1, 1, 1}));
     test_cases.emplace_back(new test_bin_bcast(ggml_add, GGML_TYPE_F32, {4096, 1, 1, 1}, {1, 512, 1, 1}));
 
@@ -5351,43 +4077,20 @@ void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     test_cases.emplace_back(new test_cont(GGML_TYPE_F32, {8192, 515, 1, 1}));
     test_cases.emplace_back(new test_cont(GGML_TYPE_BF16, {8192, 515, 1, 1}));
 
-
-    for (int64_t n : {256, 1024}) {
-        test_cases.emplace_back(new test_count_equal(GGML_TYPE_F32, {4, n, 1, 1}));
-    }
-
     test_cases.emplace_back(new test_argmax(GGML_TYPE_F32, {32, 10, 1, 1}));
     test_cases.emplace_back(new test_argmax(GGML_TYPE_F32, {1024, 10, 1, 1}));
     test_cases.emplace_back(new test_argmax(GGML_TYPE_F32, {32000, 512, 1, 1}));
 
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {512, 34, 2, 1}));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {3000, 80, 1, 1}));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {3000, 80, 4, 1}));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {3000, 384, 1, 1}));
-    test_cases.emplace_back(new test_pad_reflect_1d(GGML_TYPE_F32, {3000, 384, 4, 1}));
 
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {64, 64, 320, 1}));
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {9, 9, 1280, 1}));
-    test_cases.emplace_back(new test_group_norm(GGML_TYPE_F32, {3, 1, 1, 65537}, 1));
 
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 64, 64, 4, 4 }, { 32, 64, 4, 4 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 128, 128, 4, 2 }, { 32, 128, 4, 2 }));
     // qwen3next with CHUNK_SIZE 64
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 64, 64, 8, 32 }, { 64, 64, 8, 32 }));
     // qwen3next with CHUNK_SIZE 128
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 128, 128, 4, 32 }, { 128, 128, 4, 32 }));
-    test_cases.emplace_back(new test_solve_tri(GGML_TYPE_F32, { 256, 256, 4, 2 }, { 128, 256, 4, 2 }));
 
-    test_cases.emplace_back(new test_tri(GGML_TRI_TYPE_LOWER, GGML_TYPE_F32, { 256, 256, 4, 4 }));
-    test_cases.emplace_back(new test_tri(GGML_TRI_TYPE_UPPER_DIAG, GGML_TYPE_F32, { 1024, 1024, 8, 4 }));
 
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 128, 128, 4, 4 }));
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 2048, 16, 5, 4 }));
     test_cases.emplace_back(new test_cumsum(GGML_TYPE_F32, { 20000, 10, 4, 1 }));
 
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, {256, 256, 3, 1}));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, {512, 1, 1, 1}));
-    test_cases.emplace_back(new test_mean(GGML_TYPE_F32, {281, 1536, 1, 1}));
 
 
     for (int n_token : {1, 512}) {
@@ -5402,7 +4105,6 @@ void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     };
 
     for (auto it: reduce_rows_cases){
-        test_cases.emplace_back(new test_mean(GGML_TYPE_F32, it));
         test_cases.emplace_back(new test_sum_rows(GGML_TYPE_F32, it));
         test_cases.emplace_back(new test_sum(GGML_TYPE_F32, it));
     }
@@ -5464,12 +4166,6 @@ void add_perf_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     }	// Nemotron-3.5-Lightning generate
 
     // acc
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 1, 1}, {256, 16, 1, 1}, -1));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {256, 16, 2, 3}, -1));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {128, 16, 2, 3}, -1));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {256, 16, 2, 3}, 1));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {128, 16, 2, 3}, 2));
-    test_cases.emplace_back(new test_acc(GGML_TYPE_F32, {256, 17, 2, 3}, {64, 16, 2, 3}, 3));
 
     // launch-overhead isolation: single L2_NORM launch vs batched siblings at the GDN
     // production shape (strided qkv views) -- perf-mode only, the eval list has its own

@@ -739,18 +739,6 @@ void llama_model_base::load_prec_policy(llama_model_loader & ml) {
         }
     }
 
-    if (getenv("LLAMA_MOE_AMAX_SKIP") != nullptr) {
-        LLAMA_LOG_WARN("LLAMA_MOE_AMAX_SKIP is set - the MoE amax rescaling is disabled\n");
-
-        if (llm_arch_mmid_down_bf16(arch)) {
-            for (const auto & layer : layers) {
-                if (layer.ffn_down_exps) {
-                    prec_policy.set_src1(layer.ffn_down_exps, GGML_PREC_BF16);
-                }
-            }
-        }
-    }
-
     // per-tensor activation precision policy
     prec_policy.load(ml, *this);
 }

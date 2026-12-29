@@ -1453,43 +1453,6 @@ ggml_tensor * llm_graph_context::build_mm(
     return res;
 }
 
-llm_graph_amax_src1 llm_graph_context::build_amax_src1_f16(
-          ggml_tensor * cur) const {
-    llm_graph_amax_src1 result = {
-        /*.res     =*/ cur,
-        /*.scale_s =*/ nullptr,
-    };
-
-    const int64_t n_embd = cur->ne[0];
-
-    // amax = max|cur| along the rows for each [expert, token] -> [1, n_expert, n_tokens]
-    ggml_tensor * ab = ggml_abs(ctx0, cur);
-    ggml_tensor * amax = ggml_pool_1d(ctx0, ab, GGML_OP_POOL_MAX, n_embd, n_embd, 0);
-
-    // ref: https://github.com/ggml-org/llama.cpp/pull/26223
-    constexpr float k_log2_e = 1.4426950408889634f; // 1 / ln(2)
-    constexpr float k_ln_2   = 0.6931471805599453f;
-
-    ggml_tensor * e;
-    // note: this can technically be:
-    // e = ggml_scale(ctx0, amax, 1.0f/32768.0f);
-    // but we leave x32 headroom for the F16 sums of 32 values in Q8 activation blocks
-    e = ggml_scale(ctx0, amax, 1.0f/1024.0f);
-    e = ggml_log  (ctx0, e);
-    e = ggml_scale(ctx0, e, k_log2_e);
-    e = ggml_ceil (ctx0, e);
-    e = ggml_clamp(ctx0, e, 0.0f, 127.0f);
-    e = ggml_scale(ctx0, e, k_ln_2);
-    e = ggml_exp  (ctx0, e);
-
-    result = {
-        /*.res     =*/ ggml_div(ctx0, cur, e),
-        /*.scale_s =*/ e,
-    };
-
-    return result;
-}
-
 void llm_graph_context::set_prec_mm_id(ggml_tensor * res, const ggml_tensor * w) const {
     prec_policy.apply(res, w);
 }
@@ -1539,12 +1502,6 @@ ggml_tensor * llm_graph_context::build_norm(
     switch (type) {
         case LLM_NORM:       cur = ggml_norm    (ctx0, cur, hparams.f_norm_eps);     break;
         case LLM_NORM_RMS:   cur = ggml_rms_norm(ctx0, cur, hparams.f_norm_rms_eps); break;
-        case LLM_NORM_GROUP:
-            {
-                cur = ggml_reshape_3d(ctx0, cur, cur->ne[0], 1, cur->ne[1]);
-                cur = ggml_group_norm(ctx0, cur, hparams.n_norm_groups, hparams.f_norm_group_eps);
-                cur = ggml_reshape_2d(ctx0, cur, cur->ne[0],    cur->ne[2]);
-            } break;
     }
 
     if (mw || mb) {
@@ -2228,25 +2185,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                 GGML_ABORT("fatal error");
         }
 
-        // TODO: this graph-level rescaling should only be applied when the corresponding backend does not support
-        //       ggml_prec_set_src(experts, GGML_PREC_BF16, 1);
-        //       the amax op cannot be split across devices, so these architectures are denied -sm tensor [TAG_MOE_AMAX_SCALE]
-        //       ref: https://github.com/ggml-org/llama.cpp/pull/30656#issuecomment-6269597922
-        const bool use_amax = llm_arch_mmid_down_bf16(arch) && prec_policy.get_src1(down_exps) != GGML_PREC_BF16;
-
-        llm_graph_amax_src1 amax_src1 = { nullptr, nullptr };
-
-        if (use_amax) {
-            amax_src1 = build_amax_src1_f16(cur);
-            cur = amax_src1.res;
-        }
-
         ggml_tensor * experts = build_mm_id(down_exps, cur, ids, mm_ids, cached, il); // [n_embd, n_expert_used, n_tokens]
         cb(experts, "ffn_moe_down", il);
-
-        if (amax_src1.scale_s) {
-            experts = ggml_mul(ctx0, experts, amax_src1.scale_s);
-        }
 
         return experts;
     };
