@@ -25,9 +25,18 @@
             #include <limits.h>
             #include <sys/syscall.h>
             #include <sys/uio.h>
+            #if __has_include(<linux/io_uring.h>)
+                #include <linux/io_uring.h>
+                #define LLAMA_HAS_IO_URING 1
+            #endif
         #endif
     #endif
 #endif
+
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 #if defined(_WIN32)
     #define WIN32_LEAN_AND_MEAN
@@ -1154,4 +1163,457 @@ void llama_prefetch(llama_memory_ranges mr) {
 #else
     GGML_UNUSED(mr);
 #endif
+}
+
+struct llama_file_row_reader::impl {
+#if defined(LLAMA_HAS_IO_URING) && defined(SYS_io_uring_setup) && defined(SYS_io_uring_enter)
+    static constexpr uint32_t RING_ENTRIES = 256;
+
+    int    fd        = -1;
+    int    ring_fd   = -1;
+    size_t base_offs = 0;
+    bool   fixed_fd  = false;
+
+    void * sq_ptr    = MAP_FAILED;
+    void * cq_ptr    = MAP_FAILED;
+    size_t sq_sz     = 0;
+    size_t cq_sz     = 0;
+    bool   single_mm = false;
+
+    struct io_uring_sqe * sqes = nullptr;
+    size_t sqes_sz = 0;
+
+    uint32_t * sq_tail = nullptr;
+    uint32_t * sq_mask = nullptr;
+    uint32_t * sq_arr  = nullptr;
+    uint32_t * cq_head = nullptr;
+    uint32_t * cq_tail = nullptr;
+    uint32_t * cq_mask = nullptr;
+    struct io_uring_cqe * cqes = nullptr;
+
+    mutable std::mutex mtx;
+
+    // Async overlap state (2-slot ping-pong in pinned device-mapped memory).
+    // Header layout at async_base (64-byte aligned):
+    //   int32_t expect = async_base[0]  (written by CPU submit_async before GPU launch)
+    //   int32_t bell   = async_base[1]  (written by CPU reaper thread once io_uring finishes)
+    //   slot 0 payload at async_base + ASYNC_HEADER_BYTES
+    //   slot 1 payload at async_base + ASYNC_HEADER_BYTES + ASYNC_SLOT_BYTES
+    void *   async_base   = nullptr;
+    size_t   async_sz     = 0;
+    mutable int32_t  async_seq    = 0;
+    mutable bool     async_busy   = false;
+    mutable uint32_t async_count  = 0;
+    mutable size_t   async_rbytes = 0;
+    mutable size_t   async_rstr   = 0;
+    mutable int32_t  async_cur_seq = 0;
+    mutable uint8_t * async_cur_dst = nullptr;
+    mutable std::vector<int32_t> async_rows;
+    mutable std::mutex              reap_mtx;
+    mutable std::condition_variable reap_cv;
+    mutable std::condition_variable done_cv;
+    bool        reap_stop = false;
+    std::thread reap_thread;
+
+    impl(const char * path, size_t base_offs_) : base_offs(base_offs_) {
+        fd = open(path, O_RDONLY);
+        if (fd < 0) {
+            return;
+        }
+        (void) posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM);
+
+        struct io_uring_params p;
+        std::memset(&p, 0, sizeof(p));
+        ring_fd = (int) syscall(SYS_io_uring_setup, RING_ENTRIES, &p);
+        if (ring_fd < 0) {
+            cleanup();
+            return;
+        }
+
+        sq_sz = p.sq_off.array + p.sq_entries * sizeof(uint32_t);
+        cq_sz = p.cq_off.cqes  + p.cq_entries * sizeof(struct io_uring_cqe);
+        single_mm = (p.features & IORING_FEAT_SINGLE_MMAP) != 0;
+        if (single_mm) {
+            if (cq_sz > sq_sz) {
+                sq_sz = cq_sz;
+            }
+            cq_sz = sq_sz;
+        }
+
+        sq_ptr = mmap(NULL, sq_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring_fd, IORING_OFF_SQ_RING);
+        if (sq_ptr == MAP_FAILED) {
+            cleanup();
+            return;
+        }
+        if (single_mm) {
+            cq_ptr = sq_ptr;
+        } else {
+            cq_ptr = mmap(NULL, cq_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring_fd, IORING_OFF_CQ_RING);
+            if (cq_ptr == MAP_FAILED) {
+                cleanup();
+                return;
+            }
+        }
+
+        sqes_sz = p.sq_entries * sizeof(struct io_uring_sqe);
+        void * sqes_mm = mmap(NULL, sqes_sz, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_POPULATE, ring_fd, IORING_OFF_SQES);
+        if (sqes_mm == MAP_FAILED) {
+            cleanup();
+            return;
+        }
+        sqes = (struct io_uring_sqe *) sqes_mm;
+
+        uint8_t * sb = (uint8_t *) sq_ptr;
+        uint8_t * cb = (uint8_t *) cq_ptr;
+        sq_tail = (uint32_t *) (sb + p.sq_off.tail);
+        sq_mask = (uint32_t *) (sb + p.sq_off.ring_mask);
+        sq_arr  = (uint32_t *) (sb + p.sq_off.array);
+        cq_head = (uint32_t *) (cb + p.cq_off.head);
+        cq_tail = (uint32_t *) (cb + p.cq_off.tail);
+        cq_mask = (uint32_t *) (cb + p.cq_off.ring_mask);
+        cqes    = (struct io_uring_cqe *) (cb + p.cq_off.cqes);
+
+#if defined(SYS_io_uring_register) && defined(IORING_REGISTER_FILES)
+        if (syscall(SYS_io_uring_register, ring_fd, IORING_REGISTER_FILES, &fd, 1u) == 0) {
+            fixed_fd = true;
+        }
+#endif
+    }
+
+    void stop_reaper() {
+        if (reap_thread.joinable()) {
+            {
+                std::lock_guard<std::mutex> lk(reap_mtx);
+                reap_stop = true;
+            }
+            reap_cv.notify_all();
+            reap_thread.join();
+        }
+    }
+
+    void cleanup() {
+        stop_reaper();
+        async_base = nullptr;
+        async_sz   = 0;
+        if (sqes != nullptr) {
+            munmap(sqes, sqes_sz);
+            sqes = nullptr;
+        }
+        if (cq_ptr != MAP_FAILED && !single_mm) {
+            munmap(cq_ptr, cq_sz);
+        }
+        cq_ptr = MAP_FAILED;
+        if (sq_ptr != MAP_FAILED) {
+            munmap(sq_ptr, sq_sz);
+            sq_ptr = MAP_FAILED;
+        }
+        if (ring_fd >= 0) {
+            close(ring_fd);
+            ring_fd = -1;
+        }
+        if (fd >= 0) {
+            close(fd);
+            fd = -1;
+        }
+    }
+
+    ~impl() {
+        cleanup();
+    }
+
+    bool valid() const {
+        return fd >= 0 && ring_fd >= 0 && sqes != nullptr;
+    }
+
+    bool pread_row(uint8_t * dst, size_t row_bytes, size_t row_stride, int32_t row_idx, size_t start_got = 0) const {
+        const off_t roff = (off_t) (base_offs + (size_t) row_idx * row_stride);
+        size_t got = start_got;
+        while (got < row_bytes) {
+            const ssize_t pr = pread(fd, dst + got, row_bytes - got, roff + (off_t) got);
+            if (pr < 0 && errno == EINTR) {
+                continue;
+            }
+            if (pr <= 0) {
+                return false;
+            }
+            got += (size_t) pr;
+        }
+        return true;
+    }
+
+    void reap_loop() {
+        for (;;) {
+            uint32_t count = 0;
+            size_t   rbytes = 0;
+            size_t   rstr = 0;
+            int32_t  seq = 0;
+            uint8_t * dst = nullptr;
+            {
+                std::unique_lock<std::mutex> lk(reap_mtx);
+                reap_cv.wait(lk, [&] { return reap_stop || async_busy; });
+                if (reap_stop && !async_busy) {
+                    return;
+                }
+                count  = async_count;
+                rbytes = async_rbytes;
+                rstr   = async_rstr;
+                seq    = async_cur_seq;
+                dst    = async_cur_dst;
+            }
+
+            const uint32_t cmask = *cq_mask;
+            uint32_t completed = 0;
+            while (completed < count) {
+                long ret = syscall(SYS_io_uring_enter, ring_fd, 0u, count - completed,
+                                   IORING_ENTER_GETEVENTS, NULL, 0);
+                if (ret < 0 && errno == EINTR) {
+                    continue;
+                }
+                if (ret < 0) {
+                    // Fallback: read all rows synchronously via pread so GPU wait never stalls.
+                    for (uint32_t i = 0; i < count; ++i) {
+                        (void) pread_row(dst + i * rbytes, rbytes, rstr, async_rows[i]);
+                    }
+                    break;
+                }
+                uint32_t head  = *cq_head;
+                uint32_t ctail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
+                while (head != ctail) {
+                    const struct io_uring_cqe & cqe = cqes[head & cmask];
+                    if (cqe.res != (int32_t) rbytes) {
+                        const size_t idx_i = (size_t) cqe.user_data;
+                        const size_t got = cqe.res > 0 ? (size_t) cqe.res : 0;
+                        (void) pread_row(dst + idx_i * rbytes, rbytes, rstr, async_rows[idx_i], got);
+                    }
+                    head++;
+                    completed++;
+                }
+                __atomic_store_n(cq_head, head, __ATOMIC_RELEASE);
+            }
+
+            std::atomic_thread_fence(std::memory_order_release);
+            int32_t * hdr = (int32_t *) async_base;
+            __atomic_store_n(&hdr[1], seq, __ATOMIC_RELEASE);
+
+            {
+                std::lock_guard<std::mutex> lk(reap_mtx);
+                async_busy = false;
+            }
+            done_cv.notify_all();
+        }
+    }
+
+    bool init_async(void * mapped_host_buf, size_t buf_size) {
+        if (!valid() || mapped_host_buf == nullptr ||
+                ((uintptr_t) mapped_host_buf % 64) != 0 ||
+                buf_size < llama_file_row_reader::ASYNC_BUF_BYTES) {
+            return false;
+        }
+        if (async_base != nullptr) {
+            return true;
+        }
+        std::memset(mapped_host_buf, 0, llama_file_row_reader::ASYNC_HEADER_BYTES);
+        async_base = mapped_host_buf;
+        async_sz   = buf_size;
+        reap_stop  = false;
+        reap_thread = std::thread(&impl::reap_loop, this);
+        return true;
+    }
+
+    void * async_host_base() const {
+        return async_base;
+    }
+
+    void wait_async() const {
+        if (async_base == nullptr) {
+            return;
+        }
+        std::unique_lock<std::mutex> lk(reap_mtx);
+        done_cv.wait(lk, [&] { return !async_busy; });
+    }
+
+    bool submit_async(size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const {
+        if (!valid() || async_base == nullptr || n_rows == 0 ||
+                n_rows > RING_ENTRIES || n_rows * row_bytes > llama_file_row_reader::ASYNC_SLOT_BYTES) {
+            return false;
+        }
+        wait_async();
+
+        std::lock_guard<std::mutex> lock(mtx);
+        const int32_t seq = ++async_seq;
+        const size_t slot_off = llama_file_row_reader::ASYNC_HEADER_BYTES +
+                ((seq & 1) ? llama_file_row_reader::ASYNC_SLOT_BYTES : 0);
+        uint8_t * dst = (uint8_t *) async_base + slot_off;
+
+        int32_t * hdr = (int32_t *) async_base;
+        __atomic_store_n(&hdr[0], seq, __ATOMIC_RELEASE);
+
+        const uint32_t smask = *sq_mask;
+        const uint32_t count = (uint32_t) n_rows;
+        uint32_t tail = *sq_tail;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint32_t slot = tail & smask;
+            struct io_uring_sqe * sqe = &sqes[slot];
+            std::memset(sqe, 0, sizeof(*sqe));
+            sqe->opcode    = IORING_OP_READ;
+            sqe->flags     = fixed_fd ? IOSQE_FIXED_FILE : 0;
+            sqe->fd        = fixed_fd ? 0 : fd;
+            sqe->off       = (uint64_t) (base_offs + (size_t) rows[i] * row_stride);
+            sqe->addr      = (uint64_t) (uintptr_t) (dst + i * row_bytes);
+            sqe->len       = (uint32_t) row_bytes;
+            sqe->user_data = i;
+            sq_arr[slot]   = slot;
+            tail++;
+        }
+        __atomic_store_n(sq_tail, tail, __ATOMIC_RELEASE);
+
+        // Non-blocking submit: returns immediately after queuing reads into the kernel.
+        long ret;
+        do {
+            ret = syscall(SYS_io_uring_enter, ring_fd, count, 0u, 0u, NULL, 0);
+        } while (ret < 0 && errno == EINTR);
+
+        if (ret < 0 || (uint32_t) ret < count) {
+            // Drain any partially submitted CQEs and fall back to pread so GPU wait never stalls.
+            if (ret > 0) {
+                uint32_t done = 0;
+                while (done < (uint32_t) ret) {
+                    (void) syscall(SYS_io_uring_enter, ring_fd, 0u, (uint32_t) ret - done, IORING_ENTER_GETEVENTS, NULL, 0);
+                    uint32_t head = *cq_head;
+                    uint32_t ctail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
+                    while (head != ctail) { head++; done++; }
+                    __atomic_store_n(cq_head, head, __ATOMIC_RELEASE);
+                }
+            }
+            for (uint32_t i = 0; i < count; ++i) {
+                (void) pread_row(dst + i * row_bytes, row_bytes, row_stride, rows[i]);
+            }
+            std::atomic_thread_fence(std::memory_order_release);
+            __atomic_store_n(&hdr[1], seq, __ATOMIC_RELEASE);
+            return true;
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(reap_mtx);
+            async_rows.assign(rows, rows + count);
+            async_count   = count;
+            async_rbytes  = row_bytes;
+            async_rstr    = row_stride;
+            async_cur_seq = seq;
+            async_cur_dst = dst;
+            async_busy    = true;
+        }
+        reap_cv.notify_one();
+        return true;
+    }
+
+    bool read_rows(void * dst, size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const {
+        if (!valid() || n_rows == 0) {
+            return valid();
+        }
+        wait_async();
+        std::lock_guard<std::mutex> lock(mtx);
+        uint8_t * out = (uint8_t *) dst;
+        const uint32_t smask = *sq_mask;
+        const uint32_t cmask = *cq_mask;
+        const uint32_t batch_cap = smask + 1;
+
+        for (size_t start = 0; start < n_rows; start += batch_cap) {
+            const uint32_t count = (uint32_t) std::min<size_t>(batch_cap, n_rows - start);
+            uint32_t tail = *sq_tail;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t slot = tail & smask;
+                struct io_uring_sqe * sqe = &sqes[slot];
+                std::memset(sqe, 0, sizeof(*sqe));
+                sqe->opcode    = IORING_OP_READ;
+                sqe->flags     = fixed_fd ? IOSQE_FIXED_FILE : 0;
+                sqe->fd        = fixed_fd ? 0 : fd;
+                sqe->off       = (uint64_t) (base_offs + (size_t) rows[start + i] * row_stride);
+                sqe->addr      = (uint64_t) (uintptr_t) (out + (start + i) * row_bytes);
+                sqe->len       = (uint32_t) row_bytes;
+                sqe->user_data = start + i;
+                sq_arr[slot]   = slot;
+                tail++;
+            }
+            __atomic_store_n(sq_tail, tail, __ATOMIC_RELEASE);
+
+            uint32_t to_submit = count;
+            uint32_t completed = 0;
+            bool ok = true;
+            while (completed < count) {
+                long ret = syscall(SYS_io_uring_enter, ring_fd, to_submit, count - completed,
+                                   IORING_ENTER_GETEVENTS, NULL, 0);
+                if (ret < 0) {
+                    if (errno == EINTR) {
+                        to_submit = 0;
+                        continue;
+                    }
+                    return false;
+                }
+                to_submit = 0;
+                uint32_t head  = *cq_head;
+                uint32_t ctail = __atomic_load_n(cq_tail, __ATOMIC_ACQUIRE);
+                while (head != ctail) {
+                    const struct io_uring_cqe & cqe = cqes[head & cmask];
+                    if (cqe.res != (int32_t) row_bytes) {
+                        const size_t idx_i = (size_t) cqe.user_data;
+                        const size_t got = cqe.res > 0 ? (size_t) cqe.res : 0;
+                        if (!pread_row(out + idx_i * row_bytes, row_bytes, row_stride, rows[idx_i], got)) {
+                            ok = false;
+                        }
+                    }
+                    head++;
+                    completed++;
+                }
+                __atomic_store_n(cq_head, head, __ATOMIC_RELEASE);
+            }
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+#else
+    impl(const char * path, size_t base_offs) {
+        GGML_UNUSED(path);
+        GGML_UNUSED(base_offs);
+    }
+    bool valid() const { return false; }
+    bool read_rows(void *, size_t, size_t, const int32_t *, size_t) const { return false; }
+    bool init_async(void *, size_t) { return false; }
+    void * async_host_base() const { return nullptr; }
+    bool submit_async(size_t, size_t, const int32_t *, size_t) const { return false; }
+    void wait_async() const {}
+#endif
+};
+
+llama_file_row_reader::llama_file_row_reader(const char * path, size_t base_offs) :
+    pimpl(std::make_unique<impl>(path, base_offs)) {}
+
+llama_file_row_reader::~llama_file_row_reader() = default;
+
+bool llama_file_row_reader::valid() const {
+    return pimpl && pimpl->valid();
+}
+
+bool llama_file_row_reader::read_rows(void * dst, size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const {
+    return pimpl && pimpl->read_rows(dst, row_bytes, row_stride, rows, n_rows);
+}
+
+bool llama_file_row_reader::init_async(void * mapped_host_buf, size_t buf_size) {
+    return pimpl && pimpl->init_async(mapped_host_buf, buf_size);
+}
+
+void * llama_file_row_reader::async_host_base() const {
+    return pimpl ? pimpl->async_host_base() : nullptr;
+}
+
+bool llama_file_row_reader::submit_async(size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const {
+    return pimpl && pimpl->submit_async(row_bytes, row_stride, rows, n_rows);
+}
+
+void llama_file_row_reader::wait_async() const {
+    if (pimpl) {
+        pimpl->wait_async();
+    }
 }

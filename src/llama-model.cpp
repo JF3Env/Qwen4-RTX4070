@@ -993,14 +993,17 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
 
         std::vector<ggml_backend_buffer_ptr> bufs;
 
-        // a lazy context is mapped whatever the load mode, but the memory-fit pass maps nothing
-        const bool is_lazy_mapped = ctx_key.lazy && !ml.no_alloc;
+        // a lazy or direct-I/O file-mapped context is mapped whatever the load mode, but the memory-fit pass maps nothing
+        const bool is_lazy_mapped = (ctx_key.lazy || ctx_key.dio_mapped) && !ml.no_alloc;
 
         if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
             GGML_ASSERT(!ml.no_alloc);
             const size_t max_size = ggml_get_max_tensor_size(ctx);
 
             for (uint32_t idx = 0; idx < ml.files.size(); idx++) {
+                if (!ml.mappings.at(idx)) {
+                    continue;
+                }
                 // map the mmap regions that contain the tensors of this context
                 // this is important for metal with apple silicon: a backend buffer pins everything it
                 //     wraps, so the regions owned by the other contexts (lazy tensors read on demand
@@ -1016,8 +1019,8 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                     }
                     bufs.emplace_back(buf);
 
-                    // locking a lazy tensor would fault all of it in, which is what lazy avoids
-                    if (use_mlock && !ctx_key.lazy) {
+                    // locking a lazy or dio-mapped tensor would defeat on-demand/reclaimable paging
+                    if (use_mlock && !ctx_key.lazy && !ctx_key.dio_mapped) {
                         lock_memory((char *) addr + range.first, range.last - range.first);
                     }
                 }
@@ -1109,8 +1112,46 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
         }
     }
 
+    // For file-mapped per_layer_tok_embd, open a batched io_uring page-cache row reader so
+    // row gathers run in a single syscall (parallel NVMe QD when cold, lockless page-cache
+    // reads when hot) without private anonymous RAM allocation or mmap_lock/#PF overhead.
+    // On single-GPU CUDA runs, also allocate a 32 KiB pinned mapped staging buffer so
+    // decode-time PLE io_uring reads overlap layer 0 execution on the GPU.
+    if (per_layer_tok_embd && (ml.is_dio_mapped(per_layer_tok_embd) || ml.lazy.has(per_layer_tok_embd))) {
+        if (const auto * w = ml.get_weight(ggml_get_name(per_layer_tok_embd))) {
+            auto reader = std::make_unique<llama_file_row_reader>(ml.files.at(w->idx)->path(), w->offs);
+            if (reader->valid()) {
+                bool async_ok = false;
+                if (devices.size() == 1) {
+                    auto * dev = devices[0].dev;
+                    using mapped_buft_t = ggml_backend_buffer_type_t (*)(ggml_backend_dev_t dev);
+                    auto * mapped_buft_fn = (mapped_buft_t) ggml_backend_reg_get_proc_address(
+                            ggml_backend_dev_backend_reg(dev), "ggml_backend_dev_mapped_buffer_type");
+                    if (mapped_buft_fn) {
+                        if (auto * mbuft = mapped_buft_fn(dev)) {
+                            ggml_backend_buffer_ptr mbuf(ggml_backend_buft_alloc_buffer(mbuft, llama_file_row_reader::ASYNC_BUF_BYTES));
+                            if (mbuf && reader->init_async(ggml_backend_buffer_get_base(mbuf.get()), llama_file_row_reader::ASYNC_BUF_BYTES)) {
+                                ple_async_buf = std::move(mbuf);
+                                async_ok = true;
+                            }
+                        }
+                    }
+                }
+                ple_reader = std::move(reader);
+                LLAMA_LOG_INFO("%s: enabled io_uring page-cache row reader for '%s' (offset = %zu, size = %.2f MiB, async_overlap = %d)\n",
+                        __func__, ggml_get_name(per_layer_tok_embd), w->offs,
+                        ggml_nbytes(per_layer_tok_embd) / 1024.0 / 1024.0, async_ok ? 1 : 0);
+            } else if (ml.is_dio_mapped(per_layer_tok_embd)) {
+                can_prefetch.insert(per_layer_tok_embd);
+            }
+        }
+    }
+
     if (use_mmap_buffer) {
         for (size_t idx = 0; idx < ml.mappings.size(); idx++) {
+            if (!ml.mappings[idx]) {
+                continue;
+            }
             pimpl->mapping_paths.emplace_back(ml.files.at(idx)->path());
             pimpl->mappings.emplace_back(std::move(ml.mappings[idx]));
         }

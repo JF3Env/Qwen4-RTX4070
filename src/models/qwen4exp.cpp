@@ -1,4 +1,5 @@
 #include "models.h"
+#include "../llama-mmap.h"
 #include "llama-impl.h"
 #include "llama-memory-hybrid-idx.h"
 #include "llama-memory-recurrent.h"
@@ -551,10 +552,27 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     }
 
     ggml_tensor * ple_emb = nullptr;
+    bool use_async_ple = false;
     if (hparams.ple_n_heads > 0) {
-        ple_emb = build_inp_ple(mctx_hyb);
-        // make sure ple_emb and build_inp_embd are in the same graph split
-        ggml_build_forward_expand(gf, ple_emb);
+        const ggml_tensor * ple = model.per_layer_tok_embd;
+        const bool ple_is_host  = ple != nullptr && (ple->buffer == nullptr || ggml_backend_buffer_is_host(ple->buffer));
+        const size_t ple_row_sz = ple != nullptr ? ggml_row_size(ple->type, ple->ne[0]) : 0;
+        use_async_ple = ple_is_host &&
+                ple->type == GGML_TYPE_IQ4_NL &&
+                n_tokens <= 8 &&
+                model.ple_reader &&
+                model.ple_reader->async_host_base() != nullptr &&
+                ple_row_sz > 0 &&
+                ple_row_sz * (size_t) (hparams.ple_n_heads * n_tokens) <= llama_file_row_reader::ASYNC_SLOT_BYTES;
+        if (use_async_ple) {
+            // Register PLE input FIRST so set_inputs() submits the non-blocking io_uring
+            // read before all other graph inputs and overlaps layer 0 execution on the GPU.
+            build_inp_ple_async(mctx_hyb, ple_row_sz);
+        } else {
+            ple_emb = build_inp_ple(mctx_hyb);
+            // make sure ple_emb and build_inp_embd are in the same graph split
+            ggml_build_forward_expand(gf, ple_emb);
+        }
     }
 
     ggml_tensor * inpL = build_inp_embd(model.tok_embd);
@@ -589,6 +607,23 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
         }
 
         if (hparams.is_ple(il)) {
+            if (ple_emb == nullptr && use_async_ple) {
+                const ggml_tensor * ple = model.per_layer_tok_embd;
+                const int64_t n_heads   = hparams.ple_n_heads;
+                ggml_tensor * dep_args[1] = { res_hc };
+                // Wait for async io_uring PLE gather and fuse IQ4_NL->F32 dequantization on CUDA0
+                // strictly after layer 0 (dep = res_hc), avoiding any CPU get_rows graph split.
+                ggml_tensor * emb = ggml_custom_4d(ctx0, GGML_TYPE_F32, hparams.ple_head_dim * n_heads, n_tokens, 1, 1,
+                        dep_args, 1, nullptr, 1, const_cast<char *>("ggml_internal_ple_sync_copy"));
+                const int64_t host_addr = (intptr_t) model.ple_reader->async_host_base();
+                memcpy(&emb->op_params[GGML_INTERNAL_OP_PARAMS], &host_addr, sizeof(host_addr));
+                emb->op_params[GGML_INTERNAL_OP_PARAMS + 2] = (int32_t) ple->type;
+                if (model.per_layer_tok_embd_s) {
+                    emb = ggml_scale(ctx0, emb, model.per_layer_tok_embd_scale);
+                }
+                ple_emb = emb;
+                cb(ple_emb, "ple_embd", -1);
+            }
             res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
         }
 
@@ -1732,11 +1767,17 @@ public:
 
     bool can_reuse(const llm_graph_params & params) override {
         mctx = params.mctx ? static_cast<const llama_memory_hybrid_idx_context *>(params.mctx)->get_attn() : nullptr;
+        if (async_copy) {
+            return async_n_tokens == params.ubatch.n_tokens;
+        }
         return rows->ne[0] == (int64_t) model.hparams.ple_n_heads * params.ubatch.n_tokens;
     }
 
     ggml_tensor * rows  = nullptr; // I32 [ple_n_heads * n_tokens]
     ggml_tensor * table = nullptr; // [ple_head_dim, ple_n_heads * n_tokens], copy of the rows of a table in host memory, or nullptr
+    bool    async_copy      = false;
+    int64_t async_n_tokens  = 0;
+    size_t  async_row_bytes = 0;
 
     const llama_model & model;
 
@@ -1823,14 +1864,26 @@ void llm_graph_input_qwen4exp_ple::set_input(const llama_ubatch * ubatch) {
 
     const ggml_tensor * ple = model.per_layer_tok_embd;
 
-    if (model.can_prefetch.count(ple)) {
+    if (async_copy && model.ple_reader && model.ple_reader->async_host_base() != nullptr) {
+        const bool ok = model.ple_reader->submit_async(async_row_bytes, ple->nb[1], idx.data(), idx.size());
+        GGML_ASSERT(ok);
+        return;
+    }
+
+    const bool use_uring = (table != nullptr && model.ple_reader && model.ple_reader->valid());
+
+    if (!use_uring && model.can_prefetch.count(ple)) {
         llama_prefetch_rows(ple, idx.data(), idx.size());
     }
 
     if (table) {
         row_data.resize(ggml_nbytes(table));
-        for (size_t i = 0; i < idx.size(); ++i) {
-            memcpy(row_data.data() + i*table->nb[1], (const uint8_t *) ple->data + idx[i]*ple->nb[1], table->nb[1]);
+        const size_t row_bytes  = table->nb[1];
+        const size_t ple_stride = ple->nb[1];
+        if (!use_uring || !model.ple_reader->read_rows(row_data.data(), row_bytes, ple_stride, idx.data(), idx.size())) {
+            for (size_t i = 0; i < idx.size(); ++i) {
+                memcpy(row_data.data() + i * row_bytes, (const uint8_t *) ple->data + (size_t) idx[i] * ple_stride, row_bytes);
+            }
         }
         ggml_backend_tensor_set(table, row_data.data(), 0, row_data.size());
         std::iota(idx.begin(), idx.end(), 0);
@@ -1883,6 +1936,16 @@ ggml_tensor * llama_model_qwen4exp::graph::build_conv_state_at(
     build_conv_state_store(inp, conv_states_all, conv_input, state_cols, 0);
 
     return conv_input;
+}
+
+void llama_model_qwen4exp::graph::build_inp_ple_async(
+        const llama_memory_hybrid_idx_context * mctx_hyb,
+        size_t row_sz) {
+    auto ple_inp = std::make_unique<llm_graph_input_qwen4exp_ple>(model, mctx_hyb ? mctx_hyb->get_attn() : nullptr);
+    ple_inp->async_copy      = true;
+    ple_inp->async_n_tokens  = n_tokens;
+    ple_inp->async_row_bytes = row_sz;
+    res->add_input(std::move(ple_inp));
 }
 
 ggml_tensor * llama_model_qwen4exp::graph::build_inp_ple(

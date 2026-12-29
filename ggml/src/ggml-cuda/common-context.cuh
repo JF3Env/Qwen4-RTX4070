@@ -249,7 +249,8 @@ static bool ggml_cuda_for_each_written(const ggml_tensor * node, F && write) {
                 return false;
             }
             if (strcmp(id, "ggml_internal_saxpy") == 0 || strcmp(id, "ggml_internal_top_k_rows") == 0 ||
-                    strcmp(id, "ggml_internal_host_call") == 0 || strcmp(id, "ggml_internal_host_add") == 0) {
+                    strcmp(id, "ggml_internal_host_call") == 0 || strcmp(id, "ggml_internal_host_add") == 0 ||
+                    strcmp(id, "ggml_internal_ple_sync_copy") == 0) {
                 write(node);
                 return true;
             }

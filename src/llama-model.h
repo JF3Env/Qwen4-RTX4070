@@ -919,6 +919,9 @@ struct llama_model {
     struct ggml_tensor * per_layer_tok_embd   = nullptr;
     struct ggml_tensor * per_layer_tok_embd_s = nullptr; // optional scalar scale of an FP8 table
     float per_layer_tok_embd_scale            = 1.0f;    // value of per_layer_tok_embd_s, read after load
+    // Destruction order matters: ple_reader (declared second) joins its reaper thread before ple_async_buf is freed.
+    ggml_backend_buffer_ptr                       ple_async_buf; // 2-slot pinned mapped staging buffer for async PLE overlap
+    std::unique_ptr<struct llama_file_row_reader> ple_reader;    // batched io_uring page-cache reader for file-mapped PLE
 
     // limite value embeddings
     struct ggml_tensor * value_embd = nullptr;

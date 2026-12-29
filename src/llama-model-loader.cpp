@@ -1223,11 +1223,12 @@ bool llama_model_loader::lazy_read::add(const std::string & name, const ggml_ten
 struct ggml_tensor * llama_model_loader::create_tensor(
         const llama_hparams & hparams, const buft_list_t * buft_list_cpu, const buft_list_t * buft_list_input, const buft_list_t * buft_list_output,
         const buft_list_t * buft_list_layer, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
-    // set below, before buft_for_tensor() runs
+    // set below, before buft_for_tensor() / ctx_for_buft() run
     bool is_lazy = false;
+    bool is_dio_mapped = false;
 
     auto ctx_for_buft = [&](ggml_backend_buffer_type_t buft) -> ggml_context * {
-        const ctx_key key { buft, is_lazy };
+        const ctx_key key { buft, is_lazy, is_dio_mapped };
 
         auto it = ctx_map.find(key);
         if (it == ctx_map.end()) {
@@ -1549,6 +1550,18 @@ struct ggml_tensor * llama_model_loader::create_tensor(
         return nullptr;
     }
 
+    if (!is_lazy && (flags & TENSOR_READ_LAZY) && use_direct_io && !use_mmap &&
+            llama_mmap::SUPPORTED && buft == lazy_read::buft()) {
+        is_dio_mapped = true;
+        if (!no_alloc) {
+            const auto & w = require_weight(tn.str().c_str());
+            dio_mapped_files.insert(w.idx);
+            dio_mapped_tensors.insert(tn.str());
+            LLAMA_LOG_INFO("%s: tensor %s (size = %zu MiB) using file-backed mmap under direct I/O\n",
+                    __func__, tn.str().c_str(), ggml_nbytes(&t_meta) / 1024 / 1024);
+        }
+    }
+
     ggml_context * ctx = ctx_for_buft(buft);
 
     // if duplicated, check if the original tensor was allocated in the same buffer type context and avoid creating a new one
@@ -1615,11 +1628,17 @@ void llama_model_loader::done_getting_tensors(bool partial) const {
 }
 
 void llama_model_loader::init_mappings(bool prefetch) {
-    // note: read_lazy also requires mmap; this condition make sure it's usable even when --load-mode is not set to mmap
-    if (use_mmap || lazy.any()) {
+    // note: read_lazy and dio_mapped tables also require mmap; this condition makes sure they work even when --load-mode is not mmap
+    if (use_mmap || lazy.any() || !dio_mapped_files.empty()) {
         mappings.reserve(files.size());
         mmaps_used.reserve(files.size());
         for (uint32_t idx = 0; idx < files.size(); idx++) {
+            if (!use_mmap && lazy.for_file(idx).empty() && !dio_mapped_files.count(idx)) {
+                mmaps_used.emplace_back(0, 0);
+                mappings.emplace_back(nullptr);
+                continue;
+            }
+
             const auto & file = files[idx];
 
             bool is_numa = false;
@@ -1899,7 +1918,7 @@ bool llama_model_loader::load_all_data(
 
         size_t n_size = ggml_nbytes(cur);
 
-        const bool from_mapping = use_mmap || lazy.has(cur);
+        const bool from_mapping = use_mmap || lazy.has(cur) || is_dio_mapped(cur);
 
         if (from_mapping) {
             const auto & mapping = mappings.at(weight->idx);
@@ -2056,10 +2075,16 @@ bool llama_model_loader::load_all_data(
     // check if this is the last call and do final cleanup
     if (size_done >= size_data) {
         // unmap offloaded tensors and metadata
-        if (use_mmap) {
+        if (use_mmap || !dio_mapped_files.empty()) {
             for (uint32_t idx = 0; idx < mappings.size(); idx++) {
-                const auto & mmap_used = mmaps_used.at(idx);
                 auto & mapping = mappings.at(idx);
+                if (!mapping) {
+                    continue;
+                }
+                if (!use_mmap && !dio_mapped_files.count(idx)) {
+                    continue;
+                }
+                const auto & mmap_used = mmaps_used.at(idx);
                 mapping->unmap_fragment(0, mmap_used.first);
                 if (mmap_used.second != 0) {
                     mapping->unmap_fragment(mmap_used.second, mapping->size());

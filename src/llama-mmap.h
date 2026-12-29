@@ -89,3 +89,34 @@ using llama_memory_ranges = std::vector<llama_memory_range>;
 
 // Prefetch the host pages covering these memory ranges.
 void llama_prefetch(llama_memory_ranges mr);
+
+// Batched asynchronous page-cache row reader (Linux io_uring) for large read-only
+// file-backed embedding tables (e.g. per_layer_tok_embd). Avoids private anonymous RAM
+// duplication, mmap_lock contention, and per-page minor fault traps while preserving
+// high queue-depth parallel reads on cold pages.
+struct llama_file_row_reader {
+    static constexpr size_t ASYNC_HEADER_BYTES = 64;
+    static constexpr size_t ASYNC_SLOT_BYTES   = 16384; // up to 128 * 128 bytes (8 tokens x 16 PLE heads)
+    static constexpr size_t ASYNC_BUF_BYTES    = ASYNC_HEADER_BYTES + 2 * ASYNC_SLOT_BYTES;
+
+    llama_file_row_reader(const char * path, size_t base_offs);
+    ~llama_file_row_reader();
+
+    llama_file_row_reader(const llama_file_row_reader &) = delete;
+    llama_file_row_reader & operator=(const llama_file_row_reader &) = delete;
+
+    bool valid() const;
+    bool read_rows(void * dst, size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const;
+
+    // Async overlap path: submit non-blocking io_uring reads into a 2-slot pinned
+    // device-mapped staging buffer and reap completions on a background thread while
+    // layer 0 runs on the GPU.
+    bool   init_async(void * mapped_host_buf, size_t buf_size);
+    void * async_host_base() const;
+    bool   submit_async(size_t row_bytes, size_t row_stride, const int32_t * rows, size_t n_rows) const;
+    void   wait_async() const;
+
+private:
+    struct impl;
+    std::unique_ptr<impl> pimpl;
+};

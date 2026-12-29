@@ -126,6 +126,18 @@ struct llama_model_loader {
         std::set<std::string>                  tensors;
     } lazy;
 
+    // Under LLAMA_LOAD_MODE_DIRECT_IO with lazy reading disabled (-lzm off), large
+    // read-only CPU tables marked TENSOR_READ_LAZY (such as per_layer_tok_embd) stay
+    // file-backed via read-only mmap instead of allocating private anonymous RAM.
+    // Clean file-backed pages remain warm in the OS page cache while staying
+    // kernel-reclaimable under memory pressure (preventing OOM during 200k prefill).
+    std::set<uint32_t>    dio_mapped_files;
+    std::set<std::string> dio_mapped_tensors;
+
+    bool is_dio_mapped(const ggml_tensor * t) const {
+        return dio_mapped_tensors.count(ggml_get_name(t)) > 0;
+    }
+
     llama_files files;
     llama_ftype ftype;
     llama_fver  fver;
@@ -156,16 +168,20 @@ struct llama_model_loader {
         }
     };
 
-    // lazy tensors need dedicated context
+    // lazy and direct-I/O file-mapped tensors need dedicated contexts
     struct ctx_key {
         ggml_backend_buffer_type_t buft;
         bool lazy;
+        bool dio_mapped;
     };
 
     struct ctx_key_comparator {
         bool operator()(const ctx_key & lhs, const ctx_key & rhs) const {
             if (lhs.lazy != rhs.lazy) {
                 return lhs.lazy < rhs.lazy;
+            }
+            if (lhs.dio_mapped != rhs.dio_mapped) {
+                return lhs.dio_mapped < rhs.dio_mapped;
             }
             return strcmp(ggml_backend_buft_name(lhs.buft), ggml_backend_buft_name(rhs.buft)) < 0;
         }
