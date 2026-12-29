@@ -14,7 +14,7 @@ public:
     void set_input(const nano_ubatch * ubatch) override;
 
     bool can_reuse(const llm_graph_params & params) override {
-        mctx = params.mctx ? static_cast<const nano_memory_hybrid_idx_context *>(params.mctx)->get_attn() : nullptr;
+        mctx = params.mctx ? static_cast<const nano_memory_hybrid_context *>(params.mctx)->get_attn() : nullptr;
         if (async_copy) {
             return async_n_tokens == params.ubatch.n_tokens;
         }
@@ -187,7 +187,7 @@ ggml_tensor * nano_model_qwen4exp::graph::build_conv_state_at(
 }
 
 void nano_model_qwen4exp::graph::build_inp_ple_async(
-        const nano_memory_hybrid_idx_context * mctx_hyb,
+        const nano_memory_hybrid_context * mctx_hyb,
         size_t row_sz) {
     auto ple_inp = std::make_unique<llm_graph_input_qwen4exp_ple>(model, mctx_hyb ? mctx_hyb->get_attn() : nullptr);
     ple_inp->async_copy      = true;
@@ -197,7 +197,7 @@ void nano_model_qwen4exp::graph::build_inp_ple_async(
 }
 
 ggml_tensor * nano_model_qwen4exp::graph::build_inp_ple(
-        const nano_memory_hybrid_idx_context * mctx_hyb) {
+        const nano_memory_hybrid_context * mctx_hyb) {
     const int64_t n_heads = hparams.ple_n_heads;
 
     // the attention cells see every ubatch regardless of the layer types

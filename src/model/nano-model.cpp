@@ -10,7 +10,6 @@
 #include "nano-kv-cache.h"
 #include "nano-kv-cache-iswa.h"
 #include "nano-memory-hybrid.h"
-#include "nano-memory-hybrid-idx.h"
 #include "nano-memory-recurrent.h"
 
 #include "nano.h"
@@ -441,7 +440,15 @@ void nano_prec_policy::load(nano_model_loader & ml, const nano_model & model) {
     }
 }
 
-nano_model::nano_model(const nano_model_params & params) : params(params), pimpl(std::make_unique<impl>()) {
+static_assert(nano_model::TENSOR_NOT_REQUIRED    == nano_model_loader::TENSOR_NOT_REQUIRED);
+static_assert(nano_model::TENSOR_DUPLICATED      == nano_model_loader::TENSOR_DUPLICATED);
+static_assert(nano_model::TENSOR_SKIP            == nano_model_loader::TENSOR_SKIP);
+static_assert(nano_model::TENSOR_SKIP_IF_VIRTUAL == nano_model_loader::TENSOR_SKIP_IF_VIRTUAL);
+static_assert(nano_model::TENSOR_ALLOW_RESHAPE   == nano_model_loader::TENSOR_ALLOW_RESHAPE);
+static_assert(nano_model::TENSOR_READ_LAZY       == nano_model_loader::TENSOR_READ_LAZY);
+static_assert(nano_model::TENSOR_NO_SCALE        == nano_model_loader::TENSOR_NO_SCALE);
+
+nano_model::nano_model(const nano_model_params & params) : tn(arch), params(params), pimpl(std::make_unique<impl>()) {
     if (params.tensor_split != nullptr) {
         // nano_model_params stores tensor_split as a borrowed pointer, but the model
         // may need it later for tensor-parallel KV-cache split metadata.
@@ -453,12 +460,12 @@ nano_model::nano_model(const nano_model_params & params) : params(params), pimpl
 
 nano_model::~nano_model() = default;
 
-void nano_model_base::load_stats(nano_model_loader & ml) {
+void nano_model::load_stats(nano_model_loader & ml) {
     pimpl->n_elements = ml.n_elements;
     pimpl->n_bytes = ml.n_bytes;
 }
 
-void nano_model_base::load_hparams(nano_model_loader & ml) {
+void nano_model::load_hparams(nano_model_loader & ml) {
     const gguf_context * ctx = ml.metadata;
 
     // get metadata as string
@@ -637,13 +644,13 @@ void nano_model_base::load_hparams(nano_model_loader & ml) {
     }
 }
 
-void nano_model_base::load_vocab(nano_model_loader & ml) {
+void nano_model::load_vocab(nano_model_loader & ml) {
     const auto kv = LLM_KV(arch);
 
     vocab.load(ml, kv);
 }
 
-void nano_model_base::load_prec_policy(nano_model_loader & ml) {
+void nano_model::load_prec_policy(nano_model_loader & ml) {
     // the reference computes the router in F32: https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash/blob/60d8d70770c6776ff598c94bb586a859a38244f1/inference/model.py#L565
     if (hparams.expert_gating_func == NANO_EXPERT_GATING_FUNC_TYPE_SQRT_SOFTPLUS || hparams.expert_router_f32) {
         for (const auto & layer : layers) {
@@ -655,7 +662,7 @@ void nano_model_base::load_prec_policy(nano_model_loader & ml) {
     prec_policy.load(ml, *this);
 }
 
-bool nano_model_base::load_tensors(nano_model_loader & ml) {
+bool nano_model::load_tensors(nano_model_loader & ml) {
     const bool use_mlock      = params.load_mode == NANO_LOAD_MODE_MLOCK || params.load_mode == NANO_LOAD_MODE_MMAP_MLOCK;
     const auto & tensor_split = params.tensor_split;
 
@@ -802,7 +809,6 @@ bool nano_model_base::load_tensors(nano_model_loader & ml) {
                 }
             }
         }
-        post_arch_tensors(ml);
         for (size_t i = 0; i < layer_reuse.size(); ++i) {
             layers[n_layer_all + i] = layers[layer_reuse[i]];
             pimpl->dev_layer[n_layer_all + i] = pimpl->dev_layer[layer_reuse[i]];
@@ -1059,7 +1065,7 @@ bool nano_model_base::load_tensors(nano_model_loader & ml) {
     return true;
 }
 
-ggml_tensor * nano_model_base::create_tensor(nano_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+ggml_tensor * nano_model::create_tensor(nano_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
     const buft_list_t * buft_list_layer = nullptr;
     if (tn.bid != -1) {
         // blocks that are not model layers (e.g. the blocks of a head) go with the output
@@ -1502,37 +1508,11 @@ nano_memory_i * nano_model::create_memory(const nano_memory_params & params, con
         }
     }
 
-    if (layers.use_idx) {
-        nano_memory_i::layer_filter_cb filter_attn_mmap = nullptr;
-        if (arch == LLM_ARCH_QWEN4EXP) {
-            filter_attn_mmap = [&](int32_t il) {
-                return il >= 0 && (size_t) il < hparams.dsv4_compress_ratios.size() && hparams.dsv4_compress_ratios[il] > 0;
-            };
-        }
-
-        // sparse attention over a per-token indexer cache, in its own memory type
-        return new nano_memory_hybrid_idx(
-            /* model             */ *this,
-            /* no_alloc          */ params.no_alloc,
-            /* attn_type_k       */ params.type_k,
-            /* attn_type_v       */ params.type_v,
-            /* attn_v_trans      */ !cparams.flash_attn,
-            /* attn_kv_size      */ cparams.n_ctx_seq,
-            /* attn_n_swa        */ hparams.n_swa,
-            /* attn_swa_type     */ hparams.swa_type,
-            /* recurrent_type_k  */ GGML_TYPE_F32,
-            /* recurrent_type_v  */ gdn_state_type,
-            /* recurrent_kv_size */ std::max((uint32_t) 1, cparams.n_seq_max),
-            /* n_seq_max         */ cparams.n_seq_max,
-            /* n_rs_seq          */ cparams.n_rs_seq,
-            /* rs_replay         */ cparams.rs_replay,
-            /* offload           */ cparams.offload_kqv,
-            /* unified           */ cparams.kv_unified,
-            /* filter_attn       */ std::move(layers.attn),
-            /* filter_recr       */ std::move(layers.recr),
-            /* filter_idx        */ std::move(layers.idx),
-            /* attn_mmap_dir     */ cparams.kv_offload_dir.empty() ? nullptr : cparams.kv_offload_dir.c_str(),
-            /* filter_attn_mmap  */ std::move(filter_attn_mmap));
+    nano_memory_i::layer_filter_cb filter_attn_mmap = nullptr;
+    if (arch == LLM_ARCH_QWEN4EXP) {
+        filter_attn_mmap = [&](int32_t il) {
+            return il >= 0 && (size_t) il < hparams.dsv4_compress_ratios.size() && hparams.dsv4_compress_ratios[il] > 0;
+        };
     }
 
     return new nano_memory_hybrid(
@@ -1553,7 +1533,10 @@ nano_memory_i * nano_model::create_memory(const nano_memory_params & params, con
         /* offload           */ cparams.offload_kqv,
         /* unified           */ cparams.kv_unified,
         /* filter_attn       */ std::move(layers.attn),
-        /* filter_recr       */ std::move(layers.recr));
+        /* filter_recr       */ std::move(layers.recr),
+        /* filter_idx        */ std::move(layers.idx),
+        /* attn_mmap_dir     */ cparams.kv_offload_dir.empty() ? nullptr : cparams.kv_offload_dir.c_str(),
+        /* filter_attn_mmap  */ std::move(filter_attn_mmap));
 }
 
 nano_model::memory_layers nano_model::get_memory_layers(const nano_memory_params & /*params*/, const nano_cparams & /*cparams*/) const {
@@ -1803,25 +1786,12 @@ bool nano_model_is_hybrid(const nano_model * model) {
     return llm_arch_is_hybrid(model->arch);
 }
 
-//
-// nano_model_base
-//
-
-nano_model_base::nano_model_base(const struct nano_model_params & params) : nano_model(params), model(this), tn(model->arch),
-    TENSOR_DUPLICATED     (nano_model_loader::TENSOR_DUPLICATED),
-    TENSOR_NOT_REQUIRED   (nano_model_loader::TENSOR_NOT_REQUIRED),
-    TENSOR_SKIP           (nano_model_loader::TENSOR_SKIP),
-    TENSOR_SKIP_IF_VIRTUAL(nano_model_loader::TENSOR_SKIP_IF_VIRTUAL),
-    TENSOR_ALLOW_RESHAPE  (nano_model_loader::TENSOR_ALLOW_RESHAPE),
-    TENSOR_READ_LAZY      (nano_model_loader::TENSOR_READ_LAZY),
-    TENSOR_NO_SCALE       (nano_model_loader::TENSOR_NO_SCALE) {}
-
-ggml_tensor * nano_model_base::create_tensor(const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+ggml_tensor * nano_model::create_tensor(const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
     GGML_ASSERT(ml != nullptr);
     return create_tensor(*ml, tn, ne, flags);
 }
 
-void nano_model_base::create_tensor_gate_up_exps(nano_layer & layer, int bid, int64_t n_embd_, int64_t n_ff_, int64_t n_expert_, int flags) {
+void nano_model::create_tensor_gate_up_exps(nano_layer & layer, int bid, int64_t n_embd_, int64_t n_ff_, int64_t n_expert_, int flags) {
     if (flags & TENSOR_SKIP) {
         const int skip = TENSOR_NOT_REQUIRED | TENSOR_SKIP;
 
@@ -1838,7 +1808,7 @@ void nano_model_base::create_tensor_gate_up_exps(nano_layer & layer, int bid, in
     }
 }
 
-void nano_model_base::create_tensor_qkv(nano_layer & layer, int bid,
+void nano_model::create_tensor_qkv(nano_layer & layer, int bid,
         int64_t n_embd_, int64_t n_embd_q_, int64_t n_embd_k_, int64_t n_embd_v_,
         int flags) {
     const int64_t n_embd_qkv = n_embd_q_ + n_embd_k_ + n_embd_v_;
@@ -1876,7 +1846,7 @@ void nano_model_base::create_tensor_qkv(nano_layer & layer, int bid,
     }
 }
 
-nano_model_base::nextn_flags_t nano_model_base::nextn_flags(nano_model_loader & ml, llm_tensor trunk_probe) const {
+nano_model::nextn_flags_t nano_model::nextn_flags(nano_model_loader & ml, llm_tensor trunk_probe) const {
     int trunk = 0;
     int mtp   = 0;
 

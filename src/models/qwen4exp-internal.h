@@ -2,7 +2,7 @@
 
 #include "models.h"
 #include "nano-impl.h"
-#include "nano-memory-hybrid-idx.h"
+#include "nano-memory-hybrid.h"
 #include "nano-memory-recurrent.h"
 
 #include <algorithm>

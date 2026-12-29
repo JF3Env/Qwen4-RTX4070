@@ -185,7 +185,7 @@ bool nano_moe_cache::impl::borrow_keeps_banks(const nano_cparams & cparams, cons
         return false;
     }
     // a full-cache k-pool regroup (after seq_rm/seq_add/seq_cp) needs the full compute buffer without borrowed banks
-    if (const auto * mctx_hyb = dynamic_cast<const nano_memory_hybrid_idx_context *>(mctx)) {
+    if (const auto * mctx_hyb = dynamic_cast<const nano_memory_hybrid_context *>(mctx)) {
         const uint32_t kpool = mctx_hyb->get_kpool();
         if (kpool > 0) {
             const uint32_t n_seqs = std::max<uint32_t>(1u, ubatch.n_seqs_unq);

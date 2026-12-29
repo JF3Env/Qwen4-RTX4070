@@ -408,6 +408,16 @@ struct nano_rope_params {
 struct nano_model {
     llm_type type = LLM_TYPE_UNKNOWN;
     llm_arch arch = LLM_ARCH_UNKNOWN;
+    const LLM_TN tn;
+    nano_model_loader * ml = nullptr;
+
+    static constexpr int TENSOR_NOT_REQUIRED    = 1 << 0;
+    static constexpr int TENSOR_DUPLICATED      = 1 << 1;
+    static constexpr int TENSOR_SKIP            = 1 << 2;
+    static constexpr int TENSOR_SKIP_IF_VIRTUAL = 1 << 3;
+    static constexpr int TENSOR_ALLOW_RESHAPE   = 1 << 4;
+    static constexpr int TENSOR_READ_LAZY       = 1 << 5;
+    static constexpr int TENSOR_NO_SCALE        = 1 << 6;
 
     std::string name = "n/a";
 
@@ -525,14 +535,13 @@ struct nano_model {
     const struct ggml_tensor * get_tensor(const char * name) const;
 
     // the RoPE of a layer, used by both the model graph and the K-shift
-    virtual nano_rope_params get_rope_params(const nano_cparams & cparams, int il) const;
+    nano_rope_params get_rope_params(const nano_cparams & cparams, int il) const;
 
     // same, for the keys of the lightning indexer
-    virtual nano_rope_params get_rope_params_indexer(const nano_cparams & cparams, int il) const;
+    nano_rope_params get_rope_params_indexer(const nano_cparams & cparams, int il) const;
 
     // the YaRN attention factor before the ggml cancellation and rope_attn_factor multiplier
-    // models override it to interpret legacy GGUF rope.scaling.* keys
-    virtual float get_yarn_attn_factor(const nano_cparams & cparams) const;
+    float get_yarn_attn_factor(const nano_cparams & cparams) const;
 
     float get_rope_freq_base (const nano_cparams & cparams, int il) const;
     float get_rope_freq_scale(const nano_cparams & cparams, int il) const;
@@ -541,17 +550,15 @@ struct nano_model {
 
     // the memory of a context, nullptr when the model keeps nothing between batches
     // the default is a recurrent, hybrid or attention memory, with the layers from get_memory_layers()
-    virtual nano_memory_i * create_memory(const nano_memory_params & params, const nano_cparams & cparams) const;
+    nano_memory_i * create_memory(const nano_memory_params & params, const nano_cparams & cparams) const;
 
     // the layers kept by each part of the default memory
     struct memory_layers {
         nano_memory_i::layer_filter_cb attn;  // attention KV cache
         nano_memory_i::layer_filter_cb recr;  // recurrent state of hybrid models
-        nano_memory_i::layer_filter_cb idx;   // indexer key cache of hybrid models, with use_idx
+        nano_memory_i::layer_filter_cb idx;   // indexer key cache of hybrid models
         nano_memory_i::layer_reuse_cb  reuse; // layers that read the KV cache of another layer
         nano_memory_i::layer_share_cb  share; // layers that read the KV cache of cparams.ctx_other
-
-        bool use_idx = false; // hybrid models: nano_memory_hybrid_idx, also when idx is null
     };
 
     virtual memory_layers get_memory_layers(const nano_memory_params & params, const nano_cparams & cparams) const;
@@ -559,61 +566,7 @@ struct nano_model {
     // graph size budget: max graph nodes per model tensor
     virtual uint32_t graph_nodes_per_tensor() const { return 8; }
 
-    // apply Hadamard transform to the lightning indexer keys
-    virtual bool lid_k_hdmd() const { return false; }
-
     ggml_cgraph * build_graph(const llm_graph_params & params) const;
-
-    virtual void load_stats  (nano_model_loader & ml) = 0;
-    virtual void load_hparams(nano_model_loader & ml) = 0;
-    virtual void load_vocab  (nano_model_loader & ml) = 0;
-    virtual bool load_tensors(nano_model_loader & ml) = 0; // returns false if cancelled by progress_callback
-
-    // model must define these
-    virtual void load_arch_hparams(nano_model_loader & ml) = 0;
-    virtual void load_arch_tensors(nano_model_loader & ml) = 0;
-    virtual std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const = 0;
-
-    // optional, runs after the scale pass
-    virtual void post_arch_tensors(nano_model_loader &) {}
-
-protected:
-    // attention KV cache of the default memory, with SWA when the model uses it
-    nano_memory_i * create_memory_attn(const nano_memory_params & params, const nano_cparams & cparams, const memory_layers & layers) const;
-
-    // attention and recurrent layers of the trunk of a hybrid model, without the NextN block
-    memory_layers get_memory_layers_trunk() const;
-
-    nano_model_params params;
-
-    struct impl;
-    std::unique_ptr<impl> pimpl;
-};
-
-nano_model * nano_model_create(llm_arch arch, const nano_model_params & params);
-nano_model * nano_model_create(nano_model_loader & ml, const nano_model_params & params);
-
-uint32_t nano_model_n_layer_offload(const struct nano_model * model);
-
-// model must inherit from this
-struct nano_model_base : public nano_model {
-    friend struct nano_model;
-
-    nano_model * model;
-    nano_model_loader * ml = nullptr;
-    const LLM_TN tn;
-
-    // nano_model_loader is not yet defined at this point, so we will set it after construction
-    const int TENSOR_DUPLICATED;
-    const int TENSOR_NOT_REQUIRED;
-    const int TENSOR_SKIP;
-    const int TENSOR_SKIP_IF_VIRTUAL;
-    const int TENSOR_ALLOW_RESHAPE;
-    const int TENSOR_READ_LAZY;
-    const int TENSOR_NO_SCALE;
-
-    explicit nano_model_base(const nano_model_params & params);
-    virtual ~nano_model_base() = default;
 
     ggml_tensor * create_tensor(nano_model_loader & ml, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags);
 
@@ -636,22 +589,38 @@ struct nano_model_base : public nano_model {
     };
     nextn_flags_t nextn_flags(nano_model_loader & ml, llm_tensor trunk_probe = LLM_TENSOR_ATTN_NORM) const;
 
-    // helper: read the SWA pattern as one flag per layer, or as a period expanded by set_swa_pattern
-    void load_stats  (nano_model_loader & ml) override;
-    void load_hparams(nano_model_loader & ml) override;
-    void load_vocab  (nano_model_loader & ml) override;
-    bool load_tensors(nano_model_loader & ml) override;
+    void load_stats  (nano_model_loader & ml);
+    void load_hparams(nano_model_loader & ml);
+    void load_vocab  (nano_model_loader & ml);
+    bool load_tensors(nano_model_loader & ml); // returns false if cancelled by progress_callback
     void load_prec_policy(nano_model_loader & ml);
 
     // model must define these
-    void load_arch_hparams(nano_model_loader & ml) override = 0;
-    void load_arch_tensors(nano_model_loader & ml) override = 0;
-    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override = 0;
+    virtual void load_arch_hparams(nano_model_loader & ml) = 0;
+    virtual void load_arch_tensors(nano_model_loader & ml) = 0;
+    virtual std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const = 0;
+
+protected:
+    // attention KV cache of the default memory, with SWA when the model uses it
+    nano_memory_i * create_memory_attn(const nano_memory_params & params, const nano_cparams & cparams, const memory_layers & layers) const;
+
+    // attention and recurrent layers of the trunk of a hybrid model, without the NextN block
+    memory_layers get_memory_layers_trunk() const;
+
+    nano_model_params params;
+
+    struct impl;
+    std::unique_ptr<impl> pimpl;
 };
+
+nano_model * nano_model_create(llm_arch arch, const nano_model_params & params);
+nano_model * nano_model_create(nano_model_loader & ml, const nano_model_params & params);
+
+uint32_t nano_model_n_layer_offload(const struct nano_model * model);
 
 const char * llm_type_name(llm_type type);
 
-// convenience macro for loading local variables for load_tensors() in nano_model_base
+// convenience macro for loading local variables for load_tensors() in nano_model
 // note: cast to int64_t since we will use these for the tensor dimensions
 #define NANO_LOAD_LOCALS \
     const int     n_layer        = hparams.n_layer();        GGML_UNUSED(n_layer); \

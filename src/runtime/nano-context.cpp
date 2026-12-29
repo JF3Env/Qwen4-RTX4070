@@ -7,7 +7,7 @@
 #include "nano-batch.h"
 #include "nano-io.h"
 #include "nano-memory.h"
-#include "nano-memory-hybrid-idx.h"
+#include "nano-memory-hybrid.h"
 #include "nano-mmap.h"
 #include "nano-model.h"
 #include "nano-moe-cache.h"
@@ -904,7 +904,7 @@ std::vector<std::pair<ggml_backend_t, size_t>> nano_context::moe_cache_borrow_re
     const uint32_t n_seqs     = cparams.n_seq_max;
     const uint32_t n_measured = n_tokens/n_seqs*n_seqs;
     // a full-cache k-pool regroup drops borrowed banks (see borrow_keeps_banks), so measure with the steady-state new-pool bound
-    auto * mctx_hyb = dynamic_cast<nano_memory_hybrid_idx_context *>(const_cast<nano_memory_context_i *>(mctx));
+    auto * mctx_hyb = dynamic_cast<nano_memory_hybrid_context *>(const_cast<nano_memory_context_i *>(mctx));
     uint32_t prev_kpool_new = 0;
     if (mctx_hyb && mctx_hyb->get_kpool() > 0) {
         prev_kpool_new = mctx_hyb->set_n_kpool_new_reserve(n_measured/mctx_hyb->get_kpool() + n_seqs);

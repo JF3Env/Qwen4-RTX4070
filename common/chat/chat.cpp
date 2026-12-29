@@ -1225,16 +1225,6 @@ static json common_chat_extra_context() {
     return ctx;
 }
 
-// Pick the dedicated dialect for a template, or null for the autoparser.
-static std::unique_ptr<common_chat_dialect> common_chat_template_detect_dialect(const common_chat_template & tmpl) {
-    if (auto dialect = common_chat_dialect_qwen3_coder(tmpl)) {
-        LOG_DBG("Using specialized template: %s\n", dialect->name());
-        return dialect;
-    }
-
-    return nullptr;
-}
-
 common_chat_template::common_chat_template(const std::string & src, const std::string & bos_token, const std::string & eos_token) {
     jinja::lexer lexer;
     auto lexer_res = lexer.tokenize(src);
@@ -1247,9 +1237,9 @@ common_chat_template::common_chat_template(const std::string & src, const std::s
     this->caps = jinja::caps_get(prog);
     // LOG_INF("%s: caps:\n%s\n", __func__, this->caps.to_string().c_str());
 
-    this->dialect = common_chat_template_detect_dialect(*this);
-    if (this->dialect) {
-        this->dialect->adjust_caps(this->caps);
+    this->has_qwen3_coder_dialect = common_chat_is_qwen3_coder(*this);
+    if (this->has_qwen3_coder_dialect) {
+        LOG_DBG("Using specialized template: Qwen3-Coder\n");
     }
 }
 
@@ -1351,8 +1341,8 @@ static common_chat_params common_chat_templates_apply_jinja(const struct common_
         params.tool_choice.apply_prompt_hint(params.messages);
     }
 
-    if (tmpl.dialect) {
-        return tmpl.dialect->init(tmpl, params);
+    if (tmpl.has_qwen3_coder_dialect) {
+        return common_chat_params_qwen3_coder(tmpl, params);
     }
 
     throw std::invalid_argument("Unable to generate parser for this template: no matching dialect");

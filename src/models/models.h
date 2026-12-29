@@ -8,7 +8,7 @@
 #include <cmath>
 #include <map>
 
-class nano_memory_hybrid_idx_context;
+class nano_memory_hybrid_context;
 
 // ref: upstream PR #28068
 static inline ggml_tensor * build_gdn_l2_norm(ggml_context * ctx, ggml_tensor * x, float eps) {
@@ -18,78 +18,11 @@ static inline ggml_tensor * build_gdn_l2_norm(ggml_context * ctx, ggml_tensor * 
 }
 
 //
-// base classes
-//
-
-struct llm_build_delta_net_base : public llm_graph_context {
-    llm_build_delta_net_base(const llm_graph_params & params);
-
-    virtual ~llm_build_delta_net_base() = default;
-
-    // returns pair of output and new state
-    std::pair<ggml_tensor *, ggml_tensor *> build_delta_net(
-                ggml_tensor * q,
-                ggml_tensor * k,
-                ggml_tensor * v,
-                ggml_tensor * g,
-                ggml_tensor * b,
-                ggml_tensor * s);
-
-    // read conv state from cache, concat with qkv_mixed, write back (single slot or per-token)
-    // qkv_mixed: (qkv_dim, n_seq_tokens, n_seqs); returns conv_input: (kernel_size + n_seq_tokens - 1, channels, n_seqs)
-    ggml_tensor * build_conv_state(
-            llm_graph_input_rs * inp,
-            ggml_tensor *        conv_states_all,
-            ggml_tensor *        qkv_mixed,
-            int64_t              conv_kernel_size,
-            int64_t              conv_channels,
-            int                  il);
-
-    // run delta-net attention and write the new recurrent state(s) back to ssm_states_all
-    // s: (head_v_dim, head_v_dim, num_v_heads, n_seqs); returns output: (head_v_dim, num_v_heads, n_seq_tokens, n_seqs)
-    ggml_tensor * build_recurrent_attn(
-            llm_graph_input_rs * inp,
-            ggml_tensor *        ssm_states_all,
-            ggml_tensor *        q,
-            ggml_tensor *        k,
-            ggml_tensor *        v,
-            ggml_tensor *        g,
-            ggml_tensor *        b,
-            ggml_tensor *        s,
-            int                  il);
-
-    // rs_replay variants: replay the kept pending tokens, then keep or commit the new ones [TAG_RECURRENT_REPLAY]
-    // x: [channels, n_seq_tokens, n_seqs] new conv inputs; returns [n_conv + n_seq_tokens, channels, n_seqs]
-    // a row of conv_states_all can hold several histories [channels, n_conv + n_pend] one after the other (KDA: q, k, v):
-    // blk picks one, and hist_rows are the rows of the ubatch cells (build_rs) shared by the blocks, nullptr gathers them
-    ggml_tensor * build_conv_state_replay(
-            llm_graph_input_rs * inp,
-            ggml_tensor *        conv_states_all,
-            ggml_tensor *        x,
-            int64_t              n_conv,
-            int64_t              channels,
-            int                  il,
-            ggml_tensor *        hist_rows = nullptr,
-            int64_t              blk       = 0);
-
-    ggml_tensor * build_recurrent_attn_replay(
-            llm_graph_input_rs * inp,
-            ggml_tensor *        ssm_states_all,
-            ggml_tensor *        q,
-            ggml_tensor *        k,
-            ggml_tensor *        v,
-            ggml_tensor *        g,
-            ggml_tensor *        b,
-            ggml_tensor *        s,
-            int                  il);
-};
-
-//
 // models
 //
 
-struct nano_model_dflash : public nano_model_base {
-    nano_model_dflash(const struct nano_model_params & params) : nano_model_base(params) {}
+struct nano_model_dflash : public nano_model {
+    nano_model_dflash(const struct nano_model_params & params) : nano_model(params) {}
     void load_arch_hparams(nano_model_loader & ml) override;
     void load_arch_tensors(nano_model_loader & ml) override;
     uint32_t graph_nodes_per_tensor() const override;
@@ -121,8 +54,8 @@ struct nano_model_dflash : public nano_model_base {
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
 };
 
-struct nano_model_qwen4exp : public nano_model_base {
-    nano_model_qwen4exp(const struct nano_model_params & params) : nano_model_base(params) {}
+struct nano_model_qwen4exp : public nano_model {
+    nano_model_qwen4exp(const struct nano_model_params & params) : nano_model(params) {}
 
     class llm_graph_input_kpool;
 
@@ -131,12 +64,52 @@ struct nano_model_qwen4exp : public nano_model_base {
     uint32_t graph_nodes_per_tensor() const override { return 32; }
     memory_layers get_memory_layers(const nano_memory_params & params, const nano_cparams & cparams) const override;
 
-    // if false, the derived model does not use the LM head and builds its own output
-    virtual bool has_lm_head() const { return true; }
-
-    struct graph : public llm_build_delta_net_base {
+    struct graph : public llm_graph_context {
         graph(const llm_graph_params & params);
     protected:
+        // returns pair of output and new state
+        std::pair<ggml_tensor *, ggml_tensor *> build_delta_net(
+                    ggml_tensor * q,
+                    ggml_tensor * k,
+                    ggml_tensor * v,
+                    ggml_tensor * g,
+                    ggml_tensor * b,
+                    ggml_tensor * s);
+
+        // run delta-net attention and write the new recurrent state(s) back to ssm_states_all
+        ggml_tensor * build_recurrent_attn(
+                llm_graph_input_rs * inp,
+                ggml_tensor *        ssm_states_all,
+                ggml_tensor *        q,
+                ggml_tensor *        k,
+                ggml_tensor *        v,
+                ggml_tensor *        g,
+                ggml_tensor *        b,
+                ggml_tensor *        s,
+                int                  il);
+
+        // rs_replay variants: replay the kept pending tokens, then keep or commit the new ones [TAG_RECURRENT_REPLAY]
+        ggml_tensor * build_conv_state_replay(
+                llm_graph_input_rs * inp,
+                ggml_tensor *        conv_states_all,
+                ggml_tensor *        x,
+                int64_t              n_conv,
+                int64_t              channels,
+                int                  il,
+                ggml_tensor *        hist_rows = nullptr,
+                int64_t              blk       = 0);
+
+        ggml_tensor * build_recurrent_attn_replay(
+                llm_graph_input_rs * inp,
+                ggml_tensor *        ssm_states_all,
+                ggml_tensor *        q,
+                ggml_tensor *        k,
+                ggml_tensor *        v,
+                ggml_tensor *        g,
+                ggml_tensor *        b,
+                ggml_tensor *        s,
+                int                  il);
+
         // HC replaces every layer norm: residual is [n_embd, hc, n_tokens]
         struct hc_mix {
             ggml_tensor * cur;     // the mixed [n_embd, T] stream
@@ -160,7 +133,7 @@ struct nano_model_qwen4exp : public nano_model_base {
 
         ggml_tensor * build_layer_attn(
               llm_graph_input_attn_kv * inp_attn,
-  const nano_memory_hybrid_idx_context * mctx_hyb,
+  const nano_memory_hybrid_context * mctx_hyb,
           llm_graph_input_kpool * inp_kpool,
                     ggml_tensor * cur,
                     ggml_tensor * inp_pos,
@@ -178,14 +151,14 @@ struct nano_model_qwen4exp : public nano_model_base {
                           float   kq_scale,
                             int   il);
 
-        // the QSA layers share one set of k-pool inputs, see nano_memory_hybrid_idx
-        llm_graph_input_kpool * build_inp_kpool(const nano_memory_hybrid_idx_context * mctx_hyb);
+        // the QSA layers share one set of k-pool inputs, see nano_memory_hybrid
+        llm_graph_input_kpool * build_inp_kpool(const nano_memory_hybrid_context * mctx_hyb);
 
         // QSA: the additive mask [n_kv, n_tokens] of the top blocks and the tail
         // with inp_kpool->n_group > 0: the selected cells per group of n_group tokens in sel_rows [n_res, n_groups]
         // and each token's mask over its group's list [n_res, n_groups*n_group], the last group padded with -inf rows
         ggml_tensor * build_qsa_sel(
-  const nano_memory_hybrid_idx_context * mctx_hyb,
+  const nano_memory_hybrid_context * mctx_hyb,
           llm_graph_input_kpool * inp_kpool,
                     ggml_tensor * cur,
                     ggml_tensor * inp_pos,
@@ -239,10 +212,10 @@ struct nano_model_qwen4exp : public nano_model_base {
                             int   il);
 
         ggml_tensor * build_inp_ple(
-  const nano_memory_hybrid_idx_context * mctx_hyb);
+  const nano_memory_hybrid_context * mctx_hyb);
 
         void build_inp_ple_async(
-  const nano_memory_hybrid_idx_context * mctx_hyb,
+  const nano_memory_hybrid_context * mctx_hyb,
                                  size_t   row_sz);
 
         ggml_tensor * build_ple(

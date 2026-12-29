@@ -129,16 +129,15 @@ ggml_tensor * nano_model_qwen4exp::graph::build_hc_combine(
 }
 
 nano_model_qwen4exp::graph::graph(const llm_graph_params & params) :
-    llm_build_delta_net_base(params) {
+    llm_graph_context(params) {
     const int64_t hc = hparams.dsv4_hc_mult;
 
     GGML_ASSERT(hparams.n_embd_head_v() == hparams.n_embd_head_k());
 
     auto * inp = build_inp_mem_hybrid();
 
-    // qwen4exp always builds nano_memory_hybrid_idx, so this downcast is safe
-    // the indexer cache inside it is absent when the GGUF has no indexer tensors
-    const auto * mctx_hyb = static_cast<const nano_memory_hybrid_idx_context *>(inp->mctx);
+    // qwen4exp always builds nano_memory_hybrid with the indexer cache absent when the GGUF has no indexer tensors
+    const auto * mctx_hyb = inp->mctx;
 
     const nano_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
     if (mctx_idx) {

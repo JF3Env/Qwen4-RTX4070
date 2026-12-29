@@ -1,9 +1,9 @@
 #include "qwen4exp-internal.h"
 
-// QSA k-pool inputs, shared by the QSA layers: blocks of compress_ratio cells in sequence order, see nano_memory_hybrid_idx
+// QSA k-pool inputs, shared by the QSA layers: blocks of compress_ratio cells in sequence order, see nano_memory_hybrid
 class nano_model_qwen4exp::llm_graph_input_kpool : public llm_graph_input_i {
 public:
-    llm_graph_input_kpool(const nano_memory_hybrid_idx_context * mctx, uint32_t kpool) : mctx(mctx), kpool(kpool) {}
+    llm_graph_input_kpool(const nano_memory_hybrid_context * mctx, uint32_t kpool) : mctx(mctx), kpool(kpool) {}
     virtual ~llm_graph_input_kpool() = default;
 
     void set_input(const nano_ubatch * ubatch) override {
@@ -73,7 +73,7 @@ public:
             return params.mctx == nullptr && pool_mask->ne[1] == params.ubatch.n_tokens;
         }
 
-        mctx = static_cast<const nano_memory_hybrid_idx_context *>(params.mctx);
+        mctx = static_cast<const nano_memory_hybrid_context *>(params.mctx);
 
         const auto * idx = mctx->get_idx();
         if (idx == nullptr) {
@@ -122,7 +122,7 @@ public:
     }
 
     // block b has the key b of the table and the cells b*kpool ... b*kpool + kpool - 1: no tables of slots and cells, and no gather
-    static bool sel_direct(const nano_cparams & cparams, const nano_ubatch & ubatch, const nano_memory_hybrid_idx_context * mctx) {
+    static bool sel_direct(const nano_cparams & cparams, const nano_ubatch & ubatch, const nano_memory_hybrid_context * mctx) {
         return cparams.fused_kpool_direct && sel_group(cparams, ubatch) > 0 && mctx->get_kpool_direct();
     }
 
@@ -136,7 +136,7 @@ public:
     ggml_tensor * new_pool_slots = nullptr; // I64 [n_new]          slot to write each new pooled key into
     ggml_tensor * new_pool_pos   = nullptr; // I32 [4*n_new]        M-RoPE position of each new block's first member
 
-    const nano_memory_hybrid_idx_context * mctx;
+    const nano_memory_hybrid_context * mctx;
     const uint32_t kpool;
     uint32_t n_pool  = 0;
     uint32_t n_new   = 0; // padded to a stable bound, never below 1
@@ -146,7 +146,7 @@ public:
     bool     direct  = false; // see sel_direct
 };
 
-nano_model_qwen4exp::llm_graph_input_kpool * nano_model_qwen4exp::graph::build_inp_kpool(const nano_memory_hybrid_idx_context * mctx_hyb) {
+nano_model_qwen4exp::llm_graph_input_kpool * nano_model_qwen4exp::graph::build_inp_kpool(const nano_memory_hybrid_context * mctx_hyb) {
     const auto * mctx_idx = mctx_hyb->get_idx();
     GGML_ASSERT(mctx_idx != nullptr);
 
@@ -248,7 +248,7 @@ static ggml_tensor * qsa_top_k_rows(
 // returns the selection mask over the n_kv cells, or with row lists (inp_kpool->n_group > 0) the mask of each row
 // over its group's list, and sets *sel_rows to the lists
 ggml_tensor * nano_model_qwen4exp::graph::build_qsa_sel(
-        const nano_memory_hybrid_idx_context * mctx_hyb,
+        const nano_memory_hybrid_context * mctx_hyb,
         llm_graph_input_kpool *                 inp_kpool,
         ggml_tensor *                           cur,
         ggml_tensor *                           inp_pos,
@@ -270,7 +270,7 @@ ggml_tensor * nano_model_qwen4exp::graph::build_qsa_sel(
     cb(k_raw, "indexer_k_raw", il);
     ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ggml_reshape_3d(ctx0, k_raw, idx_dim, 1, n_tokens), inp_kpool->k_idxs, il));
 
-    // the raw keys and the pooled ones, see nano_memory_hybrid_idx::kpool_layout
+    // the raw keys and the pooled ones, see nano_memory_hybrid::kpool_layout
     auto kpool_cache = mctx_hyb->get_kpool_access(ctx0, il);
 
     // pool only the blocks this ubatch completes or regroups
@@ -583,7 +583,7 @@ ggml_tensor * nano_model_qwen4exp::graph::build_attn_qsa(
 
 ggml_tensor * nano_model_qwen4exp::graph::build_layer_attn(
         llm_graph_input_attn_kv * inp,
-        const nano_memory_hybrid_idx_context * mctx_hyb,
+        const nano_memory_hybrid_context * mctx_hyb,
         llm_graph_input_kpool *   inp_kpool,
         ggml_tensor *             cur,
         ggml_tensor *             inp_pos,

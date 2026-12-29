@@ -181,10 +181,7 @@ static std::pair<int, nano_model *> nano_model_load(struct gguf_context * metada
             return {-1, nullptr};
         }
 
-        auto * model = dynamic_cast<nano_model_base *>(model_ptr.get());
-        if (model == nullptr) {
-            GGML_ABORT("fatal error: model does not implement nano_model_base");
-        }
+        auto * model = model_ptr.get();
 
         // loading time will be recalculated after the first eval, so
         // we take page faults deferred by mmap() into consideration

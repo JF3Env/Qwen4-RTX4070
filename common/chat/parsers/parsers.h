@@ -15,9 +15,6 @@
 
 using json = common_json;
 
-// iterate over the function tools of an OpenAI-style tools array, passing each tool with its index in the array
-void foreach_function(const json & tools, const std::function<void(size_t, const json &)> & fn);
-
 // iterate over the parameters of a function tool, passing each parameter with its index and the document that owns it
 void foreach_parameter(const json & function, const std::function<void(size_t, const common_chat_schema_property &, const common_chat_schema_document_ptr &)> & fn);
 
@@ -37,4 +34,7 @@ std::string common_chat_template_generation_prompt_impl(
     const std::optional<json> & tools_override = std::nullopt,
     const std::optional<json> & additional_context = std::nullopt);
 
-std::unique_ptr<common_chat_dialect> common_chat_dialect_qwen3_coder(const common_chat_template & tmpl);
+bool common_chat_is_qwen3_coder(const common_chat_template & tmpl);
+common_chat_params common_chat_params_qwen3_coder(
+    const common_chat_template & tmpl,
+    const autoparser::generation_params & inputs);

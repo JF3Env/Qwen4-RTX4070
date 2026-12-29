@@ -199,11 +199,9 @@ void nano_model_qwen4exp::load_arch_tensors(nano_model_loader & ml) {
     hc_head_down = create_tensor(tn(LLM_TENSOR_HC_HEAD_DOWN, "weight"), { hc_dim, hc_lr }, trunk_flags);
     hc_head_up   = create_tensor(tn(LLM_TENSOR_HC_HEAD_UP,   "weight"), { hc_lr, hc_dim }, trunk_flags);
 
-    if (has_lm_head()) {
-        output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), { n_embd, n_vocab }, TENSOR_NOT_REQUIRED);
-        if (output == NULL) {
-            output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, TENSOR_DUPLICATED);
-        }
+    output = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), { n_embd, n_vocab }, TENSOR_NOT_REQUIRED);
+    if (output == NULL) {
+        output = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), { n_embd, n_vocab }, TENSOR_DUPLICATED);
     }
 
     // flat [ple_head_dim, n_rows] gather target
@@ -351,9 +349,6 @@ nano_model::memory_layers nano_model_qwen4exp::get_memory_layers(const nano_memo
         // QSA runs on the dense-attention layers only
         res.idx = [this](uint32_t il) { return il < hparams.n_layer() && !hparams.is_recr(il); };
     }
-
-    // a null idx filter means the GGUF has no indexer tensors
-    res.use_idx = true;
 
     return res;
 }

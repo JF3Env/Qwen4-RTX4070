@@ -4,7 +4,7 @@
 
 #include "nano-batch.h"
 #include "nano-kv-cache.h"
-#include "nano-memory-hybrid-idx.h"
+#include "nano-memory-hybrid.h"
 #include "nano-model.h"
 
 #include <algorithm>
@@ -39,7 +39,7 @@ struct test_kpool {
     std::mt19937 rng{ 1234 };
 
     std::unique_ptr<nano_model>             model;
-    std::unique_ptr<nano_memory_hybrid_idx> mem;
+    std::unique_ptr<nano_memory_hybrid>     mem;
 
     int n_ids = 0;
 
@@ -68,7 +68,7 @@ struct test_kpool {
 
         const auto all  = [](int32_t) { return true;  };
         const auto none = [](int32_t) { return false; };
-        mem = std::make_unique<nano_memory_hybrid_idx>(*model, false,
+        mem = std::make_unique<nano_memory_hybrid>(*model, false,
                 GGML_TYPE_F32, GGML_TYPE_F32, false, opt.n_ctx, 0, NANO_SWA_TYPE_NONE,
                 GGML_TYPE_F32, GGML_TYPE_F32, opt.n_seq,
                 opt.n_seq, 0, false, false, opt.unified, all, none, all);
@@ -111,7 +111,7 @@ struct test_kpool {
         return res;
     }
 
-    void compute(const nano_memory_hybrid_idx_context & ctx, const std::vector<int> & ids) {
+    void compute(const nano_memory_hybrid_context & ctx, const std::vector<int> & ids) {
         const nano_ubatch & ubatch = ctx.get_ubatch();
 
         const int64_t n_tokens = ubatch.n_tokens;
@@ -238,7 +238,7 @@ struct test_kpool {
             return false;
         }
 
-        auto & ctx = static_cast<nano_memory_hybrid_idx_context &>(*mctx);
+        auto & ctx = static_cast<nano_memory_hybrid_context &>(*mctx);
         do {
             GGML_ASSERT(ctx.apply());
 

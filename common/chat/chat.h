@@ -28,20 +28,6 @@ struct generation_params;
 struct common_chat_params;
 struct common_chat_template;
 
-// Base class for dedicated chat template dialects (see common/parsers).
-struct common_chat_dialect {
-    virtual ~common_chat_dialect() = default;
-
-    virtual const char * name() const = 0;
-
-    virtual common_chat_params init(
-            const common_chat_template & tmpl,
-            const autoparser::generation_params & inputs) const = 0;
-
-    // Adjusts inferred template capabilities when a template does not encode them directly.
-    virtual void adjust_caps(chat_template_caps & /* caps */) const {}
-};
-
 struct common_chat_tool_call {
     std::string name;
     std::string arguments;
@@ -73,8 +59,7 @@ struct common_chat_template {
     std::string eos_tok;
     std::string src;
     chat_template_caps caps;
-    // Dedicated dialect picked once from the template.
-    std::unique_ptr<common_chat_dialect> dialect;
+    bool has_qwen3_coder_dialect = false;
 
     common_chat_template(const std::string & src, const std::string & bos_token, const std::string & eos_token);
 

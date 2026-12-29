@@ -19,7 +19,6 @@ set(NANO_CORE_SOURCES
     model/unicode.cpp
     memory/nano-kv-cache-iswa.cpp
     memory/nano-kv-cache.cpp
-    memory/nano-memory-hybrid-idx.cpp
     memory/nano-memory-hybrid.cpp
     memory/nano-memory-recurrent.cpp
     memory/nano-memory.cpp

@@ -5,7 +5,7 @@
 #include "nano-graph.h"
 #include "nano-impl.h"
 #include "nano-memory.h"
-#include "nano-memory-hybrid-idx.h"
+#include "nano-memory-hybrid.h"
 #include "nano-mmap.h"
 #include "nano-model.h"
 
