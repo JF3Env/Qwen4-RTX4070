@@ -18,9 +18,6 @@ struct utf8_parse_result {
 
 // Determine the expected length of a UTF-8 sequence from its first byte
 // Returns 0 for invalid first bytes
-size_t common_utf8_sequence_length(unsigned char first_byte);
-
-// Check if a string ends with a complete UTF-8 sequence.
 bool common_utf8_is_complete(const std::string & s);
 
 // Parse a single UTF-8 codepoint from input

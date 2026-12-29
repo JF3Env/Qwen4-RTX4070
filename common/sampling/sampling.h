@@ -50,9 +50,6 @@ struct common_sampler * common_sampler_clone (struct common_sampler * gsmpl);
 void                    common_sampler_copy  (const struct common_sampler * src, struct common_sampler * dst);
 
 // arguments can be nullptr to skip printing
-void common_perf_print(const struct nano_context * ctx, const struct common_sampler * gsmpl);
-
-// get the underlying nano_sampler_chain
 struct nano_sampler * common_sampler_get(const struct common_sampler * gsmpl);
 
 // the number of best tokens of an output that are enough for the sampler, or 0 if it needs all logits
@@ -96,9 +93,6 @@ std::vector<nano_token> common_sampler_sample_and_accept_n_rejection(struct comm
 // assume idxs == [ 0, 1, 2, ..., draft.size() ]
 std::vector<nano_token> common_sampler_sample_and_accept_n(struct common_sampler * gsmpl, struct nano_context * ctx, const nano_tokens & draft, bool grammar_first = false);
 
-uint32_t common_sampler_get_seed(const struct common_sampler * gsmpl);
-
-// force the reasoning budget sampler (if any) to begin forcing its end sequence now.
 bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl);
 
 // helpers
@@ -109,9 +103,6 @@ bool common_sampler_reasoning_budget_force(struct common_sampler * gsmpl);
 nano_token_data_array * common_sampler_get_candidates(struct common_sampler * gsmpl, bool do_sort);
 
 // get the last accepted token
-nano_token common_sampler_last(const struct common_sampler * gsmpl);
-
-// put the logits that can be in the top k into out as candidates in token order, with p = 0
 // nano_sampler_top_k gives the same result on out as on all logits, also when logits are equal
 // returns false if k < 1, k > 128 or k >= n_vocab, or if a logit is NaN
 bool common_sampler_top_k_logits(const float * logits, int32_t n_vocab, int32_t k, std::vector<nano_token_data> & out);
@@ -120,8 +111,6 @@ bool common_sampler_top_k_logits(const float * logits, int32_t n_vocab, int32_t 
 std::string common_sampler_print(const struct common_sampler * gsmpl);
 
 // get a string representation of the last accepted tokens
-std::string common_sampler_prev_str(common_sampler * gsmpl, nano_context * ctx, int n);
-
 char        common_sampler_type_to_chr(enum common_sampler_type cnstr);
 std::string common_sampler_type_to_str(enum common_sampler_type cnstr);
 

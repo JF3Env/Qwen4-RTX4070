@@ -215,10 +215,6 @@ common_json common_json::parse_no_throw(const std::string & text) {
     return out;
 }
 
-bool common_json::is_discarded() const {
-    return as_json(this).is_discarded();
-}
-
 common_json common_json::array() {
     common_json out;
     as_json(&out) = ordered_json::array();

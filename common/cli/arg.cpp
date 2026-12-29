@@ -172,20 +172,6 @@ std::vector<std::string> common_arg::get_args() const {
     return result;
 }
 
-std::vector<std::string> common_arg::get_env() const {
-    std::vector<std::string> result;
-    if (env) {
-        result.push_back(std::string(env));
-    }
-    if (!args_neg.empty() && env) {
-        // for compatibility, we need to add NANO_ARG_NO_ variant
-        std::string neg_env = env;
-        string_replace_all(neg_env, "NANO_ARG_", "NANO_ARG_NO_");
-        result.push_back(neg_env);
-    }
-    return result;
-}
-
 //
 // utils
 //

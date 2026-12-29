@@ -87,17 +87,6 @@ common_chat_role common_chat_role_from_string(const std::string & role) {
     return COMMON_CHAT_ROLE_UNKNOWN;
 }
 
-const char * common_chat_role_to_string(common_chat_role role) {
-    switch (role) {
-        case COMMON_CHAT_ROLE_SYSTEM:    return "system";
-        case COMMON_CHAT_ROLE_ASSISTANT: return "assistant";
-        case COMMON_CHAT_ROLE_USER:      return "user";
-        case COMMON_CHAT_ROLE_TOOL:      return "tool";
-        case COMMON_CHAT_ROLE_UNKNOWN:   return "";
-    }
-    return "";
-}
-
 void common_chat_msg_delimiters::tokenize(const nano_vocab * vocab) {
     for (auto & d : delimiters) {
         d.tokens = common_tokenize(vocab, d.delimiter, false, true);
@@ -806,14 +795,6 @@ std::string common_chat_format_example(const struct common_chat_templates *     
 
 void common_chat_templates_free(struct common_chat_templates * tmpls) {
     delete tmpls;
-}
-
-void common_chat_templates_set_specials(struct common_chat_templates * tmpls, common_peg_tokens specials) {
-    tmpls->specials = std::move(specials);
-}
-
-bool common_chat_templates_was_explicit(const struct common_chat_templates * tmpls) {
-    return tmpls->has_explicit_template;
 }
 
 std::string common_chat_templates_source(const struct common_chat_templates * tmpls, const std::string & variant) {

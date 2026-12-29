@@ -167,10 +167,6 @@ struct nano_context {
                 size_t   n_token_capacity,
                 size_t * n_token_count_out);
 
-    bool state_save_file(
-            const char * filepath,
-     const nano_token * tokens,
-                size_t   n_token_count);
 
     size_t state_seq_load_file(
           nano_seq_id   seq_id,

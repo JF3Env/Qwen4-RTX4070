@@ -363,22 +363,6 @@ std::string string_lcs(std::string_view a, std::string_view b) {
     return std::string(a.substr(best_end_a - best_len, best_len));
 }
 
-std::string string_get_sortable_timestamp() {
-    using clock = std::chrono::system_clock;
-
-    const clock::time_point current_time = clock::now();
-    const time_t as_time_t = clock::to_time_t(current_time);
-    char timestamp_no_ns[100];
-    std::strftime(timestamp_no_ns, 100, "%Y_%m_%d-%H_%M_%S", std::localtime(&as_time_t));
-
-    const int64_t ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        current_time.time_since_epoch() % 1000000000).count();
-    char timestamp_ns[11];
-    snprintf(timestamp_ns, 11, "%09" PRId64, ns);
-
-    return std::string(timestamp_no_ns) + "." + std::string(timestamp_ns);
-}
-
 void string_replace_all(std::string & s, const std::string & search, const std::string & replace) {
     if (search.empty()) {
         return;
@@ -441,10 +425,6 @@ std::string string_repeat(const std::string & str, size_t n) {
     }
 
     return result;
-}
-
-std::string string_from(bool value) {
-    return value ? "true" : "false";
 }
 
 std::string string_from(const std::vector<int> & values) {
@@ -793,14 +773,6 @@ std::string common_get_env(const std::string & name) {
     return value == nullptr ? "" : value;
 }
 
-void common_set_env(const std::string & name, const std::string & value) {
-    if (value.empty()) {
-        unsetenv(name.c_str());
-    } else {
-        setenv(name.c_str(), value.c_str(), 1);
-    }
-}
-
 static std::filesystem::path get_home_directory() {
     std::filesystem::path home = common_get_env("HOME");
     if (!home.empty()) {
@@ -813,7 +785,7 @@ static std::filesystem::path get_home_directory() {
     return pw->pw_dir;
 }
 
-std::filesystem::path fs_get_cache_directory() {
+static std::filesystem::path fs_get_cache_directory() {
     std::filesystem::path cache_directory = common_get_env("NANO_CACHE");
     if (!cache_directory.empty()) {
         return cache_directory;
@@ -823,31 +795,6 @@ std::filesystem::path fs_get_cache_directory() {
         cache_directory = get_home_directory() / ".cache";
     }
     return cache_directory / "nano";
-}
-
-static std::filesystem::path fs_get_config_root() {
-    std::filesystem::path config_directory;
-    config_directory = common_get_env("XDG_CONFIG_HOME");
-    if (config_directory.empty()) {
-        config_directory = get_home_directory() / ".config";
-    }
-    return config_directory;
-}
-
-std::filesystem::path fs_get_legacy_config_directory() {
-    return fs_get_config_root() / "nano";
-}
-
-std::filesystem::path fs_get_config_directory() {
-    return fs_get_config_root() / "nano";
-}
-
-std::filesystem::path fs_get_data_directory() {
-    std::filesystem::path data_directory = common_get_env("NANO_HOME");
-    if (!data_directory.empty()) {
-        return data_directory;
-    }
-    return get_home_directory() / ".nano";
 }
 
 std::filesystem::path fs_get_cache_file(const std::string & filename) {
@@ -865,7 +812,7 @@ std::filesystem::path fs_get_cache_file(const std::string & filename) {
 // TTY utils
 //
 
-bool common_is_tty(FILE * file) {
+static bool common_is_tty(FILE * file) {
     return isatty(fileno(file));
 }
 
@@ -1071,14 +1018,6 @@ void common_init_result::reset_samplers() {
     }
 }
 
-// only for warmup and probe decodes, fill zeros as dummy input
-static void common_batch_set_zero_state(common_batch & batch, const nano_model * model, std::vector<float> & zeros) {
-    zeros.assign(nano_model_n_embd_nextn(model), 0.0f);
-    for (int32_t i = 0; i < batch.size(); ++i) {
-        batch.set_embd_state(i, { zeros.data(), 1, zeros.size() });
-    }
-}
-
 common_init_result_ptr common_init_from_params(common_params & params, bool model_only) {
     common_init_result_ptr res(new common_init_result(params, model_only));
 
@@ -1126,8 +1065,6 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
         if (nano_model_has_decoder(model)) {
             tmp.resize(std::min(tmp.size(), (size_t) params.n_batch));
             common_batch batch = common_batch_get_one(lctx, tmp);
-            std::vector<float> zeros;
-            common_batch_set_zero_state(batch, model, zeros);
             nano_process(lctx, NANO_PROCESS_TYPE_DECODE, batch.get());
         }
         nano_memory_clear(nano_get_memory(lctx), true);
@@ -1142,35 +1079,6 @@ common_init_result_ptr common_init_from_params(common_params & params, bool mode
 }
 
 common_init_result::~common_init_result() = default;
-
-std::string common_get_model_endpoint() {
-    std::string endpoint = common_get_env("MODEL_ENDPOINT");
-    if (endpoint.empty()) {
-        // the HF_ENDPOINT variable is respected for backward compatibility
-        endpoint = common_get_env("HF_ENDPOINT");
-    }
-    if (endpoint.empty()) {
-        return "https://huggingface.co/";
-    }
-    if (endpoint.back() != '/') {
-        endpoint += '/';
-    }
-    return endpoint;
-}
-
-char * common_get_model_or_exit(int argc, char * argv[]) {
-    if (argc > 1) {
-        return argv[1];
-    }
-
-    char * path = getenv("NANO_TEST_MODELFILE");
-    if (!path || strlen(path) == 0) {
-        fprintf(stderr, "\033[33mWARNING: No model file provided. Skipping this test. Set NANO_TEST_MODELFILE=<gguf_model_path> to silence this warning and run this test.\n\033[0m");
-        exit(EXIT_SUCCESS);
-    }
-
-    return path;
-}
 
 common_context_seq_rm_type common_context_can_seq_rm(nano_context * ctx) {
     auto * mem = nano_get_memory(ctx);
@@ -1195,8 +1103,6 @@ common_context_seq_rm_type common_context_can_seq_rm(nano_context * ctx) {
     int ret;
     {
         common_batch batch = common_batch_get_one(ctx, tmp);
-        std::vector<float> zeros;
-        common_batch_set_zero_state(batch, nano_get_model(ctx), zeros);
         ret = nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get());
     }
     if (ret != 0) {
@@ -1458,7 +1364,7 @@ struct nano_context_params common_context_params_to_nano(const common_params & p
 // Threadpool utils
 //
 
-struct ggml_threadpool_params ggml_threadpool_params_from_cpu_params(const common_cpu_params & params) {
+static struct ggml_threadpool_params ggml_threadpool_params_from_cpu_params(const common_cpu_params & params) {
     struct ggml_threadpool_params tpp;
 
     ggml_threadpool_params_init(&tpp, params.n_threads); // setup the defaults
@@ -1613,28 +1519,6 @@ std::string common_detokenize(const struct nano_vocab * vocab, const std::vector
 // Embedding utils
 //
 
-float common_embd_similarity_cos(const float * embd1, const float * embd2, int n){
-    double sum  = 0.0;
-    double sum1 = 0.0;
-    double sum2 = 0.0;
-
-    for (int i = 0; i < n; i++) {
-        sum  += embd1[i] * embd2[i];
-        sum1 += embd1[i] * embd1[i];
-        sum2 += embd2[i] * embd2[i];
-    }
-
-    // Handle the case where one or both vectors are zero vectors
-    if (sum1 == 0.0 || sum2 == 0.0) {
-        if (sum1 == 0.0 && sum2 == 0.0) {
-            return 1.0f; // two zero vectors are similar
-        }
-        return 0.0f;
-    }
-
-    return sum / (sqrt(sum1) * sqrt(sum2));
-}
-
 bool common_replay_last_token(struct nano_context * ctx, nano_token last_token, int32_t pos) {
     common_batch batch(ctx);
     batch.add(last_token, pos, 0, true);
@@ -1683,30 +1567,6 @@ bool common_batch::set_output(int32_t idx, bool value) {
         return false;
     }
     tokens[idx].output = value;
-    return true;
-}
-
-bool common_batch::set_embd(int32_t idx, nano_embd embd) {
-    if (idx < 0 || idx >= size() || tokens[idx].embd.data != nullptr || tokens[idx].source) {
-        return false;
-    }
-    tokens[idx].embd = embd;
-    return true;
-}
-
-bool common_batch::set_embd_state(int32_t idx, nano_embd state) {
-    if (idx < 0 || idx >= size() || tokens[idx].state.data != nullptr) {
-        return false;
-    }
-    tokens[idx].state = state;
-    return true;
-}
-
-bool common_batch::set_embd_state_row(int32_t idx, int32_t row) {
-    if (idx < 0 || idx >= size() || row < 0 || tokens[idx].state.data != nullptr || tokens[idx].state_row >= 0) {
-        return false;
-    }
-    tokens[idx].state_row = row;
     return true;
 }
 
@@ -1816,61 +1676,6 @@ common_batch common_batch_get_one(nano_context * ctx, const nano_tokens & tokens
     return common_batch_get_one(ctx, tokens.data(), (int32_t) tokens.size());
 }
 
-bool common_prompt_batch_decode(
-              struct nano_context * ctx,
-                const nano_tokens & all_tokens,
-                               int   n_new,
-                               int & n_past,
-                               int   n_batch,
-                  std::string_view   state_path,
-                              bool   save_state) {
-    if (n_new == 0) {
-        return true;
-    }
-    const int offset = all_tokens.size() - n_new;
-
-    if (save_state && n_new > 1) {
-        const int n_tokens_before_last = n_new - 1;
-
-        GGML_ASSERT(n_new <= n_batch);
-
-        // Decode all but the last token so we can save the memory state before decoding the last token.
-        // This is done so we can restore the session state later and replay the last token.
-        // Memory implementations in recurrent/hybrid models don't support removing tokens from their
-        // memory, so we can't just remove the last token from the memory and replay the last token which
-        // is the reason for this logic.
-        nano_tokens prefix_tokens(all_tokens.begin() + offset, all_tokens.begin() + offset + n_tokens_before_last);
-        common_batch batch_prefix = common_batch_get_one(ctx, prefix_tokens);
-        if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch_prefix.get())) {
-            COM_ERR("%s", "failed to eval\n");
-            return false;
-        }
-        n_past += n_tokens_before_last;
-
-        nano_state_save_file(ctx, state_path.data(), all_tokens.data(), all_tokens.size());
-        COM_INF("saved session before last token to %s, n_new = %zu\n", state_path.data(), all_tokens.size());
-
-        common_batch batch_last(ctx);
-        batch_last.add(all_tokens.back(), n_past, 0, true);
-
-        if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch_last.get())) {
-            COM_ERR("%s", "failed to eval last token\n");
-            return false;
-        }
-        n_past++;
-    } else {
-        nano_tokens new_tokens(all_tokens.begin() + offset, all_tokens.begin() + offset + n_new);
-        common_batch batch = common_batch_get_one(ctx, new_tokens);
-        if (nano_process(ctx, NANO_PROCESS_TYPE_DECODE, batch.get())) {
-            COM_ERR("%s", "failed to eval\n");
-            return false;
-        }
-        n_past += n_new;
-    }
-
-    return true;
-}
-
 size_t common_prompt_checkpoint::size() const {
     return data_tgt.size() + data_dft.size() + data_spec.size();
 }
@@ -1965,10 +1770,6 @@ bool common_prompt_checkpoint::load_dft(
 
     const size_t n = nano_state_seq_set_data_ext(ctx, data_dft.data(), data_dft.size(), seq_id, flags);
     return n == data_dft.size();
-}
-
-void common_prompt_checkpoint::clear_tgt() {
-    data_tgt.clear();
 }
 
 void common_prompt_checkpoint::clear_dft() {

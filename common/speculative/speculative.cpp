@@ -32,26 +32,6 @@ static const std::map<std::string, common_speculative_type> common_speculative_t
 
 using common_speculative_draft_params_vec = std::vector<common_speculative_draft_params>;
 
-bool common_speculative_are_compatible(const nano_model * model_tgt, const nano_model * model_dft) {
-    const nano_vocab * vocab_tgt = nano_model_get_vocab(model_tgt);
-    const nano_vocab * vocab_dft = nano_model_get_vocab(model_dft);
-
-    if (nano_vocab_type(vocab_tgt) != nano_vocab_type(vocab_dft)) {
-        LOG_DBG("%s: draft model vocab type mismatch\n", __func__);
-        return false;
-    }
-
-    if (nano_vocab_get_add_bos(vocab_tgt) != nano_vocab_get_add_bos(vocab_dft) ||
-        nano_vocab_get_add_eos(vocab_tgt) != nano_vocab_get_add_eos(vocab_dft) ||
-        nano_vocab_bos(vocab_tgt) != nano_vocab_bos(vocab_dft) ||
-        nano_vocab_eos(vocab_tgt) != nano_vocab_eos(vocab_dft)) {
-        LOG_DBG("%s: draft model special tokens mismatch\n", __func__);
-        return false;
-    }
-
-    return true;
-}
-
 // DFlash2 drafter: injects target hidden features into draft KV cache and walks the selector lattice
 struct common_speculative_impl_dflash2 {
     const common_speculative_type type = COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2;

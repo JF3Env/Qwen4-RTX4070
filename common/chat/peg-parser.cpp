@@ -1481,24 +1481,6 @@ common_peg_parser common_peg_parser_builder::string_content(char delimiter) {
     return wrap(arena_.add_parser(common_peg_string_parser{delimiter}));
 }
 
-common_peg_parser common_peg_parser_builder::double_quoted_string() {
-    return rule("double-quoted-string", [this]() {
-        return sequence({literal("\""), string_content('"'), literal("\"")});
-    });
-}
-
-common_peg_parser common_peg_parser_builder::single_quoted_string() {
-    return rule("single-quoted-string", [this]() {
-        return sequence({literal("'"), string_content('\''), literal("'")});
-    });
-}
-
-common_peg_parser common_peg_parser_builder::quoted_string() {
-    return rule("quoted-string", [this]() {
-        return choice({double_quoted_string(), single_quoted_string()});
-    });
-}
-
 // JSON parsers
 
 common_peg_parser common_peg_parser_builder::json_number() {
@@ -1574,74 +1556,6 @@ common_peg_parser common_peg_parser_builder::json() {
             json_number(),
             json_bool(),
             json_null()
-        });
-    });
-}
-
-common_peg_parser common_peg_parser_builder::python_string() {
-    return rule("python-string", [this]() {
-        return choice({double_quoted_string(), single_quoted_string()});
-    });
-}
-
-common_peg_parser common_peg_parser_builder::python_number() {
-    return json_number();
-}
-
-common_peg_parser common_peg_parser_builder::python_bool() {
-    return rule("python-bool", [this]() {
-        return choice({literal("True"), literal("False")});
-    });
-}
-
-common_peg_parser common_peg_parser_builder::python_null() {
-    return rule("python-none", [this]() {
-        return literal("None");
-    });
-}
-
-common_peg_parser common_peg_parser_builder::python_dict() {
-    return rule("python-dict", [this]() {
-        auto ws = space();
-        auto member = sequence({python_string(), ws, literal(":"), ws, python_value()});
-        auto members = sequence({member, zero_or_more(sequence({ws, literal(","), ws, member}))});
-        return sequence({
-            literal("{"),
-            ws,
-            choice({
-                literal("}"),
-                sequence({members, ws, literal("}")})
-            }),
-            ws
-        });
-    });
-}
-
-common_peg_parser common_peg_parser_builder::python_array() {
-    return rule("python-array", [this]() {
-        auto ws = space();
-        auto elements = sequence({python_value(), zero_or_more(sequence({literal(","), ws, python_value()}))});
-        return sequence({
-            literal("["),
-            ws,
-            choice({
-                literal("]"),
-                sequence({elements, ws, literal("]")})
-            }),
-            ws
-        });
-    });
-}
-
-common_peg_parser common_peg_parser_builder::python_value() {
-    return rule("python-value", [this]() {
-        return choice({
-            python_dict(),
-            python_array(),
-            python_string(),
-            python_number(),
-            python_bool(),
-            python_null()
         });
     });
 }

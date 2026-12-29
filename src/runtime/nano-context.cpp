@@ -4319,23 +4319,6 @@ bool nano_context::state_load_file(const char * filepath, nano_token * tokens_ou
     return true;
 }
 
-bool nano_context::state_save_file(const char * filepath, const nano_token * tokens, size_t n_token_count) {
-    nano_file file(filepath, "wb");
-
-    file.write_u32(NANO_SESSION_MAGIC);
-    file.write_u32(NANO_SESSION_VERSION);
-
-    // save the prompt
-    file.write_u32((uint32_t) n_token_count);
-    file.write_raw(tokens, sizeof(nano_token) * n_token_count);
-
-    // save the context state using stream saving
-    nano_io_write_file io(&file);
-    state_write_data(io);
-
-    return true;
-}
-
 size_t nano_context::state_seq_load_file(nano_seq_id seq_id, const char * filepath, nano_token * tokens_out, size_t n_token_capacity, size_t * n_token_count_out) {
     nano_file file(filepath, "rb");
 
@@ -4920,17 +4903,6 @@ bool nano_memory_can_shift(nano_memory_t mem) {
 }
 
 // nano state API
-
-bool nano_state_save_file(nano_context * ctx, const char * path_session, const nano_token * tokens, size_t n_token_count) {
-    ctx->synchronize();
-
-    try {
-        return ctx->state_save_file(path_session, tokens, n_token_count);
-    } catch (const std::exception & err) {
-        NANO_LOG_ERROR("%s: error saving session file: %s\n", __func__, err.what());
-        return false;
-    }
-}
 
 size_t nano_state_seq_get_size_ext(nano_context * ctx, nano_seq_id seq_id, nano_state_seq_flags flags) {
     return ctx->state_seq_get_size(seq_id, flags);

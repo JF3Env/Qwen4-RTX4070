@@ -174,8 +174,6 @@ enum common_chat_role {
 };
 
 common_chat_role common_chat_role_from_string(const std::string & role);
-const char *     common_chat_role_to_string(common_chat_role role);
-
 struct common_chat_msg_span {
     common_chat_role role = COMMON_CHAT_ROLE_UNKNOWN;
     std::size_t pos = 0;
@@ -421,9 +419,6 @@ common_chat_templates_ptr common_chat_templates_init(const struct nano_model * m
                                                      const std::string &        eos_token_override = "");
 
 // override special tokens for testing
-void        common_chat_templates_set_specials(struct common_chat_templates * tmpls, common_peg_tokens specials);
-
-bool        common_chat_templates_was_explicit(const struct common_chat_templates * tmpls);
 std::string common_chat_templates_source(const struct common_chat_templates * tmpls, const std::string & variant = "");
 
 struct common_chat_params common_chat_templates_apply(const struct common_chat_templates *        tmpls,

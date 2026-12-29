@@ -540,15 +540,6 @@ class common_peg_parser_builder {
     common_peg_parser repeat(const common_peg_parser & p, int n) { return repeat(p, n, n); }
 
     // Matches a double-quoted string: '"' content '"' space
-    common_peg_parser double_quoted_string();
-
-    // Matches a single-quoted string: "'" content "'" space
-    common_peg_parser single_quoted_string();
-
-    // Matches a string that accepts both double-quoted and single-quoted styles.
-    common_peg_parser quoted_string();
-
-    // Matches string content without the surrounding delimiter.
     common_peg_parser string_content(char delimiter);
 
     // Creates a complete JSON parser supporting objects, arrays, strings, numbers, booleans, and null.
@@ -568,15 +559,6 @@ class common_peg_parser_builder {
     // Creates a complete Python format parser supporting dicts, arrays, strings, numbers, booleans, and None.
     // Differs from JSON: uses True/False/None, accepts both single and double-quoted strings.
     //   value -> dict | array | string | number | True | False | None
-    common_peg_parser python_value();
-    common_peg_parser python_dict();
-    common_peg_parser python_string();
-    common_peg_parser python_array();
-    common_peg_parser python_number();
-    common_peg_parser python_bool();
-    common_peg_parser python_null();
-
-    // A marker, i.e. text delimited by a pair of <> or []
     common_peg_parser marker();
 
     // Wraps a parser with the schema its GBNF is generated from, a node of the document that owns it

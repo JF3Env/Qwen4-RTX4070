@@ -8,12 +8,6 @@
 
 // implementation adopted from src/unicode.cpp
 
-size_t common_utf8_sequence_length(unsigned char first_byte) {
-    const size_t lookup[] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 4 };
-    uint8_t highbits = static_cast<uint8_t>(first_byte) >> 4;
-    return lookup[highbits];
-}
-
 utf8_parse_result common_parse_utf8_codepoint(std::string_view input, size_t offset) {
     if (offset >= input.size()) {
         return utf8_parse_result(utf8_parse_result::INCOMPLETE);

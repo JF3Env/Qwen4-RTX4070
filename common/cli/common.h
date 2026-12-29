@@ -90,18 +90,6 @@ enum common_sampler_type {
     COMMON_SAMPLER_TYPE_ADAPTIVE_P  = 12,
 };
 
-// dimensionality reduction methods, used by cvector-generator
-enum dimre_method {
-    DIMRE_METHOD_PCA,
-    DIMRE_METHOD_MEAN,
-};
-
-enum common_conversation_mode {
-    COMMON_CONVERSATION_MODE_DISABLED = 0,
-    COMMON_CONVERSATION_MODE_ENABLED  = 1,
-    COMMON_CONVERSATION_MODE_AUTO     = 2,
-};
-
 enum common_grammar_trigger_type {
     COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN,
     COMMON_GRAMMAR_TRIGGER_TYPE_WORD,
@@ -298,7 +286,6 @@ struct common_params_speculative_draft {
 
     // set before the target model is loaded by a program that creates the draft context with common_speculative_init_from_params:
     // that context has the target context as its ctx_other and can use its compute buffers, which --fit then counts once
-    bool ctx_paired = false;
 
     int32_t n_gpu_layers = -1; // number of layers to store in VRAM for the draft model (-1 - use default)
 
@@ -339,20 +326,6 @@ struct common_params_speculative {
         }
         return 0;
     }
-};
-
-struct common_params_diffusion {
-    int32_t steps         = 128;
-    bool    visual_mode   = false;
-
-    float   eps           = 0;        // epsilon for timesteps
-    int32_t block_length  = 0;        // block length for generation
-
-    int32_t algorithm     = 4;        // default algorithm: low-confidence
-    float   alg_temp      = 0.0f;     // algorithm temperature
-
-    float   cfg_scale     = 0;        // classifier-free guidance scale
-    bool    add_gumbel_noise = false; // add gumbel noise to the logits if temp > 0.0
 };
 
 // reasoning API response format (not to be confused as chat template's reasoning format)
@@ -412,14 +385,12 @@ struct common_params {
 
     struct common_params_sampling    sampling;
     struct common_params_speculative speculative;
-    struct common_params_diffusion   diffusion;
 
     struct common_params_model model;
 
     std::set<std::string> model_alias;     // model aliases                                                 // NOLINT
     std::set<std::string> model_tags;      // model tags (informational, not used for routing)              // NOLINT
     std::string prompt               = "";                                                                  // NOLINT
-    std::string system_prompt        = "";                                                                  // NOLINT
     std::string logits_file          = ""; // file for saving *all* logits                                  // NOLINT
     std::string path_prompts_log_dir = ""; // directory with logged prompts                                 // NOLINT
 
@@ -444,7 +415,6 @@ struct common_params {
 
     bool   kl_divergence    = false; // compute KL divergence
 
-    bool check             = false; // check rather than generate results for nano-results
 
     bool usage             = false; // print usage
     bool completion        = false; // print source-able completion script
@@ -476,7 +446,6 @@ struct common_params {
 
     // embedding
     bool embedding         = false; // get only sentence embedding
-    std::string embd_out   = "";    // empty = default, "array" = [[],[]...], "json" = openai style, "json+" = same "json" + cosine similarity matrix
 
     // server params
     int32_t port                = 9931;          // server listens on this network port
@@ -530,7 +499,6 @@ struct common_params {
 
     float slot_prompt_similarity = 0.1f;
 
-    int32_t chunk_size = 64; // chunk size for context embedding
 
     // common params
     // optional callback for model loading progress and cancellation:
@@ -563,7 +531,6 @@ NANO_COMMON_ATTRIBUTE_FORMAT(1, 2)
 std::string string_format(const char * fmt, ...);
 
 std::string string_strip(const std::string & str);
-std::string string_get_sortable_timestamp();
 std::string string_lcs(std::string_view a, std::string_view b);
 
 std::string string_join(const std::vector<std::string> & values, const std::string & separator);
@@ -650,7 +617,6 @@ inline size_t string_find_partial_stop(std::string_view str, std::string_view st
 bool string_parse_kv_override(const char * data, std::vector<nano_model_kv_override> & overrides);
 void string_process_escapes(std::string & input);
 
-std::string string_from(bool value);
 std::string string_from(const std::vector<int> & values);
 std::string string_from(const struct nano_context * ctx, const std::vector<nano_token> & tokens);
 
@@ -667,7 +633,6 @@ bool glob_match(const std::string & pattern, const std::string & str);
 // portable environment access, an unset variable reads as an empty string
 // and setting an empty value unsets the variable
 std::string common_get_env(const std::string & name);
-void        common_set_env(const std::string & name, const std::string & value);
 
 //
 // Filesystem utils
@@ -681,14 +646,10 @@ inline bool common_create_directories(const std::filesystem::path & path, std::e
     return std::filesystem::create_directories(path / "", ec);
 }
 
-std::filesystem::path fs_get_cache_directory();
 std::filesystem::path fs_get_cache_file(const std::string & filename);
 // what the user edits: ${XDG_CONFIG_HOME:-~/.config}/nano (%APPDATA%\nano on windows)
-std::filesystem::path fs_get_config_directory();
 // the config directory of older builds, to migrate from: ${XDG_CONFIG_HOME:-~/.config}/Nano Inference (%APPDATA%\Nano Inference on windows)
-std::filesystem::path fs_get_legacy_config_directory();
 // what nano writes on its own: $NANO_HOME, else ~/.nano (%LOCALAPPDATA%\nano on windows)
-std::filesystem::path fs_get_data_directory();
 
 // owner_only: other users cannot read the file (no effect on windows)
 void fs_write_atomic(const std::filesystem::path & path, const std::string & data, bool owner_only = false);
@@ -702,7 +663,6 @@ bool tty_can_use_colors();
 bool tty_enable_ansi(); // false when stdout or stderr is a console that cannot render ANSI sequences
 
 // Check if the given file is attached to a terminal
-bool common_is_tty(FILE * file);
 
 //
 // Model utils
@@ -736,16 +696,13 @@ struct nano_context_params common_context_params_to_nano(const common_params & p
 struct nano_model * common_model_load(const std::vector<std::string> & paths, const struct nano_model_params & mparams);
 
 // model endpoint from env
-std::string common_get_model_endpoint();
 
 // for testing purposes
-char * common_get_model_or_exit(int, char*[]);
 
 //
 // Threadpool utils
 //
 
-struct ggml_threadpool_params ggml_threadpool_params_from_cpu_params(const common_cpu_params & params);
 
 struct common_threadpools {
     common_threadpools() = default;
@@ -850,13 +807,10 @@ struct common_batch {
     bool set_output(int32_t idx, bool value);
 
     // attach a token embedding to the entry at idx, can only be set once per entry
-    bool set_embd(int32_t idx, nano_embd embd);
 
     // attach a state embedding (e.g. the target hidden state for MTP) to the entry at idx, can only be set once per entry
-    bool set_embd_state(int32_t idx, nano_embd state);
 
     // the state of entry idx is row `row` of the h_nextn device buffer of the state source context, see nano_set_ctx_state_src()
-    bool set_embd_state_row(int32_t idx, int32_t row);
 
     // add an embedding-only entry (no token id)
     // pos points to n_pos positions
@@ -880,14 +834,6 @@ common_batch common_batch_get_one(struct nano_context * ctx, const nano_tokens &
 // Note: We save state before the last token so that we can replay it to ensure
 // compatibility with all memory types. Recurrent/hybrid models cannot remove
 // tokens from memory, so this approach works across all model architectures.
-bool common_prompt_batch_decode(
-              struct nano_context * ctx,
-                const nano_tokens & all_tokens,
-                               int   n_new,
-                               int & n_past,
-                               int   n_batch,
-                  std::string_view   state_path,
-                              bool   save_state);
 
 // replays the last token after loading state to regenerate logits
 // used after loading session state to ensure the sampling context has valid logits
@@ -941,7 +887,6 @@ std::string common_detokenize(
 //
 
 // TODO: replace embd_norm with an enum
-float common_embd_similarity_cos(const float * embd1, const float * embd2, int n);
 
 //
 // Split utils
@@ -1045,6 +990,5 @@ struct common_prompt_checkpoint {
             nano_seq_id seq_id,
             nano_state_seq_flags flags) const;
 
-    void clear_tgt();
     void clear_dft();
 };

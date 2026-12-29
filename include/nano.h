@@ -673,11 +673,6 @@ extern "C" {
     // Destination needs to have allocated enough memory.
     // Returns the number of bytes copied
     // Returns the number of bytes read
-    NANO_API bool nano_state_save_file(
-            struct nano_context * ctx,
-                      const char * path_session,
-               const nano_token * tokens,
-                          size_t   n_token_count);
 
     // Get the exact size needed to copy the state of a single sequence
     // Returns:

@@ -94,7 +94,6 @@ struct common_arg {
 
     // get all args and env vars (including negated args/env)
     std::vector<std::string> get_args() const;
-    std::vector<std::string> get_env() const;
 };
 
 namespace common_arg_utils {

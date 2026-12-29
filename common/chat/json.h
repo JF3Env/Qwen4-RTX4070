@@ -166,8 +166,6 @@ class common_json {
     // gives a discarded value instead of throwing, check it with is_discarded()
     static common_json parse_no_throw(const std::string & text);
 
-    bool is_discarded() const;
-
     static common_json array();
     static common_json array(std::initializer_list<common_json_value> vals);
     static common_json object();

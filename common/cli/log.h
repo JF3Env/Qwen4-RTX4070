@@ -37,11 +37,7 @@ int  common_log_get_verbosity_thold(void);
 
 void common_log_set_verbosity_thold(int verbosity); // not thread-safe
 
-bool common_log_get_jsonl(void);
-
 void common_log_set_jsonl(bool jsonl); // not thread-safe
-
-int common_log_get_verbosity(enum ggml_log_level level);
 
 void common_log_default_callback(enum ggml_log_level level, const char * text, void * user_data);
 
@@ -49,16 +45,10 @@ void common_log_default_callback(enum ggml_log_level level, const char * text, v
 // when the worker thread is paused, incoming log messages are discarded
 struct common_log;
 
-struct common_log * common_log_init();
-
-// Singleton, intentionally leaked to avoid Windows teardown hangs.
 // Call common_log_flush() before exit if you want to ensure all logs are flushed.
 struct common_log * common_log_main();
 
 void                common_log_pause (struct common_log * log); // pause  the worker thread, not thread-safe
-void                common_log_resume(struct common_log * log); // resume the worker thread, not thread-safe
-void                common_log_free  (struct common_log * log);
-
 LOG_ATTRIBUTE_FORMAT(3, 4)
 void common_log_add(struct common_log * log, enum ggml_log_level level, const char * fmt, ...);
 
@@ -86,9 +76,7 @@ void common_log_add(struct common_log * log, enum ggml_log_level level, const ch
 //
 
 void common_log_set_file      (struct common_log * log, const char * file); // not thread-safe
-void common_log_set_stdo      (struct common_log * log, bool enabled);      // whether to output to stdout/stderr
 void common_log_set_colors    (struct common_log * log, log_colors colors); // not thread-safe
-bool common_log_get_colors    (struct common_log * log);                    // whether colors are enabled
 void common_log_set_prefix    (struct common_log * log, bool prefix);       // whether to output prefix to each log
 void common_log_set_timestamps(struct common_log * log, bool timestamps);   // whether to output timestamps in the prefix
 void common_log_flush         (struct common_log * log);                    // flush all pending log messages
@@ -131,12 +119,3 @@ class common_json; // defined in common/json.h
 
 // helper allows different types of json output
 // no-op if --log-jsonl is not set
-void common_log_add_json(struct common_log * log, const char * type, const common_json & data);
-
-// will only print if --log-jsonl is set
-#define LOG_JSON(type, data) \
-    do { \
-        if (common_log_get_jsonl()) { \
-            common_log_add_json(common_log_main(), type, data); \
-        } \
-    } while (0)

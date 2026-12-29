@@ -26,10 +26,6 @@ void common_log_set_verbosity_thold(int verbosity) {
 
 static bool common_log_jsonl = false;
 
-bool common_log_get_jsonl(void) {
-    return common_log_jsonl;
-}
-
 void common_log_set_jsonl(bool jsonl) {
     common_log_jsonl = jsonl;
 }
@@ -437,10 +433,6 @@ public:
 // public API
 //
 
-struct common_log * common_log_init() {
-    return new common_log;
-}
-
 struct common_log * common_log_main() {
     // We intentionally leak (i.e. do not delete) the logger singleton because
     // common_log destructor called at DLL teardown phase will cause hanging on Windows.
@@ -462,14 +454,6 @@ void common_log_pause(struct common_log * log) {
     log->pause();
 }
 
-void common_log_resume(struct common_log * log) {
-    log->resume();
-}
-
-void common_log_free(struct common_log * log) {
-    delete log;
-}
-
 void common_log_add(struct common_log * log, enum ggml_log_level level, const char * fmt, ...) {
     va_list args;
     va_start(args, fmt);
@@ -477,20 +461,8 @@ void common_log_add(struct common_log * log, enum ggml_log_level level, const ch
     va_end(args);
 }
 
-void common_log_add_json(struct common_log * log, const char * type, const common_json & obj) {
-    if (!common_log_jsonl) {
-        return;
-    }
-
-    log->add_json(type, obj);
-}
-
 void common_log_set_file(struct common_log * log, const char * file) {
     log->set_file(file);
-}
-
-void common_log_set_stdo(struct common_log * log, bool enabled) {
-    log->set_stdo(enabled);
 }
 
 void common_log_set_colors(struct common_log * log, log_colors colors) {
@@ -508,10 +480,6 @@ void common_log_set_colors(struct common_log * log, log_colors colors) {
     log->set_colors(true);
 }
 
-bool common_log_get_colors(struct common_log * log) {
-    return log->get_colors();
-}
-
 void common_log_set_prefix(struct common_log * log, bool prefix) {
     log->set_prefix(prefix);
 }
@@ -525,7 +493,7 @@ void common_log_flush(struct common_log * log) {
     log->resume();
 }
 
-int common_log_get_verbosity(enum ggml_log_level level) {
+static int common_log_get_verbosity(enum ggml_log_level level) {
     switch (level) {
         case GGML_LOG_LEVEL_DEBUG: return LOG_LEVEL_DEBUG;
         case GGML_LOG_LEVEL_INFO:  return LOG_LEVEL_TRACE;
