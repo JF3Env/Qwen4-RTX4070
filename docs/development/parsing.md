@@ -56,7 +56,7 @@ auto parser = build_chat_peg_parser([&](common_chat_peg_builder & p) {
 ```
 
 For a more complete example, see `test_example_native()` in
-[tests/test-chat-peg-parser.cpp](/tests/test-chat-peg-parser.cpp).
+[tests/test-chat-peg-parser.cpp](../../tests/test-chat-peg-parser.cpp).
 
 ## Parsers/Combinators
 
@@ -302,11 +302,11 @@ Most model output can be placed in one of the following categories:
 
 - Content only
 - Tool calling with arguments emitted as a single JSON object
-- Tool calling with arguments emitted as separate entities, either XML
-  (Qwen3-Coder, MiniMax M2) or pseudo-function calls (LFM2)
+- Tool calling with arguments emitted as separate entities, such as XML
+  (e.g., Qwen3-Coder / Qwen4)
 
 To provide broad coverage,
-[`common/chat-peg-parser.h`](/common/chat-peg-parser.h) contains builders and
+[`common/chat/chat-peg-parser.h`](../../common/chat/chat-peg-parser.h) contains builders and
 mappers that help create parsers and visitors/extractors for these types. They
 require parsers to tag nodes to conform to an AST "shape". This normalization
 makes it easy to extract information and generalize parsing.
@@ -329,9 +329,9 @@ build_chat_peg_parser([&](common_chat_peg_parser & p) {
 });
 ```
 
-Use `common_chat_peg_mapper` to extract the content. Note that this is already
-done for you in `common_chat_peg_parser` when
-`chat_format == COMMON_CHAT_FORMAT_PEG_SIMPLE`.
+Use `common_chat_peg_mapper` to extract the content and reasoning fields from
+the parsed AST (for tool-calling formats, `COMMON_CHAT_FORMAT_PEG_NATIVE` runs
+the same mapper automatically).
 
 ```cpp
 auto result = parser.parse(ctx);

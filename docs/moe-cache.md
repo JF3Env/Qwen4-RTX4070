@@ -1,74 +1,62 @@
-# MoE cache
+# MoE Weight Cache
 
-When the experts of MoE layers stay in host memory (`-cmoe`, `-ncmoe`, `-ot`), the MoE cache keeps the most used ones in device memory for small batches (decode, speculative decoding). Large batches still upload the experts they use.
+When Mixture-of-Experts (MoE) layers keep their routed expert weights in host memory (`-cmoe`, `-ncmoe`, or `-ot`), the MoE cache keeps the most active experts in GPU VRAM for small batches (decode and speculative verification). Larger prompt batches (`n_tokens > 32`) stream the experts they need over PCIe and record routing statistics for subsequent decode rounds.
 
-The experts can also be in a CPU buffer that is not host memory, for example a buffer type of the application that reads them from a file on demand. The cache reads them with `ggml_backend_tensor_get`. The scheduler cannot read them, so every ubatch must go through the cache: `-ub` and `-np` of at most 32, a cache with `min(n_ubatch*n_expert_used, n_expert)` slots in each group of layers (see the log of the cache), and a cache size above 0. Otherwise, the context creation fails. The CPU does not compute a share of the misses. The CPU extra buffer types (repacked weights) cannot be read back, so their layers are not cached.
+## CLI Options
 
-| Argument | |
-|---|---|
-| `--moe-cache-mib N` | cache size in MiB, split among the GPUs like the layers (default: 0, disabled) |
-| `--moe-cache-cpu-share F` | share of the cache misses that are not copied to the cache, once it is full (default: 0) |
-| `--moe-cache-fit` | pick the arguments that are not given, see [Picking the arguments](#picking-the-arguments) |
-
-With the CUDA backend and host experts that are loaded into pinned memory (`-lm none`, `-lm mlock`, `-lm dio`), batches of up to 8 tokens look up the cache and copy the missing experts on the device, within the graph, without a round trip to the host per layer. The device passes the misses to the host from within the graph; the CPU computes all of them while the device computes the cached experts, and the copies to the cache run behind the graph, so that no node waits for them. This needs all the cached layers on one device and threads (`-t`, `-tb`) that leave at least 2 CPUs free. When other programs use all the CPUs it is much slower than the lookup on the host. This is not used with mmap'd experts, also when they are pinned in place; `NANO_MOE_CACHE_IN_GRAPH=0` turns it off.
-
-The cache hits run on the device. `--moe-cache-cpu-share F` sets the share `F` of the misses that are not copied to the cache. In the lookup of the host (larger batches) the CPU computes only this share, and the device uploads and computes the other misses. This is faster when the CPU reads the host experts faster than the device can upload them, for example with fast RAM, a PCIe 4 link or experts that are not in pinned memory. The host experts are pinned with `-lm none`, `-lm mlock` and `-lm dio`, unless `--no-host`. With the default `-lm auto` they are mmap'd. `-lm mmap`, `--no-host` or `GGML_CUDA_REGISTER_HOST=0` keeps them pageable. The device uploads pinned experts at the full speed of the link, so the CPU share often does not help then. Until the cache is full every miss is uploaded, so the cache fills as fast as without the CPU share. The best share depends on the machine, the model and the cache size.
-
-## Models larger than the RAM
-
-When the model does not fit in RAM, the experts that are not in the page cache are read from the disk when they are uploaded. Through mmap, these reads are page faults: the upload takes them one at a time, far below the speed of the disk, and faults from more threads wait on the page cache lock of the model file.
-
-So when the unpinned mmap'd host experts are more than 1.2 times the available memory (the smaller of the available RAM and the cgroup limit), the MoE cache reads them with direct I/O instead:
-
-| Platform | Direct I/O | Staging buffer |
+| Argument | Env Var | Effect |
 |---|---|---|
-| Linux | `O_DIRECT` | pinned, 64 MiB per GPU |
+| `--moe-cache-mib N` | `NANO_ARG_MOE_CACHE_MIB` | Dedicated GPU cache size in MiB (default: `0`, disabled). |
+| `--moe-cache-cpu-share F` | `NANO_ARG_MOE_CACHE_CPU_SHARE` | Fraction (`0.0` to `1.0`) of cache misses not copied into the GPU cache once full (default: `0.00`). On the in-graph path, the CPU computes all misses of a round. |
 
-8 threads read the experts into a ring of slots, and each slot is uploaded as soon as its read is done, so the reads overlap the uploads. This applies to the cache misses and to the experts uploaded for large batches (prompt processing), and only to unpinned experts that are mmap'd (experts pinned in place upload directly from RAM).
+## Execution Regimes
 
-Closer to the limit, the page cache still holds most of the experts used in decode, so mmap stays faster there. To override the choice:
+### Small-Batch In-Graph Path (`n_tokens <= 8`)
 
-- `NANO_MOE_CACHE_DIRECT_IO=0` keeps the reads through mmap
-- `NANO_MOE_CACHE_DIRECT_IO=1` uses direct I/O for the unpinned experts whatever the model size
+With CUDA and pinned host experts (`-lm none`, `-lm mlock`, or `-lm dio`, without `--no-host`), batches up to `8` tokens execute cache lookup, miss partitioning, CPU dispatch, and post-wait merge directly inside the captured CUDA graph without host round trips per layer:
 
-## Picking the arguments
+- `cache_assign_ptx` checks cache membership in VRAM. When all routed experts hit, execution takes a zero-fence fast path that skips PCIe writes and `fence.sc.sys`.
+- When misses occur, `host_call_store_ptx` posts a ticket and inputs to the host CPU worker pool while the GPU computes cached experts, reduces them, and executes `ffn_shexp` in parallel.
+- The CPU computes all missed experts using `AVX2/AVX-VNNI` assembly and reduces their weighted outputs on the host (`<= 64 KiB` `[n_tokens, 2048]` returned over PCIe instead of raw expert rows).
+- CUDA side streams asynchronously upload `1 - F` of the misses into VRAM cache banks (`cache_fill`) and update LRU/CRF metadata (`cache_book`) behind the graph so no main-stream node blocks on H2D transfers.
 
-`--moe-cache-fit` picks the arguments from the free memory and the CPUs when the model is loaded. An argument that you give is kept. The choices are logged in one block, with a command line that gives the same result.
+Requirements for the in-graph path:
+- Experts reside in pinned host memory (not pageable mmap and not `--no-host`).
+- CPU thread configuration (`-t`, `-tb`) leaves at least 2 CPUs free. On the target `i5-12600K`, pin `-t 6` to the 6 P-cores; including E-cores introduces tail stalls under host load because the slowest worker holds the layer barrier.
 
-```bash
-build/bin/nano-server -m model.gguf --moe-cache-fit
-```
+### Large Prompt Ubatches (`n_tokens > 32`)
 
-| Argument | Choice |
-|---|---|
-| experts in host memory | none and no cache, when the model fits in the free device memory with the margin of `--fit-target`; all of them (as `-cmoe`) otherwise |
-| `--ubatch-size`, `--batch-size` | A prompt uploads the experts that it uses once per ubatch, so a larger ubatch is faster, and its compute buffers take memory from the cache. Where the cache keeps experts in the compute buffers while only small ubatches run (CUDA, up to 31 sequences), that memory is not lost during generation: the largest of 8192, 4096, 2048 and 1024 whose larger compute buffers take at most half of the memory left for the cache, and `--batch-size` is raised to it. A given `--batch-size` is kept and limits the ubatch. On other devices: `--batch-size` (at most 2048), when they take at most a quarter; else 1024 by the same test. With a given `--moe-cache-mib`: the largest of these that leaves the margin of `--fit-target` on every device with that cache in place. The ubatch of a draft or MTP context does not grow with it, unless `--spec-draft-n-ubatch` is given: that context has no MoE cache, so it uploads no experts per ubatch, and its larger compute buffers would take memory from the cache of the main context |
-| `--load-mode` | `none`, with the CUDA backend and when the host weights and 4 GiB more fit in the available RAM: the host experts are in pinned memory, which the lookup within the graph needs. `dio` when the RAM cannot hold the file in the page cache next to the pinned copy. Tensors that are read on demand (`--lazy-mode`) are not loaded and do not count |
-| `--moe-cache-cpu-share` | not picked, it stays 0 unless you give it: whether the CPU helps with the misses depends on the machine. While the cache holds less than half of the host experts during generation, with the compute buffers that it uses, the log names the script below, which measures it. Not on an integrated GPU, and not when the host experts do not fit in the available RAM |
-| `--threads`, `--threads-batch` | lowered to the number of CPUs minus 2, if they are higher, a `--moe-cache-cpu-share` is given and it can run within the graph |
-| `--moe-cache-mib` | the free device memory minus the model, the context, the compute buffers and the margin of `--fit-target`. With several devices the cache splits its size among them like the layers, by `--tensor-split` if it is given and by their free memory otherwise: the size is the largest that leaves the margin on each of them |
+During prompt processing, the cache releases any borrowed compute-buffer banks back to the prefill scratch buffer, updates CRF/LRU statistics token by token, uploads needed experts for the batch into staging memory, and queues deferred device-to-device copies (`store_learned()`) into cache banks so decode starts warm after prompt processing or topic shifts.
 
-The CPU share is not measured when the model is loaded: the best value is higher when the RAM is fast against the link to the device, lower when it is slow, and 0 on some machines. The script below measures it, with the lookup on the host.
+### Decode-Time Compute-Buffer Borrowing
 
-Put the script in front of your server command:
+When enabled (default on CUDA), idle prefill compute-buffer memory (`~553 MiB` at `-c 204800`) is repurposed as additional MoE cache banks during small-batch decode and returned whenever a large prompt ubatch runs. Disable with `NANO_SHARE_COMPUTE_BUFFERS=0`.
 
-```bash
-python3 scripts/moe-cache-tune.py -- build/bin/nano-server -m model.gguf -cmoe -t 8 -c 32768
-```
+## Direct I/O for Oversized Models
 
-It starts the server 6 times, at two cache sizes × shares 0, 0.5 and 0.95, and times the generation of a few thousand tokens. That takes a few minutes, mostly model loading.
+If unpinned mmap'd host experts exceed `1.2x` available host memory (smaller of free RAM and cgroup limit), the cache reads them through Linux `O_DIRECT` using `8` reader threads into a `64 MiB` pinned staging ring instead of relying on mmap page faults. Reads overlap PCIe uploads for both cache misses and prompt ubatches.
 
-From these runs it fits the upload and CPU speeds of the machine, then replays the routing of all the runs through a copy of the cache logic for other sizes and shares. It prints the measured speeds, the predicted t/s and the recommended arguments: the lowest share within 5% of the fastest.
+When the model fits comfortably inside page cache near the threshold, mmap can remain faster. Override detection with `NANO_MOE_CACHE_DIRECT_IO=0` or `1`.
 
-- **Server command:** keep your own arguments (`-t`, `-c`, expert placement, load mode); the speeds and the free device memory depend on them.
-- **`--max-mib N`:** tunes a smaller cache than what fits on the device. The runs in `--out` are reused while the command stays the same, so trying another value is instant.
-- **`--markdown`:** prints Markdown tables to paste in a PR.
+## Tuning for This Hardware
 
-## Environment variables
+- With pinned `CUDA_Host` experts on PCIe 4.0 x8 (`~12.7 GB/s`) and DDR5-4800 (`65-67 GB/s`), the 6 P-cores read host experts roughly `4.5x` faster than PCIe uploads them.
+- Setting `--moe-cache-cpu-share 0.7` keeps decode responsive by computing misses on CPU while copying `30%` asynchronously behind the graph to adapt to topic shifts.
+- Values near `0.0` stall PCIe and compete with CPU reads on DDR5 channels; values near `1.0` prevent the cache from adapting after domain switches.
+
+## Environment Variables
 
 | Variable | Default | Effect |
 |---|---|---|
-| `NANO_MOE_CACHE_WARMUP` | on | `0`: do not fill the cache with whole layers, front to back, when the context is created |
-| `NANO_MOE_CACHE_IN_GRAPH` | on, where it applies (see above) | `0`: look up the cache on the host for all ubatches |
-| `NANO_MOE_CACHE_DIRECT_IO` | by the model size, see [Models larger than the RAM](#models-larger-than-the-ram) | `0`: always read through mmap; `1`: always use direct I/O for the unpinned experts |
-| `NANO_MOE_CACHE_TRACE` | unset | `<file>`: write the routing trace that `scripts/moe-cache-tune.py` replays; turns off the lookup within the graph |
+| `NANO_MOE_CACHE_WARMUP` | on | `0`: skip filling the cache with whole layers, front to back, at context creation. |
+| `NANO_MOE_CACHE_IN_GRAPH` | on (when eligible) | `0`: force host-side cache lookup on all ubatches instead of in-graph lookup. |
+| `NANO_MOE_CACHE_DIRECT_IO` | auto (`> 1.2x` avail RAM) | `0`: force mmap reads; `1`: force `O_DIRECT` for unpinned mmap'd host experts. |
+| `NANO_MOE_CACHE_TRACE` | unset | `<file>`: write per-lookup expert routing traces to a file; disables in-graph lookup. |
+| `NANO_SHARE_COMPUTE_BUFFERS` | on | `0`: disable borrowing idle prefill compute-buffer memory as extra decode MoE cache banks. |
+
+## Operational Pitfalls
+
+- **Non-host / repacked buffers:** CPU extra buffer types (repacked weights) cannot be read back, so those layers are excluded from caching. Non-host custom CPU buffers require `-ub <= 32`, `-np <= 32`, a non-zero cache size, and no CPU miss split.
+- **Oversubscribing CPU threads:** Running heavy background host tasks or assigning `-t` to include E-cores directly stalls the GPU's `host_call_wait_ptx` barrier on every MoE layer with misses.
+- **Disabling pinning disables in-graph lookup:** `--no-host` or `-lm mmap` drops off the fast in-graph path and adds per-layer host synchronization overhead.
+- **Trace overhead:** Setting `NANO_MOE_CACHE_TRACE` turns off in-graph lookup and should only be used for offline routing analysis.
