@@ -57,12 +57,7 @@ static server_http_context::handler_t ex_wrapper(server_http_context::handler_t 
 static void server_register_routes(server_http_context & ctx_http, server_routes & routes) {
     ctx_http.get ("/health",              ex_wrapper(routes.get_health)); // public endpoint (no API key check)
     ctx_http.get ("/v1/models",           ex_wrapper(routes.get_models));
-    ctx_http.post("/completion",          ex_wrapper(routes.post_completions));
     ctx_http.post("/v1/chat/completions", ex_wrapper(routes.post_chat_completions));
-    ctx_http.post("/tokenize",            ex_wrapper(routes.post_tokenize));
-    ctx_http.post("/detokenize",          ex_wrapper(routes.post_detokenize));
-    // Save & load slots
-    ctx_http.post("/slots/:id_slot",      ex_wrapper(routes.post_slots));
 }
 
 // SIGINT and SIGTERM are blocked in all threads and taken by one thread, so the handler may lock mutexes

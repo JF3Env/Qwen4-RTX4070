@@ -123,28 +123,6 @@ private:
     std::vector<server_slot *> get_free_slots(size_t n_slots_needed, int exclude_id_slot);
     bool launch_slots_with_parent_task(server_slot & parent_slot, std::vector<server_slot *> & child_slots, server_task && parent_task);
     void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, nano_pos pos_min, nano_pos pos_max);
-
-    static bool ckpt_read(std::ifstream & ifs, void * dst, size_t size, size_t & n_read);
-    template <typename Buf>
-    static bool ckpt_read_buf(std::ifstream & ifs, Buf & buf, size_t n_avail, size_t & n_read) {
-        uint64_t n_elem = 0;
-        if (!ckpt_read(ifs, &n_elem, sizeof(n_elem), n_read)) { return false; }
-        if (n_elem > n_avail / sizeof(typename Buf::value_type)) { return false; }
-        buf.resize(n_elem);
-        return ckpt_read(ifs, buf.data(), buf.size() * sizeof(typename Buf::value_type), n_read);
-    }
-    static void ckpt_write(std::ofstream & ofs, const void * src, size_t size, size_t & n_written);
-    template <typename Buf>
-    static void ckpt_write_buf(std::ofstream & ofs, const Buf & buf, size_t & n_written) {
-        const uint64_t n_elem = buf.size();
-        ckpt_write(ofs, &n_elem, sizeof(n_elem), n_written);
-        ckpt_write(ofs, buf.data(), buf.size() * sizeof(typename Buf::value_type), n_written);
-    }
-
-    bool save_slot_checkpoints(const std::string & filepath, const server_slot & slot, size_t & n_written) const;
-    size_t load_slot_checkpoints(const std::string & filepath, size_t offset, server_slot & slot) const;
-    bool save_slot_draft(const std::string & filepath, const server_slot & slot, size_t & n_written) const;
-    size_t load_slot_draft(const std::string & filepath, size_t offset, server_slot & slot) const;
     void process_single_task(server_task && task);
 
     // core inference decode loop (server-loop.cpp)

@@ -62,7 +62,7 @@ enum error_type {
     ERROR_TYPE_EXCEED_CONTEXT_SIZE, // custom error
 };
 
-// thin wrapper around common_grammar_trigger with (de)serialization functions
+// thin wrapper around common_grammar_trigger for deserialization
 struct server_grammar_trigger {
     common_grammar_trigger value;
 
@@ -74,17 +74,6 @@ struct server_grammar_trigger {
         if (value.type == COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN) {
             value.token = (nano_token) in.at("token").get<int>();
         }
-    }
-
-    json to_json() const {
-        json out {
-            {"type", (int) value.type},
-            {"value", value.value},
-        };
-        if (value.type == COMMON_GRAMMAR_TRIGGER_TYPE_TOKEN) {
-            out["token"] = (int) value.token;
-        }
-        return out;
     }
 };
 
@@ -144,9 +133,6 @@ public:
 
     nano_tokens get_text_tokens() const;
 
-    std::vector<char> serialize() const;
-    static server_tokens deserialize(const nano_tokens & packed);
-
     // for compatibility with speculative decoding
     void set_token(nano_pos pos, nano_token id);
 
@@ -159,8 +145,6 @@ public:
     }
 
     void keep_first(size_t n);
-
-    std::string detokenize(const nano_context * ctx, bool special) const;
 
     size_t get_common_prefix(const server_tokens & b) const;
 
@@ -175,24 +159,6 @@ public:
 // tokenizer and input processing utils
 //
 
-bool json_is_array_of_numbers(const json & data);
-
-// is array having BOTH numbers & strings?
-bool json_is_array_of_mixed_numbers_strings(const json & data);
-
-// does array have any individual integers/tokens?
-bool json_is_array_and_contains_numbers(const json & data);
-
-// get value by path(key1 / key2)
-json json_get_nested_values(const std::vector<std::string> & paths, const json & js);
-
-/**
- * this handles 2 cases:
- * - only string, example: "string"
- * - mixed string and tokens, example: [12, 34, "string", 56, 78]
- */
-nano_tokens tokenize_mixed(const nano_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special);
-
 // return the last index of character that can form a valid string
 // if the last character is potentially cut in half, return the index before the cut
 // if validate_utf8(text) == text.size(), then the whole text is valid utf8
@@ -203,22 +169,6 @@ server_tokens tokenize_chat_prompt(
         const nano_vocab * vocab,
         const common_chat_session & session,
         bool chat_input_special);
-
-/**
- * break the input "prompt" object into multiple prompts if needed, then tokenize them
- */
-std::vector<server_tokens> tokenize_input_prompts(
-        const nano_vocab * vocab,
-        const json & json_prompt,
-        bool add_special,
-        bool parse_special);
-
-// tokenize a single prompt, see tokenize_input_prompts() for the supported shapes
-server_tokens tokenize_input_subprompt(
-        const nano_vocab * vocab,
-        const json & json_prompt,
-        bool add_special,
-        bool parse_special);
 
 //
 // OAI utils
@@ -345,14 +295,9 @@ std::vector<nano_token_data> get_token_probabilities(nano_context * ctx, int idx
 
 std::string safe_json_to_str(const json & data);
 
-std::string tokens_to_str(nano_context * ctx, const nano_tokens & tokens);
-std::string tokens_to_str(const nano_vocab * vocab, const nano_tokens & tokens);
-
 // format incomplete utf-8 multibyte character for output
 // note: if data is a json array, it will be sent as multiple events, one per item
 std::string format_oai_sse(const json & data);
-
-bool is_valid_utf8(const std::string & str);
 
 // the model name reported by the server: the first alias, else the model's repo or path
 std::string server_get_model_name(const common_params & params);

@@ -16,9 +16,6 @@ std::vector<std::unique_ptr<field>> make_nano_cmpl_schema(const common_params & 
         fields.emplace_back(f);
     };
 
-    add((new field_bool("verbose", params.verbose))
-        ->set_desc("Include __verbose field in the response with additional debug information"));
-
     add((new field_bool("timings_per_token", params.timings_per_token))
         ->set_desc("Include prompt processing and text generation speed information in each response"));
 
@@ -32,9 +29,6 @@ std::vector<std::unique_ptr<field>> make_nano_cmpl_schema(const common_params & 
 
     add((new field_bool("cache_prompt", params.cache_prompt))
         ->set_desc("Re-use KV cache from a previous request if possible. This way the common prefix does not have to be re-processed, only the suffix that differs between the requests"));
-
-    add((new field_bool("return_tokens", params.return_tokens))
-        ->set_desc("Return the raw generated token ids in the `tokens` field"));
 
     add((new field_bool("return_progress", params.return_progress))
         ->set_desc("Include prompt processing progress events in stream mode"));
@@ -76,12 +70,6 @@ std::vector<std::unique_ptr<field>> make_nano_cmpl_schema(const common_params & 
     add((new field_num("t_max_predict_ms", params.t_max_predict_ms))
         ->set_hard_limits(-1, std::numeric_limits<int64_t>::max())
         ->set_desc("Set a time limit in milliseconds for the prediction phase. The timeout triggers if generation exceeds this time (measured since the first token) and a newline has been generated. Useful for FIM applications"));
-
-    add((new field_json("response_fields"))
-        ->set_desc("A list of response fields to return. Missing fields are omitted without error. Fields with a slash are unnested (e.g. generation_settings/n_predict moves n_predict to the root)")
-        ->set_handler([&](field_eval_context & ctx, const json & data) {
-            ctx.params.response_fields = json_value(data, "response_fields", std::vector<std::string>());
-        }));
 
     //
     // Sampling params
@@ -270,12 +258,6 @@ std::vector<std::unique_ptr<field>> make_nano_cmpl_schema(const common_params & 
     // Chat parser params
     //
 
-    add((new field_str("reasoning_format"))
-        ->set_desc("Reasoning format for chain-of-thought models")
-        ->set_handler([&](field_eval_context & ctx, const json & data) {
-            ctx.params.reasoning_format = common_reasoning_format_from_name(data.at("reasoning_format").get<std::string>());
-        }));
-
     add((new field_json("continue_final_message"))
         ->set_desc("Whether to continue the final message of the chat template")
         ->set_handler([&](field_eval_context &, const json & data) {
@@ -456,11 +438,6 @@ task_params eval_nano_cmpl_schema(
     params.cache_prompt  = params_base.cache_prompt;
     params.antiprompt    = params_base.antiprompt;
     params.sse_ping_interval = params_base.sse_ping_interval;
-
-    // enabling this will output extra debug information in the HTTP responses from the server
-    params.verbose       = params_base.verbosity > 9;
-
-    params.reasoning_format = params_base.reasoning_format;
 
     // create context and schema
     field_eval_context ctx(params);

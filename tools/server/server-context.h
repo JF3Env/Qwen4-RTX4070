@@ -71,22 +71,14 @@ struct server_routes {
     // handlers using lambda function, so that they can capture `this` without `std::bind`
     // they won't be called until ctx_http.is_ready is set to true
     server_http_context::handler_t get_health;
-    server_http_context::handler_t post_slots;
-    server_http_context::handler_t post_completions;
     server_http_context::handler_t post_chat_completions;
     server_http_context::handler_t get_models;
-    server_http_context::handler_t post_tokenize;
-    server_http_context::handler_t post_detokenize;
 
 private:
     std::unique_ptr<server_res_generator> handle_completions_impl(
             const server_http_req & req,
-            server_task_type type,
             const json & data,
-            task_response_type res_type,
-            const common_chat_session & chat_session = {});
-    std::unique_ptr<server_res_generator> handle_slots_save(const server_http_req & req, int id_slot);
-    std::unique_ptr<server_res_generator> handle_slots_restore(const server_http_req & req, int id_slot);
+            const common_chat_session & chat_session);
 
     // using unique_ptr to allow late initialization of const
     std::unique_ptr<const server_context_meta> meta;

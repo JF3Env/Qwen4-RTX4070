@@ -14,14 +14,6 @@ enum server_task_type {
     SERVER_TASK_TYPE_COMPLETION,
     SERVER_TASK_TYPE_CANCEL,
     SERVER_TASK_TYPE_NEXT_RESPONSE,
-    SERVER_TASK_TYPE_SLOT_SAVE,
-    SERVER_TASK_TYPE_SLOT_RESTORE,
-};
-
-// TODO: change this to more generic "response_format" to replace the "format_response_*" in server-common
-enum task_response_type {
-    TASK_RESPONSE_TYPE_NONE, // Nano Inference native format
-    TASK_RESPONSE_TYPE_OAI_CHAT,
 };
 
 enum stop_type {
@@ -38,7 +30,6 @@ struct task_params {
     bool stream          = false;
     bool include_usage   = false;
     bool cache_prompt    = true; // remember the prompt to avoid reprocessing all prompt
-    bool return_tokens   = false;
     bool return_progress = false;
 
     int32_t sse_ping_interval = 30; // seconds between SSE comment pings while the stream stays silent, -1 disables
@@ -54,7 +45,6 @@ struct task_params {
     int64_t t_max_predict_ms = -1; // if positive, limit the generation phase to this time limit
 
     std::vector<std::string> antiprompt;
-    std::vector<std::string> response_fields;
 
     bool timings_per_token   = false;
     bool post_sampling_probs = false;
@@ -63,20 +53,11 @@ struct task_params {
     struct common_params_speculative speculative;
 
     // response formatting
-    bool               verbose  = false;
-    task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
-    std::string        oaicompat_model;
-    std::string        oaicompat_cmpl_id;
-
-    // reported in generation_settings, parsing itself is owned by the chat session
-    common_chat_format      chat_format      = COMMON_CHAT_FORMAT_CONTENT_ONLY;
-    common_reasoning_format reasoning_format = COMMON_REASONING_FORMAT_NONE;
+    std::string oaicompat_model;
+    std::string oaicompat_cmpl_id;
 
     // message spans for checkpointing
     common_chat_msg_spans message_spans;
-
-    json format_logit_bias(const std::vector<nano_logit_bias> & logit_bias) const;
-    json to_json(bool only_metrics = false) const;
 };
 
 // struct for tracking the state of a task (e.g., for streaming)
@@ -118,14 +99,6 @@ struct server_task {
 
     server_task_type type;
 
-    // used by SERVER_TASK_TYPE_SLOT_SAVE, SERVER_TASK_TYPE_SLOT_RESTORE
-    struct slot_action {
-        int id_slot;
-        std::string filename;
-        std::string filepath;
-    };
-    slot_action slot_action;
-
     server_task() = default;
 
     server_task(server_task_type type) : type(type) {}
@@ -160,7 +133,6 @@ struct server_task {
         }
 
         session.apply_sampling(params.sampling);
-        params.chat_format = session.format();
         params.antiprompt.insert(params.antiprompt.end(), session.additional_stops().begin(), session.additional_stops().end());
         params.message_spans = tokens.find_message_spans(session.message_delimiters());
     }
@@ -250,34 +222,23 @@ struct completion_token_output {
 
 struct server_task_result_cmpl_final : server_task_result {
     common_chat_input content;
-    nano_tokens tokens;
 
     bool stream;
     bool include_usage;
     server_slot_stats stats;
-    std::string prompt;
 
-    bool truncated;
     int32_t n_decoded;
     int32_t n_prompt_tokens;
     int32_t n_prompt_tokens_cache;
-    int32_t n_tokens_cached;
-    bool has_new_line;
-    std::string stopping_word;
     stop_type stop = STOP_TYPE_NONE;
 
     bool post_sampling_probs;
     std::vector<completion_token_output> probs_output;
-    std::vector<std::string>  response_fields;
-
-    task_params generation_params;
 
     // response formatting
-    bool               verbose  = false;
-    task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
-    std::string        oaicompat_model;
-    std::string        oaicompat_cmpl_id;
-    common_chat_msg    oaicompat_msg; // to be populated by update()
+    std::string     oaicompat_model;
+    std::string     oaicompat_cmpl_id;
+    common_chat_msg oaicompat_msg; // to be populated by update()
 
     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
     bool is_updated = false;
@@ -293,8 +254,6 @@ struct server_task_result_cmpl_final : server_task_result {
         oaicompat_msg = state.update_chat_msg(content, false, oaicompat_msg_diffs);
     }
 
-    json to_json_non_oaicompat();
-
     json usage_json_oaicompat();
 
     json to_json_oaicompat_chat();
@@ -304,7 +263,6 @@ struct server_task_result_cmpl_final : server_task_result {
 
 struct server_task_result_cmpl_partial : server_task_result {
     common_chat_input content;
-    nano_tokens      tokens;
 
     int32_t n_decoded;
     int32_t n_prompt_tokens;
@@ -313,16 +271,13 @@ struct server_task_result_cmpl_partial : server_task_result {
     bool post_sampling_probs;
     bool is_progress = false;
     bool is_begin = false; // whether to send 200 status to HTTP client (begin of SSE stream)
-                           // ref: upstream PR #23884
     completion_token_output prob_output;
     server_slot_stats stats;
     result_prompt_progress progress;
 
     // response formatting
-    bool               verbose  = false;
-    task_response_type res_type = TASK_RESPONSE_TYPE_NONE;
-    std::string        oaicompat_model;
-    std::string        oaicompat_cmpl_id;
+    std::string oaicompat_model;
+    std::string oaicompat_cmpl_id;
     std::vector<common_chat_msg_diff> oaicompat_msg_diffs; // to be populated by update()
     bool is_updated = false;
 
@@ -333,8 +288,6 @@ struct server_task_result_cmpl_partial : server_task_result {
     virtual void update(task_result_state & state) override;
 
     virtual json to_json() override;
-
-    json to_json_non_oaicompat();
 
     json to_json_oaicompat_chat();
 };
@@ -350,17 +303,6 @@ struct server_task_result_error : server_task_result {
     virtual bool is_error() override {
         return true;
     }
-
-    virtual json to_json() override;
-};
-
-struct server_task_result_slot_save_load : server_task_result {
-    std::string filename;
-    bool is_save; // true = save, false = load
-
-    size_t n_tokens;
-    size_t n_bytes;
-    double t_ms;
 
     virtual json to_json() override;
 };

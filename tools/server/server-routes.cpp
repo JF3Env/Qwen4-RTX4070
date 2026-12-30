@@ -21,11 +21,9 @@ struct server_res_generator : server_http_res {
 
 std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             const server_http_req & req,
-            server_task_type type,
             const json & data,
-            task_response_type res_type,
             const common_chat_session & chat_session) {
-    GGML_ASSERT(type == SERVER_TASK_TYPE_COMPLETION);
+    GGML_ASSERT(chat_session.has_template());
 
     auto res = create_response();
     auto completion_id = gen_chatcmplid();
@@ -36,19 +34,11 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
 
     try {
         std::vector<server_task> tasks;
-
-        const auto & prompt = data.at("prompt");
-
         std::vector<server_tokens> inputs;
-
-        if (chat_session.has_template()) {
-            inputs.push_back(tokenize_chat_prompt(ctx_server.vocab, chat_session, params.chat_input_special));
-        } else {
-            inputs = tokenize_input_prompts(ctx_server.vocab, prompt, true, true);
-        }
+        inputs.push_back(tokenize_chat_prompt(ctx_server.vocab, chat_session, params.chat_input_special));
 
         for (size_t i = 0; i < inputs.size(); i++) {
-            server_task task = server_task(type);
+            server_task task = server_task(SERVER_TASK_TYPE_COMPLETION);
 
             task.id = rd.get_new_id();
 
@@ -65,7 +55,6 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             sse_ping_interval = task.params.sse_ping_interval;
 
             // OAI-compat
-            task.params.res_type          = res_type;
             task.params.oaicompat_cmpl_id = completion_id;
             task.params.oaicompat_model   = meta->model_name;
 
@@ -106,7 +95,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
             if (arr.size() == 1) {
                 // if single request, return single object instead of array
                 res->ok(arr[0]);
-            } else if (res_type == TASK_RESPONSE_TYPE_OAI_CHAT) {
+            } else {
                 // if multiple results in OAI format, we need to re-format them
                 json & usage   = arr[0]["usage"];
                 json & choices = arr[0]["choices"];
@@ -123,9 +112,6 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                 usage["total_tokens"]      = usage["prompt_tokens"].get<int64_t>() + n_completion_tokens;
 
                 res->ok(arr[0]);
-            } else {
-                // multi-results, non-OAI compat
-                res->ok(arr);
             }
         }
     } else {
@@ -156,7 +142,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
         }
         res->status = 200;
         res->content_type = "text/event-stream";
-        res->next = [res_this = res.get(), res_type, sse_ping_interval, should_stop = req.should_stop](std::string & output) -> bool {
+        res->next = [res_this = res.get(), sse_ping_interval, should_stop = req.should_stop](std::string & output) -> bool {
             try {
                 if (should_stop()) {
                     SRV_DBG("%s", "stopping streaming due to should_stop condition\n");
@@ -173,7 +159,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
                 server_response_reader & rd = res_this->rd;
 
                 if (!rd.has_next()) {
-                    output = (res_type == TASK_RESPONSE_TYPE_NONE) ? "" : "data: [DONE]\n\n";
+                    output = "data: [DONE]\n\n";
                     SRV_DBG("%s", "all results received, terminating stream\n");
                     return false;
                 }
@@ -261,28 +247,6 @@ static json get_res_model_info(const server_context_meta & meta) {
 
 static json get_res_models(const server_context_meta & meta) {
     return json{
-        {"models", json::array({
-            {
-                {"name",  meta.model_name},
-                {"model", meta.model_name},
-                {"modified_at", ""},
-                {"size", ""},
-                {"digest", ""},
-                {"type", "model"},
-                {"description", ""},
-                {"tags", json::array({""})},
-                {"capabilities", json::array({"completion"})},
-                {"parameters", ""},
-                {"details", {
-                    {"parent_model", ""},
-                    {"format", "gguf"},
-                    {"family", ""},
-                    {"families", json::array({""})},
-                    {"parameter_size", ""},
-                    {"quantization_level", ""}
-                }}
-            }
-        })},
         {"object", "list"},
         {"data", json::array({
             get_res_model_info(meta),
@@ -297,46 +261,6 @@ void server_routes::init_routes() {
         return res;
     };
 
-    this->post_slots = [this](const server_http_req & req) {
-        auto res = create_response();
-        if (params.slot_save_path.empty()) {
-            res->error(format_error_response("This server does not support slots action. Start it with `--slot-save-path`", ERROR_TYPE_NOT_SUPPORTED));
-            return res;
-        }
-
-        std::string id_slot_str = req.get_param("id_slot");
-
-        int id_slot;
-        try {
-            id_slot = std::stoi(id_slot_str);
-        } catch (const std::exception &) {
-            res->error(format_error_response("Invalid slot ID", ERROR_TYPE_INVALID_REQUEST));
-            return res;
-        }
-
-        std::string action = req.get_param("action");
-
-        if (action == "save") {
-            return handle_slots_save(req, id_slot);
-        }
-        if (action == "restore") {
-            return handle_slots_restore(req, id_slot);
-        }
-
-        res->error(format_error_response("Invalid action", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    };
-
-    this->post_completions = [this](const server_http_req & req) {
-        auto res = create_response();
-        const json body = json::parse(req.body);
-        return handle_completions_impl(
-            req,
-            SERVER_TASK_TYPE_COMPLETION,
-            body,
-            TASK_RESPONSE_TYPE_NONE);
-    };
-
     this->post_chat_completions = [this](const server_http_req & req) {
         auto res = create_response();
         json body = json::parse(req.body);
@@ -348,9 +272,7 @@ void server_routes::init_routes() {
             session);
         return handle_completions_impl(
             req,
-            SERVER_TASK_TYPE_COMPLETION,
             body_parsed,
-            TASK_RESPONSE_TYPE_OAI_CHAT,
             session);
     };
 
@@ -359,128 +281,4 @@ void server_routes::init_routes() {
         res->ok(get_res_models(*meta));
         return res;
     };
-
-    this->post_tokenize = [this](const server_http_req & req) {
-        auto res = create_response();
-        const json body = json::parse(req.body);
-        json tokens_response = json::array();
-        if (body.count("content") != 0) {
-            const bool add_special = json_value(body, "add_special", false);
-            const bool parse_special = json_value(body, "parse_special", true);
-            const bool with_pieces = json_value(body, "with_pieces", false);
-
-            nano_tokens tokens = tokenize_mixed(ctx_server.vocab, body.at("content"), add_special, parse_special);
-
-            if (with_pieces) {
-                for (const auto & token : tokens) {
-                    std::string piece = common_token_to_piece(ctx_server.vocab, token);
-                    json piece_json;
-
-                    if (is_valid_utf8(piece)) {
-                        piece_json = piece;
-                    } else {
-                        piece_json = json::array();
-                        for (unsigned char c : piece) {
-                            piece_json.push_back(static_cast<int>(c));
-                        }
-                    }
-
-                    tokens_response.push_back({
-                        {"id", token},
-                        {"piece", piece_json}
-                    });
-                }
-            } else {
-                tokens_response = tokens;
-            }
-        }
-
-        res->ok(json{{"tokens", std::move(tokens_response)}});
-        return res;
-    };
-
-    this->post_detokenize = [this](const server_http_req & req) {
-        auto res = create_response();
-        const json body = json::parse(req.body);
-
-        std::string content;
-        if (body.count("tokens") != 0) {
-            const nano_tokens tokens = body.at("tokens").get<nano_tokens>();
-            content = tokens_to_str(ctx_server.vocab, tokens);
-        }
-
-        res->ok(json{{"content", std::move(content)}});
-        return res;
-    };
-}
-
-std::unique_ptr<server_res_generator> server_routes::handle_slots_save(const server_http_req & req, int id_slot) {
-    auto res = create_response();
-    const json request_data = json::parse(req.body);
-    std::string filename = request_data.at("filename");
-    if (!fs_validate_filename(filename)) {
-        res->error(format_error_response("Invalid filename", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-    std::string filepath = params.slot_save_path + filename;
-
-    auto & rd = res->rd;
-    {
-        server_task task(SERVER_TASK_TYPE_SLOT_SAVE);
-        task.id = rd.get_new_id();
-        task.slot_action.id_slot  = id_slot;
-        task.slot_action.filename = filename;
-        task.slot_action.filepath = filepath;
-        rd.post_task(std::move(task));
-    }
-
-    auto result = rd.next(req.should_stop);
-    if (!result) {
-        GGML_ASSERT(req.should_stop());
-        return res;
-    }
-
-    if (result->is_error()) {
-        res->error(result->to_json());
-        return res;
-    }
-
-    res->ok(result->to_json());
-    return res;
-}
-
-std::unique_ptr<server_res_generator> server_routes::handle_slots_restore(const server_http_req & req, int id_slot) {
-    auto res = create_response();
-    const json request_data = json::parse(req.body);
-    std::string filename = request_data.at("filename");
-    if (!fs_validate_filename(filename)) {
-        res->error(format_error_response("Invalid filename", ERROR_TYPE_INVALID_REQUEST));
-        return res;
-    }
-    std::string filepath = params.slot_save_path + filename;
-
-    auto & rd = res->rd;
-    {
-        server_task task(SERVER_TASK_TYPE_SLOT_RESTORE);
-        task.id = rd.get_new_id();
-        task.slot_action.id_slot  = id_slot;
-        task.slot_action.filename = filename;
-        task.slot_action.filepath = filepath;
-        rd.post_task(std::move(task));
-    }
-
-    auto result = rd.next(req.should_stop);
-    if (!result) {
-        GGML_ASSERT(req.should_stop());
-        return res;
-    }
-
-    if (result->is_error()) {
-        res->error(result->to_json());
-        return res;
-    }
-
-    GGML_ASSERT(dynamic_cast<server_task_result_slot_save_load*>(result.get()) != nullptr);
-    res->ok(result->to_json());
-    return res;
 }

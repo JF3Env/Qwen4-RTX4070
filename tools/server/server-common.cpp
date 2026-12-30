@@ -15,10 +15,8 @@
 #include <random>
 #include <set>
 #include <sstream>
-#include <fstream>
 #include <limits>
 #include <cstring>
-#include <type_traits>
 #include <atomic>
 #include <chrono>
 #include <iostream>
@@ -126,89 +124,6 @@ json server_model_architecture_json() {
 // server_tokens implementation
 //
 
-namespace {
-
-constexpr uint32_t SERVER_TOKENS_STATE_VERSION = 1;
-
-uint32_t server_tokens_state_u32(size_t value) {
-    if (value > std::numeric_limits<uint32_t>::max()) {
-        throw std::runtime_error("Server tokens state is too large");
-    }
-    return value;
-}
-
-class server_tokens_state_writer {
-public:
-    template <typename T>
-    void write(T value) {
-        static_assert(std::is_trivially_copyable<T>::value, "T must be trivially copyable");
-        const auto * ptr = reinterpret_cast<const char *>(&value);
-        data.insert(data.end(), ptr, ptr + sizeof(value));
-    }
-
-    template <typename T>
-    void write(const std::vector<T> & values) {
-        static_assert(std::is_trivially_copyable<T>::value, "T must be trivially copyable");
-        write(server_tokens_state_u32(values.size()));
-        if (values.empty()) {
-            return;
-        }
-        const auto * ptr = reinterpret_cast<const char *>(values.data());
-        data.insert(data.end(), ptr, ptr + values.size() * sizeof(T));
-    }
-
-    std::vector<char> take() {
-        data.resize((data.size() + sizeof(nano_token) - 1) / sizeof(nano_token) * sizeof(nano_token), 0);
-        return std::move(data);
-    }
-
-private:
-    std::vector<char> data;
-};
-
-class server_tokens_state_reader {
-public:
-    server_tokens_state_reader(const char * data, size_t size) : data(data), size(size) {}
-
-    template <typename T>
-    T read() {
-        static_assert(std::is_trivially_copyable<T>::value, "T must be trivially copyable");
-        if (size - pos < sizeof(T)) {
-            throw std::runtime_error("Unexpected end of server tokens state");
-        }
-        T value;
-        std::memcpy(&value, data + pos, sizeof(value));
-        pos += sizeof(value);
-        return value;
-    }
-
-    template <typename T>
-    std::vector<T> read_vector() {
-        static_assert(std::is_trivially_copyable<T>::value, "T must be trivially copyable");
-        const uint32_t n_values = read<uint32_t>();
-        if (n_values > remaining() / sizeof(T)) {
-            throw std::runtime_error("Unexpected end of server tokens state");
-        }
-        std::vector<T> values(n_values);
-        if (n_values > 0) {
-            std::memcpy(values.data(), data + pos, values.size() * sizeof(T));
-            pos += values.size() * sizeof(T);
-        }
-        return values;
-    }
-
-    size_t remaining() const {
-        return size - pos;
-    }
-
-private:
-    const char * data;
-    size_t size;
-    size_t pos = 0;
-};
-
-} // namespace
-
 server_tokens::server_tokens(const nano_tokens & tokens) : tokens(tokens) {
 }
 
@@ -244,44 +159,6 @@ const nano_tokens & server_tokens::get_tokens() const {
     return tokens;
 }
 
-std::vector<char> server_tokens::serialize() const {
-    static_assert(sizeof(nano_token) == sizeof(uint32_t), "unexpected nano_token size");
-
-    server_tokens_state_writer writer;
-    writer.write((nano_token) NANO_TOKEN_NULL);
-    writer.write(SERVER_TOKENS_STATE_VERSION);
-    writer.write(tokens);
-    writer.write(uint32_t(0)); // media_keys count = 0 for binary compatibility with saved slot files
-
-    return writer.take();
-}
-
-server_tokens server_tokens::deserialize(const nano_tokens & packed) {
-    static_assert(sizeof(nano_token) == sizeof(uint32_t), "unexpected nano_token size");
-
-    if (packed.empty() || packed[0] != NANO_TOKEN_NULL) {
-        return server_tokens(packed);
-    }
-
-    server_tokens_state_reader reader(reinterpret_cast<const char *>(packed.data()), packed.size() * sizeof(nano_token));
-    reader.read<nano_token>(); // format marker
-    if (reader.read<uint32_t>() != SERVER_TOKENS_STATE_VERSION) {
-        throw std::runtime_error("Unsupported server tokens state version");
-    }
-
-    const nano_tokens tokens = reader.read_vector<nano_token>();
-    const uint32_t n_media = reader.read<uint32_t>();
-    if (n_media != 0) {
-        throw std::runtime_error("Multimodal tokens are not supported");
-    }
-
-    if (reader.remaining() >= sizeof(nano_token)) {
-        throw std::runtime_error("Trailing data in server tokens state");
-    }
-
-    return server_tokens(tokens);
-}
-
 nano_tokens server_tokens::get_text_tokens() const {
     return tokens;
 }
@@ -293,10 +170,6 @@ void server_tokens::set_token(nano_pos pos, nano_token id) {
 void server_tokens::keep_first(size_t n) {
     GGML_ASSERT(n <= tokens.size());
     tokens.resize(n);
-}
-
-std::string server_tokens::detokenize(const nano_context * ctx, bool special) const {
-    return common_detokenize(ctx, tokens, special);
 }
 
 size_t server_tokens::get_common_prefix(const server_tokens & b) const {
@@ -333,102 +206,6 @@ server_tokens server_tokens::clone() const {
 //
 // tokenizer and input processing utils
 //
-
-bool json_is_array_of_numbers(const json & data) {
-    if (data.is_array()) {
-        for (const auto & e : data) {
-            if (!e.is_number_integer()) {
-                return false;
-            }
-        }
-        return true;
-    }
-    return false;
-}
-
-bool json_is_array_of_mixed_numbers_strings(const json & data) {
-    bool seen_string = false;
-    bool seen_number = false;
-    if (data.is_array()) {
-        for (const auto & e : data) {
-            seen_string |= e.is_string();
-            seen_number |= e.is_number_integer();
-            if (seen_number && seen_string) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-bool json_is_array_and_contains_numbers(const json & data) {
-    if (data.is_array()) {
-        for (const auto & e : data) {
-            if (e.is_number_integer()) {
-                return true;
-            }
-        }
-        return false;
-    }
-    return false;
-}
-
-json json_get_nested_values(const std::vector<std::string> & paths, const json & js) {
-    json result = json::object();
-
-    for (const std::string & path : paths) {
-        json current = js;
-        const auto keys = string_split<std::string>(path, /*separator*/ '/');
-        bool valid_path = true;
-        for (const std::string & k : keys) {
-            if (valid_path && current.is_object() && current.contains(k)) {
-                current = current[k];
-            } else {
-                valid_path = false;
-            }
-        }
-        if (valid_path) {
-            result[path] = current;
-        }
-    }
-    return result;
-}
-
-nano_tokens tokenize_mixed(const nano_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
-    // If `add_bos` is true, we only add BOS, when json_prompt is a string,
-    // or the first element of the json_prompt array is a string.
-    nano_tokens prompt_tokens;
-
-    if (json_prompt.is_array()) {
-        bool first = true;
-        for (const auto & p : json_prompt) {
-            if (p.is_string()) {
-                auto s = p.template get<std::string>();
-
-                nano_tokens p;
-                if (first) {
-                    p = common_tokenize(vocab, s, add_special, parse_special);
-                    first = false;
-                } else {
-                    p = common_tokenize(vocab, s, false, parse_special);
-                }
-
-                prompt_tokens.insert(prompt_tokens.end(), p.begin(), p.end());
-            } else {
-                if (first) {
-                    first = false;
-                }
-
-                prompt_tokens.push_back(p.template get<nano_token>());
-            }
-        }
-    } else {
-        auto s = json_prompt.template get<std::string>();
-        prompt_tokens = common_tokenize(vocab, s, add_special, parse_special);
-    }
-
-    return prompt_tokens;
-}
 
 size_t validate_utf8(const std::string& text) {
     size_t len = text.size();
@@ -476,42 +253,6 @@ server_tokens tokenize_chat_prompt(
         tokens.push_back(nano_vocab_eos(vocab));
     }
     return server_tokens(tokens);
-}
-
-server_tokens tokenize_input_subprompt(const nano_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
-    constexpr char JSON_STRING_PROMPT_KEY[] = "prompt_string";
-    constexpr char JSON_MTMD_DATA_KEY[] = "multimodal_data";
-    if (json_prompt.is_string() || json_is_array_of_mixed_numbers_strings(json_prompt)) {
-        nano_tokens tmp = tokenize_mixed(vocab, json_prompt, add_special, parse_special);
-        return server_tokens(tmp);
-    } else if (json_is_array_of_numbers(json_prompt)) {
-        nano_tokens tmp = json_prompt.get<nano_tokens>();
-        return server_tokens(tmp);
-    } else if (json_prompt.contains(JSON_STRING_PROMPT_KEY)) {
-        if (json_prompt.contains(JSON_MTMD_DATA_KEY)) {
-            throw std::runtime_error("Multimodal input is not supported.");
-        }
-        nano_tokens tmp = tokenize_mixed(vocab, json_prompt.at(JSON_STRING_PROMPT_KEY), add_special, parse_special);
-        return server_tokens(tmp);
-    } else {
-        throw std::invalid_argument("\"prompt\" elements must be a string, a list of tokens, a JSON object containing a prompt string, or a list of mixed strings & tokens.");
-    }
-}
-
-std::vector<server_tokens> tokenize_input_prompts(const nano_vocab * vocab, const json & json_prompt, bool add_special, bool parse_special) {
-    std::vector<server_tokens> result;
-    if (json_prompt.is_array() && !json_is_array_and_contains_numbers(json_prompt)) {
-        result.reserve(json_prompt.size());
-        for (const auto & p : json_prompt) {
-            result.push_back(tokenize_input_subprompt(vocab, p, add_special, parse_special));
-        }
-    } else {
-        result.push_back(tokenize_input_subprompt(vocab, json_prompt, add_special, parse_special));
-    }
-    if (result.empty()) {
-        throw std::invalid_argument("\"prompt\" must not be empty");
-    }
-    return result;
 }
 
 //
@@ -722,8 +463,6 @@ json oaicompat_chat_params_parse(
     session_params.echo = json_value(body, "echo", false);
     out_session = common_chat_session(opt.tmpls.get(), vocab, inputs, session_params);
 
-    nano_params["prompt"] = out_session.prompt().str();
-
     // Reasoning budget: pass parameters through to sampling layer
     {
         int reasoning_budget = json_value(body, "reasoning_budget_tokens",
@@ -834,26 +573,6 @@ std::string safe_json_to_str(const json & data) {
     return data.dump_safe();
 }
 
-// TODO: reuse nano_detokenize
-template <class Iter>
-static std::string tokens_to_str(const nano_vocab * ctx, Iter begin, Iter end) {
-    std::string ret;
-    for (; begin != end; ++begin) {
-        ret += common_token_to_piece(ctx, *begin);
-    }
-
-    return ret;
-}
-
-std::string tokens_to_str(nano_context * ctx, const nano_tokens & tokens) {
-    auto model = nano_get_model(ctx);
-    return tokens_to_str(nano_model_get_vocab(model), tokens.begin(), tokens.end());
-}
-
-std::string tokens_to_str(const nano_vocab * vocab, const nano_tokens & tokens) {
-    return tokens_to_str(vocab, tokens.begin(), tokens.end());
-}
-
 // format server-sent event (SSE), return the formatted string to send
 // note: if data is a json array, it will be sent as multiple events, one per item
 std::string format_oai_sse(const json & data) {
@@ -873,39 +592,6 @@ std::string format_oai_sse(const json & data) {
     }
 
     return ss.str();
-}
-
-bool is_valid_utf8(const std::string & str) {
-    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(str.data());
-    const unsigned char* end = bytes + str.length();
-
-    while (bytes < end) {
-        if (*bytes <= 0x7F) {
-            // 1-byte sequence (0xxxxxxx)
-            bytes++;
-        } else if ((*bytes & 0xE0) == 0xC0) {
-            // 2-byte sequence (110xxxxx 10xxxxxx)
-            if (end - bytes < 2 || (bytes[1] & 0xC0) != 0x80)
-                return false;
-            bytes += 2;
-        } else if ((*bytes & 0xF0) == 0xE0) {
-            // 3-byte sequence (1110xxxx 10xxxxxx 10xxxxxx)
-            if (end - bytes < 3 || (bytes[1] & 0xC0) != 0x80 || (bytes[2] & 0xC0) != 0x80)
-                return false;
-            bytes += 3;
-        } else if ((*bytes & 0xF8) == 0xF0) {
-            // 4-byte sequence (11110xxx 10xxxxxx 10xxxxxx 10xxxxxx)
-            if (end - bytes < 4 || (bytes[1] & 0xC0) != 0x80 ||
-                (bytes[2] & 0xC0) != 0x80 || (bytes[3] & 0xC0) != 0x80)
-                return false;
-            bytes += 4;
-        } else {
-            // Invalid UTF-8 lead byte
-            return false;
-        }
-    }
-
-    return true;
 }
 
 std::string server_get_model_name(const common_params & params) {

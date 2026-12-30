@@ -110,7 +110,6 @@ struct server_slot {
     // TODO: move members that belong to the task (such as `generated`, `has_new_line`) to task_results_state
     //       see upstream PR #18283
     std::unique_ptr<const server_task> task;
-    std::unique_ptr<const server_task> task_prev; // used for debugging
 
     // used to determine the slot that has been used the longest
     int64_t t_last_used = -1;
@@ -126,8 +125,6 @@ struct server_slot {
     size_t last_nl_pos = 0;
 
     common_chat_input generated;
-    std::string  debug_generated_text;
-    nano_tokens generated_tokens;
     size_t n_sent_text = 0; // number of sent text character (i.e. handle partial UTF-8 on streaming)
 
     std::vector<completion_token_output> generated_token_probs;
@@ -276,14 +273,12 @@ struct server_slot {
             spec_i_batch.clear();
             spec_ckpt.clear();
         }
-        generated_tokens.clear();
         generated_token_probs.clear();
         json_schema = json();
 
         preempt_tokens.clear();
         preempt_checkpoints.clear();
 
-        task_prev = std::move(task);
         task.reset();
 
         stats = {};
@@ -576,42 +571,6 @@ struct server_slot {
         }
 
         common_speculative_print_stats(spec);
-    }
-
-    json to_json(bool only_metrics = false) const {
-        json res;
-
-        res = {
-            {"id",            id},
-            {"n_ctx",         n_ctx},
-            {"speculative",   can_speculate()},
-            {"is_processing", is_processing()},
-        };
-
-        const auto & ptask = task ? task : task_prev;
-
-        if (ptask) {
-            res["id_task"] = ptask->id;
-            res["n_prompt_tokens"]           = (int32_t) prompt.tokens.size();
-            res["n_prompt_tokens_processed"] = stats.n_prompt_processed;
-            res["n_prompt_tokens_cache"]     = stats.n_prompt_cached;
-            res["params"] = ptask->params.to_json(only_metrics);
-            res["next_token"] = json::array({
-                {
-                    {"has_next_token", has_next_token},
-                    {"has_new_line",   has_new_line},
-                    {"n_remain",       n_remaining()},
-                    {"n_decoded",      stats.n_gen},
-                }
-            });
-
-            if (!only_metrics) {
-                res["prompt"] = ptask->tokens.detokenize(ctx_tgt, true);
-                res["generated"] = generated.empty() ? debug_generated_text : generated.text;
-            }
-        }
-
-        return res;
     }
 
     // the other slot continues from the first n_tokens tokens, no data is copied: the cells are shared
