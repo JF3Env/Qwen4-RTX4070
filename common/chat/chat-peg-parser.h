@@ -65,10 +65,6 @@ class common_chat_peg_builder : public common_peg_parser_builder {
 
     common_peg_parser content(const common_peg_parser & p) { return tag(CONTENT, p); }
 
-    common_peg_parser tag_with_safe_content(const std::string &       tag_name,
-                        const std::string &       marker,
-                        const common_peg_parser & p);
-
     // Low-level tag methods
     common_peg_parser tool(const common_peg_parser & p) { return tag(TOOL, p); }
     common_peg_parser tool_open(const common_peg_parser & p) { return atomic(tag(TOOL_OPEN, p)); }
@@ -92,9 +88,6 @@ class common_chat_peg_builder : public common_peg_parser_builder {
 
     // Return a parser that parses the prefix of a string, up to a given delimiter.
     common_peg_parser prefix(const std::string & s, const std::string & delimiter = {});
-
-    // Return a parser that parses all elements of tag, but leading and trailing spaces are optional
-    common_peg_parser optspace(const std::string & tag);
 
     // Legacy-compatible helper for building standard JSON tool calls
     // Used by tests and manual parsers

@@ -149,34 +149,10 @@ struct nano_context {
     // state save/load
     //
 
-    size_t state_get_size();
-    size_t state_get_data(      uint8_t * dst, size_t size);
-    size_t state_set_data(const uint8_t * src, size_t size);
-
     size_t state_seq_get_size(nano_seq_id seq_id, nano_state_seq_flags flags);
 
     size_t state_seq_get_data(nano_seq_id seq_id,       uint8_t * dst, size_t size, nano_state_seq_flags flags);
     size_t state_seq_set_data(nano_seq_id seq_id, const uint8_t * src, size_t size, nano_state_seq_flags flags);
-
-    bool state_load_file(
-            const char * filepath,
-           nano_token * tokens_out,
-                size_t   n_token_capacity,
-                size_t * n_token_count_out);
-
-
-    size_t state_seq_load_file(
-          nano_seq_id   seq_id,
-            const char * filepath,
-           nano_token * tokens_out,
-                size_t   n_token_capacity,
-                size_t * n_token_count_out);
-
-    size_t state_seq_save_file(
-          nano_seq_id   seq_id,
-            const char * filepath,
-     const nano_token * tokens,
-                size_t   n_token_count);
 
     //
     // perf
@@ -295,10 +271,6 @@ private:
 
     // use the requested activation type (BF16) if the model, its devices and every op of the reserve graphs support it, else F32
     void resolve_act_type(const nano_memory_context_i * mctx, uint32_t n_seqs);
-
-    // TODO: read/write lora adapters and cvec
-    size_t state_write_data(nano_io_write_i & io);
-    size_t state_read_data (nano_io_read_i  & io);
 
     size_t state_seq_write_data(nano_io_write_i & io, nano_seq_id seq_id, nano_state_seq_flags flags);
     size_t state_seq_read_data (nano_io_read_i  & io, nano_seq_id seq_id, nano_state_seq_flags flags);

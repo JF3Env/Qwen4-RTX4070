@@ -77,14 +77,6 @@ std::string common_chat_msg::render_content(const std::string & delimiter) const
     return text;
 }
 
-common_chat_role common_chat_role_from_string(const std::string & role) {
-    if (role == "system")    { return COMMON_CHAT_ROLE_SYSTEM;    }
-    if (role == "assistant") { return COMMON_CHAT_ROLE_ASSISTANT; }
-    if (role == "user")      { return COMMON_CHAT_ROLE_USER;      }
-    if (role == "tool")      { return COMMON_CHAT_ROLE_TOOL;      }
-    return COMMON_CHAT_ROLE_UNKNOWN;
-}
-
 void common_chat_msg_delimiters::tokenize(const nano_vocab * vocab) {
     for (auto & d : delimiters) {
         d.tokens = common_tokenize(vocab, d.delimiter, false, true);
@@ -791,19 +783,6 @@ void common_chat_templates_free(struct common_chat_templates * tmpls) {
     delete tmpls;
 }
 
-std::string common_chat_templates_source(const struct common_chat_templates * tmpls, const std::string & variant) {
-    if (!variant.empty()) {
-        if (variant == "tool_use") {
-            if (tmpls->template_tool_use) {
-                return tmpls->template_tool_use->source();
-            }
-            return "";
-        }
-        LOG_DBG("%s: unknown template variant: %s\n", __func__, variant.c_str());
-    }
-    return tmpls->template_default->source();
-}
-
 common_chat_templates_ptr common_chat_templates_init(const struct nano_model * model,
                                                      const std::string &        chat_template_override,
                                                      const std::string &        bos_token_override,
@@ -1092,12 +1071,6 @@ common_chat_prompt common_chat_template_direct_apply_impl(
         }
     }
     return result;
-}
-
-common_chat_prompt common_chat_template_direct_apply(
-    const common_chat_template & tmpl,
-    const autoparser::generation_params & inputs) {
-    return common_chat_template_direct_apply_impl(tmpl, inputs, std::nullopt, std::nullopt, std::nullopt);
 }
 
 std::string common_chat_template_generation_prompt_impl(
@@ -1430,19 +1403,6 @@ void common_chat_prompt::append(const std::string & text, uint32_t mark) {
         parts.back().text += text;
     } else {
         parts.push_back({text, mark});
-    }
-}
-
-void common_chat_prompt::replace_last(const std::string & from, const std::string & to) {
-    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-        if (it->is_input()) {
-            continue;
-        }
-        size_t pos = it->text.rfind(from);
-        if (pos != std::string::npos) {
-            it->text.replace(pos, from.size(), to);
-            return;
-        }
     }
 }
 

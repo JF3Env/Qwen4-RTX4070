@@ -3609,56 +3609,6 @@ private:
     std::vector<read_info> rinfos;
 };
 
-class nano_io_write_file : public nano_io_write_i {
-public:
-    nano_io_write_file(nano_file * f) : file(f) {}
-
-    void write(const void * src, size_t size) override {
-        file->write_raw(src, size);
-        size_written += size;
-    }
-
-    void write_tensor(ggml_tensor * tensor, size_t offset, size_t size) override {
-        temp_buffer.resize(size);
-        ggml_backend_tensor_get(tensor, temp_buffer.data(), offset, size);
-        write(temp_buffer.data(), temp_buffer.size());
-    }
-
-    size_t n_bytes() override {
-        return size_written;
-    }
-
-private:
-    nano_file * file;
-    size_t size_written = 0;
-    std::vector<uint8_t> temp_buffer;
-};
-
-class nano_io_read_file : public nano_io_read_i {
-public:
-    nano_io_read_file(nano_file * f) : file(f) {}
-
-    void read(void * dst, size_t size) override {
-        file->read_raw(dst, size);
-        size_read += size;
-    }
-
-    void read_tensor(ggml_tensor * tensor, size_t offset, size_t size) override {
-        temp_buffer.resize(size);
-        read(temp_buffer.data(), size);
-        ggml_backend_tensor_set(tensor, temp_buffer.data(), offset, size);
-    }
-
-    size_t n_bytes() override {
-        return size_read;
-    }
-
-private:
-    nano_file * file;
-    size_t size_read = 0;
-    std::vector<uint8_t> temp_buffer;
-};
-
 class nano_io_write_device : public nano_io_write_i {
 public:
     nano_io_write_device(uint8_t * p, size_t len, nano_memory_buffers & mbufs) : ptr(p), buf_size(len), mbufs(mbufs)  {
@@ -3976,37 +3926,6 @@ private:
     const nano_memory_buffers & mbufs;
 };
 
-size_t nano_context::state_get_size() {
-    nano_io_write_dummy io(false);
-    try {
-        return state_write_data(io);
-    } catch (const std::exception & err) {
-        NANO_LOG_ERROR("%s: error getting state size: %s\n", __func__, err.what());
-        return 0;
-    }
-}
-
-size_t nano_context::state_get_data(uint8_t * dst, size_t size) {
-    nano_io_write_host io(dst, size);
-    try {
-        return state_write_data(io);
-    } catch (const std::exception & err) {
-        NANO_LOG_ERROR("%s: error saving state: %s\n", __func__, err.what());
-        return 0;
-    }
-}
-
-size_t nano_context::state_set_data(const uint8_t * src, size_t size) {
-    nano_io_read_host io(src, size);
-    try {
-        return state_read_data(io);
-    } catch (const std::exception & err) {
-        NANO_LOG_ERROR("%s: error loading state: %s\n", __func__, err.what());
-        io.discard();
-        return 0;
-    }
-}
-
 static constexpr uint32_t io_magic = 0xaf143cd8;
 
 size_t nano_context::state_seq_get_size(nano_seq_id seq_id, nano_state_seq_flags flags) {
@@ -4079,169 +3998,6 @@ size_t nano_context::state_seq_set_data(nano_seq_id seq_id, const uint8_t * src,
         io->discard();
         return 0;
     }
-}
-
-bool nano_context::state_load_file(const char * filepath, nano_token * tokens_out, size_t n_token_capacity, size_t * n_token_count_out) {
-    nano_file file(filepath, "rb");
-
-    // sanity checks
-    {
-        const uint32_t magic   = file.read_u32();
-        const uint32_t version = file.read_u32();
-
-        if (magic != NANO_SESSION_MAGIC || version != NANO_SESSION_VERSION) {
-            NANO_LOG_ERROR("%s: unknown (magic, version) for session file: %08x, %08x\n", __func__, magic, version);
-            return false;
-        }
-    }
-
-    // load the prompt
-    {
-        const uint32_t n_token_count = file.read_u32();
-
-        if (n_token_count > n_token_capacity) {
-            NANO_LOG_ERROR("%s: token count in session file exceeded capacity! %u > %zu\n", __func__, n_token_count, n_token_capacity);
-            return false;
-        }
-
-        file.read_raw(tokens_out, sizeof(nano_token) * n_token_count);
-        *n_token_count_out = n_token_count;
-    }
-
-    // restore the context state
-    {
-        const size_t n_state_size_cur = file.size() - file.tell();
-
-        nano_io_read_file io( &file);
-        const size_t n_read = state_read_data(io);
-
-        if (n_read != n_state_size_cur) {
-            NANO_LOG_ERROR("%s: did not read all of the session file data! size %zu, got %zu\n", __func__, n_state_size_cur, n_read);
-            return false;
-        }
-    }
-
-    return true;
-}
-
-size_t nano_context::state_seq_load_file(nano_seq_id seq_id, const char * filepath, nano_token * tokens_out, size_t n_token_capacity, size_t * n_token_count_out) {
-    nano_file file(filepath, "rb");
-
-    // version checks
-    {
-        const uint32_t magic   = file.read_u32();
-        const uint32_t version = file.read_u32();
-
-        if (magic != NANO_STATE_SEQ_MAGIC || version != NANO_STATE_SEQ_VERSION) {
-            NANO_LOG_ERROR("%s: unknown (magic, version) for sequence state file: %08x, %08x\n", __func__, magic, version);
-            return 0;
-        }
-    }
-
-    // load the prompt
-    {
-        const uint32_t n_token_count = file.read_u32();
-
-        if (tokens_out == nullptr) {
-            const size_t n_token_max = (file.size() - file.tell()) / sizeof(nano_token);
-            if (n_token_count > n_token_max) {
-                NANO_LOG_ERROR("%s: token count in sequence state file exceeds the file size! %u > %zu\n", __func__, n_token_count, n_token_max);
-                return 0;
-            }
-
-            *n_token_count_out = n_token_count;
-            return file.tell();
-        }
-
-        if (n_token_count > n_token_capacity) {
-            NANO_LOG_ERROR("%s: token count in sequence state file exceeded capacity! %u > %zu\n", __func__, n_token_count, n_token_capacity);
-            return 0;
-        }
-
-        file.read_raw(tokens_out, sizeof(nano_token) * n_token_count);
-        *n_token_count_out = n_token_count;
-    }
-
-    // restore the context state
-    {
-        const size_t state_size = file.size() - file.tell();
-        nano_io_read_file io(&file);
-        const size_t nread = state_seq_read_data(io, seq_id, 0);
-        if (!nread) {
-            NANO_LOG_ERROR("%s: failed to restore sequence state\n", __func__);
-            return 0;
-        }
-        GGML_ASSERT(nread <= state_size);
-        GGML_ASSERT(nread + sizeof(uint32_t) * 3 + sizeof(nano_token) * *n_token_count_out == file.tell());
-    }
-
-    return file.tell();
-}
-
-size_t nano_context::state_seq_save_file(nano_seq_id seq_id, const char * filepath, const nano_token * tokens, size_t n_token_count) {
-    nano_file file(filepath, "wb");
-
-    file.write_u32(NANO_STATE_SEQ_MAGIC);
-    file.write_u32(NANO_STATE_SEQ_VERSION);
-
-    // save the prompt
-    file.write_u32((uint32_t) n_token_count);
-    file.write_raw(tokens, sizeof(nano_token) * n_token_count);
-
-    // save the context state using stream saving
-    nano_io_write_file io(&file);
-    state_seq_write_data(io, seq_id, 0);
-
-    const size_t res = file.tell();
-    GGML_ASSERT(res == sizeof(uint32_t) * 3 + sizeof(nano_token) * n_token_count + io.n_bytes());
-
-    return res;
-}
-
-size_t nano_context::state_write_data(nano_io_write_i & io) {
-    NANO_LOG_DEBUG("%s: writing state\n", __func__);
-
-    // write model info
-    {
-        NANO_LOG_DEBUG("%s: - writing model info\n", __func__);
-
-        const std::string arch_str = llm_arch_name(model.arch);
-        io.write_string(arch_str);
-        // TODO: add more model-specific info which should prevent loading the session file if not identical
-    }
-
-    if (memory != nullptr) {
-        NANO_LOG_DEBUG("%s: - writing memory module\n", __func__);
-        memory->state_write(io);
-    }
-
-    return io.n_bytes();
-}
-
-size_t nano_context::state_read_data(nano_io_read_i & io) {
-    NANO_LOG_DEBUG("%s: reading state\n", __func__);
-
-    // read model info
-    {
-        NANO_LOG_DEBUG("%s: - reading model info\n", __func__);
-
-        const std::string cur_arch_str = llm_arch_name(model.arch);
-
-        std::string arch_str;
-        io.read_string(arch_str);
-        if (cur_arch_str != arch_str) {
-            throw std::runtime_error(format("wrong model arch: '%s' instead of '%s'", arch_str.c_str(), cur_arch_str.c_str()));
-        }
-        // TODO: add more info which needs to be identical but which is not verified otherwise
-    }
-
-    if (memory) {
-        NANO_LOG_DEBUG("%s: - reading memory module\n", __func__);
-
-        memory->state_read(io);
-    }
-
-    return io.n_bytes();
 }
 
 size_t nano_context::state_seq_write_data(nano_io_write_i & io, nano_seq_id seq_id, nano_state_seq_flags flags) {
@@ -4610,12 +4366,6 @@ nano_token * nano_get_sampled_candidates_ith(nano_context * ctx, int32_t i) {
     return const_cast<nano_token *>(ctx->get_sampled_candidates_ith(i));
 }
 
-uint32_t nano_get_sampled_candidates_count_ith(nano_context * ctx, int32_t i) {
-    ctx->synchronize();
-
-    return static_cast<uint32_t>(ctx->get_sampled_candidates_count(i));
-}
-
 uint32_t nano_get_sampled_logits_count_ith(nano_context * ctx, int32_t i) {
     ctx->synchronize();
 
@@ -4721,28 +4471,6 @@ size_t nano_state_seq_set_data_ext(nano_context * ctx, const uint8_t * src, size
     ctx->synchronize();
 
     return ctx->state_seq_set_data(seq_id, src, size, flags);
-}
-
-size_t nano_state_seq_save_file(nano_context * ctx, const char * filepath, nano_seq_id seq_id, const nano_token * tokens, size_t n_token_count) {
-    ctx->synchronize();
-
-    try {
-        return ctx->state_seq_save_file(seq_id, filepath, tokens, n_token_count);
-    } catch (const std::exception & err) {
-        NANO_LOG_ERROR("%s: error saving sequence state file: %s\n", __func__, err.what());
-        return 0;
-    }
-}
-
-size_t nano_state_seq_load_file(nano_context * ctx, const char * filepath, nano_seq_id dest_seq_id, nano_token * tokens_out, size_t n_token_capacity, size_t * n_token_count_out) {
-    ctx->synchronize();
-
-    try {
-        return ctx->state_seq_load_file(dest_seq_id, filepath, tokens_out, n_token_capacity, n_token_count_out);
-    } catch (const std::exception & err) {
-        NANO_LOG_ERROR("%s: error loading sequence state file: %s\n", __func__, err.what());
-        return 0;
-    }
 }
 
 //

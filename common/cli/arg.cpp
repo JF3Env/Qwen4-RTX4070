@@ -388,7 +388,7 @@ static bool common_params_parse_ex(int argc, char ** argv, common_params_context
     }
 
     if (ctx_arg.ex != NANO_EXAMPLE_SERVER) {
-        if (!params.usage && !params.completion && params.model.path.empty()) {
+        if (!params.usage && params.model.path.empty()) {
             throw std::invalid_argument("error: --model is required\n");
         }
     }
@@ -477,75 +477,6 @@ static void common_params_print_usage(common_params_context & ctx_arg) {
     print_section("example-specific params", specific_options);
 }
 
-static void common_params_print_completion(common_params_context & ctx_arg) {
-    std::vector<common_arg *> common_options;
-    std::vector<common_arg *> sampling_options;
-    std::vector<common_arg *> spec_options;
-    std::vector<common_arg *> specific_options;
-
-    for (auto & opt : ctx_arg.options) {
-        if (opt.is_sampling) {
-            sampling_options.push_back(&opt);
-        } else if (opt.is_spec) {
-            spec_options.push_back(&opt);
-        } else if (opt.in_example(ctx_arg.ex)) {
-            specific_options.push_back(&opt);
-        } else {
-            common_options.push_back(&opt);
-        }
-    }
-
-    printf("_nano_completions() {\n");
-    printf("    local cur prev opts\n");
-    printf("    COMPREPLY=()\n");
-    printf("    cur=\"${COMP_WORDS[COMP_CWORD]}\"\n");
-    printf("    prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n\n");
-
-    printf("    opts=\"");
-    auto print_options = [](const std::vector<common_arg *> & options) {
-        for (const common_arg * opt : options) {
-            for (const char * arg : opt->args) {
-                printf("%s ", arg);
-            }
-        }
-    };
-
-    print_options(common_options);
-    print_options(sampling_options);
-    print_options(spec_options);
-    print_options(specific_options);
-    printf("\"\n\n");
-
-    printf("    case \"$prev\" in\n");
-    printf("        --model|-m)\n");
-    printf("            COMPREPLY=( $(compgen -f -X '!*.gguf' -- \"$cur\") $(compgen -d -- \"$cur\") )\n");
-    printf("            return 0\n");
-    printf("            ;;\n");
-    printf("        --grammar-file)\n");
-    printf("            COMPREPLY=( $(compgen -f -X '!*.gbnf' -- \"$cur\") $(compgen -d -- \"$cur\") )\n");
-    printf("            return 0\n");
-    printf("            ;;\n");
-    printf("        --chat-template-file)\n");
-    printf("            COMPREPLY=( $(compgen -f -X '!*.jinja' -- \"$cur\") $(compgen -d -- \"$cur\") )\n");
-    printf("            return 0\n");
-    printf("            ;;\n");
-    printf("        *)\n");
-    printf("            COMPREPLY=( $(compgen -W \"${opts}\" -- \"$cur\") )\n");
-    printf("            return 0\n");
-    printf("            ;;\n");
-    printf("    esac\n");
-    printf("}\n\n");
-
-    std::set<std::string> executables = {
-        "nano-perplexity",
-        "nano-server",
-    };
-
-    for (const auto& exe : executables) {
-        printf("complete -F _nano_completions %s\n", exe.c_str());
-    }
-}
-
 static std::vector<ggml_backend_dev_t> parse_device_list(const std::string & value) {
     std::vector<ggml_backend_dev_t> devices;
     auto dev_names = string_split<std::string>(value, ',');
@@ -608,10 +539,6 @@ bool common_params_parse(int argc, char ** argv, common_params & params, nano_ex
                 ctx_arg.print_usage(argc, argv);
             }
             common_log_flush(common_log_main());
-            exit(0);
-        }
-        if (ctx_arg.params.completion) {
-            common_params_print_completion(ctx_arg);
             exit(0);
         }
     } catch (const std::invalid_argument & ex) {
@@ -736,14 +663,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
         [](common_params &) {
             nano_print_build_info(nano_version());
             exit(0);
-        }
-    ));
-
-    add_opt(common_arg(
-        {"--completion-bash"},
-        "print source-able bash completion script for Nano Inference",
-        [](common_params & params) {
-            params.completion = true;
         }
     ));
 
@@ -2054,21 +1973,6 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
             params.n_cache_reuse = value;
         }
     ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_CACHE_REUSE"));
-
-    add_opt(common_arg(
-        {"--slot-save-path"}, "PATH",
-        "path to save slot kv cache (default: disabled)",
-        [](common_params & params, const std::string & value) {
-            params.slot_save_path = value;
-            if (!fs_is_directory(params.slot_save_path)) {
-                throw std::invalid_argument("not a directory: " + value);
-            }
-            // if doesn't end with DIRECTORY_SEPARATOR, add it
-            if (!params.slot_save_path.empty() && params.slot_save_path[params.slot_save_path.size() - 1] != DIRECTORY_SEPARATOR) {
-                params.slot_save_path += DIRECTORY_SEPARATOR;
-            }
-        }
-    ).set_examples({NANO_EXAMPLE_SERVER}).set_env("NANO_ARG_SLOT_SAVE_PATH"));
 
     add_opt(common_arg(
         {"--jinja"},

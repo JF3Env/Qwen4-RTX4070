@@ -79,7 +79,6 @@ nano_build(test-backend-ops/main.cpp
             test-backend-ops/recurrent.cpp
             test-backend-ops/fusion.cpp
             test-backend-ops/other.cpp
-            test-backend-ops/example.cpp
             LINK ggml Threads::Threads)
 unset(NANO_TEST_NAME)
 

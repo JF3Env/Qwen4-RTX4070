@@ -650,82 +650,6 @@ bool glob_match(const std::string & pattern, const std::string & str) {
 // Filesystem utils
 //
 
-// Validate if a filename is safe to use
-// To validate a full path, split the path by the OS-specific path separator, and validate each part with this function
-bool fs_validate_filename(const std::string & filename, bool allow_subdirs) {
-    if (!filename.length()) {
-        // Empty filename invalid
-        return false;
-    }
-    if (filename.length() > 255) {
-        // Limit at common largest possible filename on Linux filesystems
-        // to avoid unnecessary further validation
-        // (On systems with smaller limits it will be caught by the OS)
-        return false;
-    }
-
-    size_t offset = 0;
-    while (offset < filename.size()) {
-        utf8_parse_result result = common_parse_utf8_codepoint(filename, offset);
-
-        if (result.status != utf8_parse_result::SUCCESS) {
-            return false;
-        }
-        uint32_t c = result.codepoint;
-
-        if ((result.bytes_consumed == 2 && c < 0x80) ||
-            (result.bytes_consumed == 3 && c < 0x800) ||
-            (result.bytes_consumed == 4 && c < 0x10000)) {
-            return false;
-        }
-
-        // Check for forbidden codepoints:
-        // - Control characters
-        // - Unicode equivalents of illegal characters
-        // - UTF-16 surrogate pairs
-        // - UTF-8 replacement character
-        // - Byte order mark (BOM)
-        // - Illegal characters: / \ : * ? " < > |
-        if (c <= 0x1F // Control characters (C0)
-            || c == 0x7F // Control characters (DEL)
-            || (c >= 0x80 && c <= 0x9F) // Control characters (C1)
-            || c == 0xFF0E // Fullwidth Full Stop (period equivalent)
-            || c == 0x2215 // Division Slash (forward slash equivalent)
-            || c == 0x2216 // Set Minus (backslash equivalent)
-            || (c >= 0xD800 && c <= 0xDFFF) // UTF-16 surrogate pairs
-            || c > 0x10FFFF // Max Unicode limit
-            || c == 0xFFFD // Replacement Character (UTF-8)
-            || c == 0xFEFF // Byte Order Mark (BOM)
-            || c == ':' || c == '*' // Illegal characters
-            || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
-            return false;
-        }
-        if (!allow_subdirs && (c == '/' || c == '\\')) {
-            // Subdirectories not allowed, reject path separators
-            return false;
-        }
-        offset += result.bytes_consumed;
-    }
-
-    // Reject any leading or trailing ' ', or any trailing '.'
-    // Unicode and other whitespace is not affected, only 0x20 space
-    if (filename.front() == ' ' || filename.back() == ' ' || filename.back() == '.') {
-        return false;
-    }
-
-    // Reject any ".." (currently stricter than necessary, it should be fine to just check for == ".." instead)
-    if (filename.find("..") != std::string::npos) {
-        return false;
-    }
-
-    // Reject "."
-    if (filename == ".") {
-        return false;
-    }
-
-    return true;
-}
-
 void fs_write_atomic(const std::filesystem::path & path, const std::string & data, bool owner_only) {
     // a random suffix gives every writer its own temporary file, across processes and containers
     std::random_device rd;
@@ -758,11 +682,6 @@ void fs_write_atomic(const std::filesystem::path & path, const std::string & dat
         std::filesystem::remove(path_tmp, ec);
         throw std::runtime_error("failed to write file: " + path.string());
     }
-}
-
-bool fs_is_directory(const std::string & path) {
-    std::filesystem::path dir(path);
-    return std::filesystem::exists(dir) && std::filesystem::is_directory(dir);
 }
 
 //
@@ -1236,9 +1155,6 @@ struct nano_model_params common_model_params_to_nano(common_params & params) {
         mparams.tensor_buft_overrides = params.tensor_buft_overrides.data();
     }
 
-    mparams.progress_callback           = params.load_progress_callback;
-    mparams.progress_callback_user_data = params.load_progress_callback_user_data;
-
     return mparams;
 }
 
@@ -1423,31 +1339,6 @@ std::string common_token_to_piece(const struct nano_vocab * vocab, nano_token to
     }
 
     return piece;
-}
-
-std::string common_detokenize(const struct nano_context * ctx, const std::vector<nano_token> & tokens, bool special) {
-    const nano_model * model = nano_get_model(ctx);
-    const nano_vocab * vocab = nano_model_get_vocab(model);
-    return common_detokenize(vocab, tokens, special);
-}
-
-std::string common_detokenize(const struct nano_vocab * vocab, const std::vector<nano_token> & tokens, bool special) {
-    std::string text;
-    text.resize(std::max(text.capacity(), tokens.size()));
-    int32_t n_chars = nano_detokenize(vocab, tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
-    if (n_chars == std::numeric_limits<int32_t>::min()) {
-        throw std::runtime_error("Detokenization failed: output text too large, detokenization result exceeds int32_t limit");
-    }
-    if (n_chars < 0) {
-        text.resize(-n_chars);
-        n_chars = nano_detokenize(vocab, tokens.data(), (int32_t)tokens.size(), &text[0], (int32_t)text.size(), false, special);
-        GGML_ASSERT(n_chars <= (int32_t)text.size());  // whitespace trimming is performed after per-token detokenization
-    }
-
-    text.resize(n_chars);
-
-    // NOTE: the original tokenizer decodes bytes after collecting the pieces.
-    return text;
 }
 
 //

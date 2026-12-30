@@ -1732,14 +1732,3 @@ int32_t nano_token_to_piece(
                         bool   special) {
     return vocab->token_to_piece(token, buf, length, lstrip, special);
 }
-
-int32_t nano_detokenize(
-    const struct nano_vocab * vocab,
-           const nano_token * tokens,
-                     int32_t   n_tokens,
-                        char * text,
-                     int32_t   text_len_max,
-                        bool   remove_special,
-                        bool   unparse_special) {
-    return vocab->detokenize(tokens, n_tokens, text, text_len_max, remove_special, unparse_special);
-}

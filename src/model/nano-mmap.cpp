@@ -233,27 +233,6 @@ struct nano_file::impl {
         }
     }
 
-    uint32_t read_u32() {
-        uint32_t ret;
-        read_raw(&ret, sizeof(ret));
-        return ret;
-    }
-
-    void write_raw(const void * ptr, size_t len) const {
-        if (len == 0) {
-            return;
-        }
-        errno = 0;
-        size_t ret = std::fwrite(ptr, len, 1, fp);
-        if (ret != 1) {
-            throw std::runtime_error(format("write error: %s", strerror(errno)));
-        }
-    }
-
-    void write_u32(uint32_t val) const {
-        write_raw(&val, sizeof(val));
-    }
-
     bool has_direct_io() const {
         return fd != -1 && alignment > 1;
     }
@@ -308,11 +287,6 @@ int nano_file::file_id() const {
 void nano_file::seek(size_t offset, int whence) const { pimpl->seek(offset, whence); }
 void nano_file::read_raw(void * ptr, size_t len) { pimpl->read_raw(ptr, len); }
 void nano_file::read_raw_unsafe(void * ptr, size_t len) { pimpl->read_raw_unsafe(ptr, len); }
-
-uint32_t nano_file::read_u32() { return pimpl->read_u32(); }
-
-void nano_file::write_raw(const void * ptr, size_t len) const { pimpl->write_raw(ptr, len); }
-void nano_file::write_u32(uint32_t val) const { pimpl->write_u32(val); }
 
 // nano_mmap
 

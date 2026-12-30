@@ -395,7 +395,6 @@ struct common_params {
 
 
     bool usage             = false; // print usage
-    bool completion        = false; // print source-able completion script
     bool special           = false; // enable special token output
 
     bool escape            = true;  // escape "\n", "\r", "\t", "\'", "\"", and "\\"
@@ -458,17 +457,7 @@ struct common_params {
     std::map<std::string, std::string> default_template_kwargs;
     bool preserve_reasoning_specified = false;
 
-    std::string slot_save_path;
-
     float slot_prompt_similarity = 0.1f;
-
-
-    // common params
-    // optional callback for model loading progress and cancellation:
-    // called with a progress value between 0.0 and 1.0.
-    // return false from callback to abort model loading or true to continue
-    nano_progress_callback load_progress_callback = NULL;
-    void *                  load_progress_callback_user_data = NULL;
 };
 
 // call once at the start of a program if it uses libcommon
@@ -591,9 +580,6 @@ bool glob_match(const std::string & pattern, const std::string & str);
 //
 // Filesystem utils
 //
-
-bool fs_validate_filename(const std::string & filename, bool allow_subdirs = false);
-bool fs_is_directory(const std::string & path);
 
 // some old libstdc++ versions don't follow symlinks here, so adding a trailing "/" fixes it: https://gcc.gnu.org/bugzilla/show_bug.cgi?id=101510
 inline bool common_create_directories(const std::filesystem::path & path, std::error_code & ec) {
@@ -817,19 +803,6 @@ std::string common_token_to_piece(
           const struct nano_vocab * vocab,
                        nano_token   token,
                        bool          special = true);
-
-// detokenizes a vector of tokens into a string
-// should work similar to Python's `tokenizer.decode`
-// optionally renders special/control tokens
-std::string common_detokenize(
-            const struct nano_context * ctx,
-        const std::vector<nano_token> & tokens,
-                                  bool   special = true);
-
-std::string common_detokenize(
-              const struct nano_vocab * vocab,
-        const std::vector<nano_token> & tokens,
-                                  bool   special = true);
 
 //
 // Embedding utils

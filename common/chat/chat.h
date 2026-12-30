@@ -147,7 +147,6 @@ enum common_chat_role {
     COMMON_CHAT_ROLE_TOOL
 };
 
-common_chat_role common_chat_role_from_string(const std::string & role);
 struct common_chat_msg_span {
     common_chat_role role = COMMON_CHAT_ROLE_UNKNOWN;
     std::size_t pos = 0;
@@ -340,9 +339,6 @@ struct common_chat_prompt {
 
     void append(const std::string & text, uint32_t mark = 0);
 
-    // replace the last occurrence of `from`, user input parts are skipped
-    void replace_last(const std::string & from, const std::string & to);
-
     // the same text with input parts that reach from one special token of the template to the next one
     // a tokenizer then reads each of them as a whole, so the text of old messages gets the tokens that the model generated
     common_chat_prompt split_at_special(const struct nano_vocab * vocab) const;
@@ -418,9 +414,6 @@ common_chat_templates_ptr common_chat_templates_init(const struct nano_model * m
                                                      const std::string &        chat_template_override,
                                                      const std::string &        bos_token_override = "",
                                                      const std::string &        eos_token_override = "");
-
-// override special tokens for testing
-std::string common_chat_templates_source(const struct common_chat_templates * tmpls, const std::string & variant = "");
 
 struct common_chat_params common_chat_templates_apply(const struct common_chat_templates *        tmpls,
                                                       const struct common_chat_templates_inputs & inputs);
@@ -527,10 +520,6 @@ common_json common_chat_tool_parameters(const common_json & function);
 
 // get template caps, useful for reporting to server /props endpoint
 common_json common_chat_templates_get_caps(const common_chat_templates * chat_templates);
-
-common_chat_prompt common_chat_template_direct_apply(
-    const common_chat_template & tmpl,
-    const autoparser::generation_params & inputs);
 
 std::string common_chat_template_generation_prompt(
     const common_chat_template &          tmpl,

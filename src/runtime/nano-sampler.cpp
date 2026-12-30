@@ -4333,20 +4333,3 @@ uint32_t nano_sampler_get_seed(const struct nano_sampler * smpl) {
     return NANO_DEFAULT_SEED;
 }
 
-// perf
-
-struct nano_perf_sampler_data nano_perf_sampler(const struct nano_sampler * chain) {
-    struct nano_perf_sampler_data data = {};
-
-    if (chain == nullptr || chain->iface != &nano_sampler_chain_i) {
-        GGML_ABORT("%s: invalid sampler passed - requires a sampler created with nano_sampler_chain_init()\n", __func__);
-    }
-
-    const auto * ctx = (const struct nano_sampler_chain *) chain->ctx;
-
-    data.t_sample_ms = 1e-3 * ctx->t_sample_us;
-    data.n_sample    = std::max(0, ctx->n_sample);
-
-    return data;
-}
-

@@ -231,16 +231,6 @@ tagged_peg_parser build_tagged_peg_parser(
     return { builder.build() };
 }
 
-common_peg_parser common_chat_peg_builder::tag_with_safe_content(const std::string &       tag_name,
-                                                                 const std::string &       marker,
-                                                                 const common_peg_parser & p) {
-    if (marker.empty()) {
-        return zero_or_more(choice({ p, rule(tag_name, content(any())) }));
-    }
-    auto content_chunk = rule(tag_name, content(negate(literal(marker)) + any() + until(marker)));
-    return zero_or_more(choice({ p, content_chunk }));
-}
-
 common_peg_parser common_chat_peg_builder::permute(const std::string &                    rule_prefix,
                                                    const std::vector<common_peg_parser> & parsers) {
     if (parsers.empty()) {
@@ -787,32 +777,6 @@ common_peg_parser common_chat_peg_builder::prefix(const std::string & s, const s
         return literal(s);
     }
     return literal(s.substr(0, s.find(delimiter)));
-}
-
-common_peg_parser common_chat_peg_builder::optspace(const std::string & tag) {
-    auto parser = eps();
-    size_t end_of_prefix_space = tag.size();
-    size_t start_of_suffix_space = tag.size();
-    for (size_t i = 0; i < tag.size(); i++) {
-        if (!std::isspace(tag[i])) {
-            end_of_prefix_space = i;
-            break;
-        }
-    }
-    for (size_t i = tag.size(); i > 0; i--) {
-        if (!std::isspace(tag[i - 1])) {
-            start_of_suffix_space = i;
-            break;
-        }
-    }
-    for (size_t i = 0; i < end_of_prefix_space; i++) {
-        parser += optional(literal(std::string(1, tag[i])));
-    }
-    parser += literal(tag.substr(end_of_prefix_space, start_of_suffix_space - end_of_prefix_space));
-    for (size_t i = start_of_suffix_space; i < tag.size(); i++) {
-        parser += optional(literal(std::string(1, tag[i])));
-    }
-    return parser;
 }
 
 common_peg_parser common_chat_peg_builder::standard_json_tools(

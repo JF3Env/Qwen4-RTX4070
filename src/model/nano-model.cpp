@@ -1663,10 +1663,6 @@ int32_t nano_model_n_embd(const nano_model * model) {
     return model->hparams.n_embd;
 }
 
-int32_t nano_model_n_embd_nextn(const nano_model * model) {
-    return model->hparams.n_embd_nextn();
-}
-
 int32_t nano_model_n_layer(const nano_model * model) {
     return model->hparams.n_layer();
 }

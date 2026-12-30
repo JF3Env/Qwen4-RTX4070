@@ -23,16 +23,6 @@
 
 #define NANO_TOKEN_NULL -1
 
-#define NANO_FILE_MAGIC_GGLA 0x67676c61u // 'ggla'
-#define NANO_FILE_MAGIC_GGSN 0x6767736eu // 'ggsn'
-#define NANO_FILE_MAGIC_GGSQ 0x67677371u // 'ggsq'
-
-#define NANO_SESSION_MAGIC   NANO_FILE_MAGIC_GGSN
-#define NANO_SESSION_VERSION 11
-
-#define NANO_STATE_SEQ_MAGIC   NANO_FILE_MAGIC_GGSQ
-#define NANO_STATE_SEQ_VERSION 4
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -511,7 +501,6 @@ extern "C" {
 
     NANO_API int32_t nano_model_n_ctx_train  (const struct nano_model * model);
     NANO_API int32_t nano_model_n_embd       (const struct nano_model * model);
-    NANO_API int32_t nano_model_n_embd_nextn (const struct nano_model * model);
     NANO_API int32_t nano_model_n_layer      (const struct nano_model * model);
     NANO_API int32_t nano_model_n_layer_swa  (const struct nano_model * model);
     NANO_API int32_t nano_model_n_swa        (const struct nano_model * model);
@@ -647,30 +636,6 @@ extern "C" {
     // Returns the *actual* size in bytes of the state
     // (logits, embedding and memory)
     // Only use when saving the state, not when restoring it, otherwise the size may be too small.
-    // Destination needs to have allocated enough memory.
-    // Returns the number of bytes copied
-    // Returns the number of bytes read
-
-    // Get the exact size needed to copy the state of a single sequence
-    // Returns:
-    //  - Positive: Ok
-    //  - Zero: Failed to load
-    NANO_API size_t nano_state_seq_save_file(
-            struct nano_context * ctx,
-                      const char * filepath,
-                    nano_seq_id   seq_id,
-               const nano_token * tokens,
-                          size_t   n_token_count);
-
-    // If tokens_out is NULL, only the token count is reported through n_token_count_out and no state is loaded
-    NANO_API size_t nano_state_seq_load_file(
-            struct nano_context * ctx,
-                      const char * filepath,
-                    nano_seq_id   dest_seq_id,
-                     nano_token * tokens_out,
-                          size_t   n_token_capacity,
-                          size_t * n_token_count_out);
-
 #define NANO_STATE_SEQ_FLAGS_NONE 0
 
 // for backwards-compat
@@ -931,7 +896,6 @@ extern "C" {
     // These are needed to map probability/logit indices to vocab token ids.
     // Returns NULL if no candidates were sampled.
     NANO_API nano_token * nano_get_sampled_candidates_ith      (struct nano_context * ctx, int32_t i);
-    NANO_API uint32_t      nano_get_sampled_candidates_count_ith(struct nano_context * ctx, int32_t i);
 
     //
     // Vocab
@@ -986,22 +950,6 @@ extern "C" {
                                int32_t   length,
                                int32_t   lstrip,
                                   bool   special);
-
-    /// @details Convert the provided tokens into text (inverse of nano_tokenize()).
-    /// @param text The char pointer must be large enough to hold the resulting text.
-    /// @return Returns the number of chars/bytes on success, no more than text_len_max.
-    /// @return Returns a negative number on failure - the number of chars/bytes that would have been returned.
-    /// @return Returns INT32_MIN on overflow (e.g., detokenization result size exceeds int32_t limit)
-    /// @param remove_special Allow to remove BOS and EOS tokens if model is configured to do so.
-    /// @param unparse_special If true, special tokens are rendered in the output.
-    NANO_API int32_t nano_detokenize(
-        const struct nano_vocab * vocab,
-               const nano_token * tokens,
-                         int32_t   n_tokens,
-                            char * text,
-                         int32_t   text_len_max,
-                            bool   remove_special,
-                            bool   unparse_special);
 
     //
     // Chat templates
@@ -1357,9 +1305,6 @@ extern "C" {
     NANO_API struct nano_perf_context_data nano_perf_context      (const struct nano_context * ctx);
     NANO_API void                           nano_perf_context_print(const struct nano_context * ctx);
     NANO_API void                           nano_perf_context_reset(      struct nano_context * ctx);
-
-    // NOTE: the following work only with samplers constructed via nano_sampler_chain_init
-    NANO_API struct nano_perf_sampler_data nano_perf_sampler      (const struct nano_sampler * chain);
 #ifdef __cplusplus
 }
 #endif
