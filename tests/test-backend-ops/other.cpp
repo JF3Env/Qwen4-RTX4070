@@ -310,10 +310,9 @@ struct test_get_rows : public test_case {
 
 };
 
-// GGML_OP_GET_ROWS on a weight also used by GGML_OP_MUL_MAT (tied embeddings)
-// that the preceding mul_mat may have put in the SYCL reorder layout. The
-// mul_mat runs first, so a backend that changes the weight layout in place
-// must still return the right rows from get_rows.
+// GGML_OP_GET_ROWS on a weight also used by GGML_OP_MUL_MAT (tied embeddings).
+// The mul_mat runs first, so any in-place weight layout change must still
+// return the right rows from get_rows.
 struct test_get_rows_after_mul_mat : public test_case {
     const ggml_type type;
     const int n; // cols
@@ -464,15 +463,6 @@ struct test_set_rows : public test_case {
 
     // See dicussion here: upstream PR #23760
     double max_nmse_err(ggml_backend_t backend) override {
-        ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
-        if (type_dst == GGML_TYPE_Q8_0) {
-            if (strcmp(ggml_backend_reg_name(reg), "WebGPU") == 0) {
-                return std::max(test_case::max_nmse_err(backend), 2e-7);
-            }
-            if (strcmp(ggml_backend_reg_name(reg), "HTP") == 0) {
-                return std::max(test_case::max_nmse_err(backend), 5e-6);
-            }
-        }
         return test_case::max_nmse_err(backend);
     }
 };
@@ -2749,10 +2739,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
         }
     }
 
-    // sycl backend will limit task global_range < MAX_INT
-    // test cases for 2D im2col with large input W and H (occurs in stable-diffusion)
-    // however these cases need to alloc more memory which may fail in some devices (Intel Arc770, etc.)
-    // these cases are verified (pass) in Intel(R) Data Center GPU Max 1100 (sycl backend) and NV A30 (cuda backend)
+    // Large 2D im2col cases omitted due to memory requirements.
     // test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F16, {1024, 1024, 256, 1}, {3, 3, 256, 1}, 1, 1, 1, 1, 1, 1, true));
     // test_cases.emplace_back(new test_im2col(GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_F32, {1024, 1024, 256, 1}, {3, 3, 256, 1}, 1, 1, 1, 1, 1, 1, true));
 
@@ -2914,7 +2901,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
             for (std::array<int64_t, 4> ne : std::initializer_list<std::array<int64_t, 4>>{ {2, 1, 1, 1}, {2, 1, 3, 5},
                 {2, 3, 5, 7}, {1, 4, 4, 1}, {1, 8, 17, 1}, {10, 10, 10, 1} }) {
                 if (use_view_slice && (type_dst == GGML_TYPE_F16 || type_dst == GGML_TYPE_BF16)) {
-                    continue; // TODO: add after WebGPU is fixed
+                    continue; // skipped view-slice F16/BF16 case
                 }
                 test_cases.emplace_back(new test_cont(type_dst, ne, use_view_slice));
             }
@@ -3038,7 +3025,7 @@ void add_eval_cases_other(std::vector<std::unique_ptr<test_case>> & test_cases) 
     }
     test_cases.emplace_back(new test_bin_bcast(ggml_add, GGML_TYPE_F32, {2, 2, 2, 2}, {17, 1, 1, 1}, 1, false, false, GGML_TYPE_COUNT, true));
 
-    // single inplace tests, especially important for WebGPU backend since kernels for inplace vs. not are different
+    // single inplace tests
     test_cases.emplace_back(new test_bin_bcast(ggml_add_inplace, GGML_TYPE_F32, {16, 5, 4, 3}, {1, 1, 1, 1}, 16));
     test_cases.emplace_back(new test_bin_bcast(ggml_mul_inplace, GGML_TYPE_F32, {16, 5, 4, 3}, {1, 1, 1, 1}, 16));
     test_cases.emplace_back(new test_bin_bcast(ggml_sub_inplace, GGML_TYPE_F32, {16, 5, 4, 3}, {1, 1, 1, 1}, 16));

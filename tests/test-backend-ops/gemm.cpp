@@ -6,9 +6,7 @@
 #include <utility>
 
 
-// The persistent SYCL weight reorder installs on the first small-batch mul_mat; a
-// later >8-column mul_mat on the same weight goes through the fused-dequant GEMM /
-// conversion routes, which must decode the reordered layout (regression test for the
+// Repeated small-batch then >8-column mul_mat on the same weight (regression test for
 // #29107 crash: the plain fused-dequant GEMM decoded standard layout unconditionally).
 struct test_mul_mat_reorder_then_big_batch : public test_case {
     // lives in gemm.cpp, also when its output op belongs to another group
@@ -70,7 +68,7 @@ struct test_mul_mat : public test_case {
     const int64_t m_v; // rows of a in memory, the batches of a are strided for m_v > m, no view for m_v == 0
     const int64_t pad; // bytes after the m_v rows of each batch of a, so nb[2] of a is not a multiple of nb[1]
     const size_t offset_a; // byte offset of the a view when k_v > k or m_v > m
-    const bool weights; // a in a weights buffer (CUDA with PDL reads weights early)
+    const bool weights; // a in a weights buffer
     const int scale_gran; // weight scale granularity: 0=default, 1=per-tensor, 2=per-output-channel
     const bool scale_view;
 
@@ -87,13 +85,7 @@ struct test_mul_mat : public test_case {
     }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        // for blackwell we quantize activations to mxfp4 instead of q8_1 so we add higher tolerance
-        if ((type_a == GGML_TYPE_MXFP4 || type_a == GGML_TYPE_NVFP4) &&
-                !graph_mul_mat_hi_prec_act(gf, GGML_OP_MUL_MAT) &&
-                backend_has_feature(backend, "BLACKWELL_NATIVE_FP4")) {
-            return 2e-2;
-        }
-        // src1 may be converted to FP8 (cuBLASLt above 8 columns, Vulkan fp8 matmul at any n)
+        // src1 may be converted to FP8 on backends with native FP8
         if (type_a == GGML_TYPE_F8_E4M3 && backend_has_feature(backend, "NATIVE_FP8")) {
             return 5e-3;
         }
@@ -526,13 +518,7 @@ struct test_mul_mat_id : public test_case {
     }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        // for blackwell we quantize activations to mxfp4 instead of q8_1 so we add higher tolerance
-        if ((type_a == GGML_TYPE_MXFP4 || type_a == GGML_TYPE_NVFP4) &&
-                !graph_mul_mat_hi_prec_act(gf, GGML_OP_MUL_MAT_ID) &&
-                backend_has_feature(backend, "BLACKWELL_NATIVE_FP4")) {
-            return 2e-2;
-        }
-        // src1 may be converted to FP8 (cuBLASLt above 8 columns, Vulkan fp8 matmul at any n)
+        // src1 may be converted to FP8 on backends with native FP8
         if (type_a == GGML_TYPE_F8_E4M3 && backend_has_feature(backend, "NATIVE_FP8")) {
             return 5e-3;
         }
@@ -892,7 +878,7 @@ struct test_mul_mat_rows_scaled : public test_mul_mat_src1_q4 {
     }
 };
 
-// mul_mat with the default src1 precision and at most 8 columns: CUDA keeps 8-bit src1 there (MMVQ or few-row MMQ W4A8), so the W4A8 tolerance applies also on Blackwell.
+// mul_mat with the default src1 precision and at most 8 columns: CUDA keeps 8-bit src1 there (MMVQ or few-row MMQ W4A8).
 // Checks that the default does not switch to 4-bit src1.
 struct test_mul_mat_8bit_default : public test_mul_mat {
     using test_mul_mat::test_mul_mat;
@@ -1177,9 +1163,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         }
     }
 
-    // The SYCL backend picks between one and two output rows per subgroup by row count when there
-    // are two destination columns (Q4_K_MMVQ_ROW_PAIR_MIN_NROWS in ggml-sycl/mmvq.cpp). Cover both
-    // sides of that boundary, including an odd row count above it for the row-pair tail.
+    // Cover both sides of the two-column row-count boundary, including an odd row count.
     for (int64_t m : {6271, 6272, 6273}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K, GGML_TYPE_F32, m, 2, 1024, { 1, 1 }, { 1, 1 }));
     }
@@ -1218,7 +1202,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     for (int n : {1, 2}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F8_E4M3, GGML_TYPE_F32, 2, n, 64, {1, 1}, {1, 1}, {0, 1, 2, 3}, 66, 1, false, 0, 0, 1));
     }
-    // Native FP8 cuBLASLt requires 16-byte alignment, including each batch pointer.
+    // Native FP8 requires 16-byte alignment, including each batch pointer.
     for (size_t offset_a : {1, 2, 4, 16}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F8_E4M3, GGML_TYPE_F32, 16, 16, 64, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 17, 0, offset_a));
     }
@@ -1257,7 +1241,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
             test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F32, m, 33, k, {2, 3}, {2, 1}));
         }
     }
-    // K up to 8 and M up to 16, and 9 and 17, just past the Vulkan small-K limits
+    // small-K shapes (K up to 9, M up to 17)
     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_F8_E4M3}) {
         for (int64_t k : {1, 3, 4, 7, 8, 9}) {
             for (int64_t m : {1, 3, 16, 17}) {
@@ -1283,7 +1267,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32, GGML_TYPE_F32, 32, 509, 2112, {1, 1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, 32, 509, 2112, {1, 1}, {1, 1}));
 
-    // SYCL dense FP32 kernel: a thread takes 256 to 2048 inputs, up to 32 threads share a row
+    // dense FP32 small-batch kernel shapes
     for (ggml_type type_a : {GGML_TYPE_F32, GGML_TYPE_F16, GGML_TYPE_BF16, GGML_TYPE_Q8_0}) {
         for (int64_t n : {1, 2, 3, 4, 5, 6, 7, 8}) {
             for (auto [m, k] : std::vector<std::pair<int64_t, int64_t>>{{1024, 2048}, {2048, 2048}, {260, 8192}}) {
@@ -1347,12 +1331,12 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32, 16, 4, true,   72, 13, 2048));
         test_cases.emplace_back(new test_mul_mat_id(type_a, GGML_TYPE_F32,  4, 2, false, 202, 24,  512));
     }
-    // MXFP4 3 column groups (17-24 columns) and BF16 src1 with few-row MMQ (on Blackwell W4A8 exercises ncg=3)
+    // MXFP4 3 column groups (17-24 columns) and BF16 src1 with few-row MMQ
     test_cases.emplace_back(new test_mul_mat_w4a8(GGML_TYPE_MXFP4, GGML_TYPE_F32,  1000, 21, 4608));
     test_cases.emplace_back(new test_mul_mat_w4a8(GGML_TYPE_MXFP4, GGML_TYPE_BF16, 1000, 13, 2304));
     test_cases.emplace_back(new test_mul_mat     (GGML_TYPE_MXFP4, GGML_TYPE_F32,    64, 13, 4608, {3, 2}, {2, 2}));
     test_cases.emplace_back(new test_mul_mat_id  (GGML_TYPE_MXFP4, GGML_TYPE_BF16,   16,  4, true, 72, 13, 2048));
-    // Metal k-quant expert mat-vec: 4 rows a simdgroup, and two row groups a simdgroup for q5_K rows of 512 inputs; partial row groups (202 rows)
+    // k-quant expert mat-vec shapes, including partial row groups (202 rows)
     for (ggml_type type_a : {GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_IQ4_XS}) {
         for (int64_t k : {512, 1024, 2048}) {
             for (int n : {1, 3, 8}) {
@@ -1377,8 +1361,8 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     // CUDA few-row MMQ for MUL_MAT_ID: strided experts, more than 32 experts
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32,  16, 4, true,  72, 13, 2048, 80));
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_Q4_K, GGML_TYPE_F32, 128, 8, false, 72, 16, 2048));
-    // CUDA few-row MMQ for NVFP4 (also in the loop above): 8-bit src1 (by default and with GGML_PREC_Q8) from 7 tokens (DGX Spark: 9),
-    // 4-bit src1 only with GGML_PREC_Q4, from 6 tokens (DGX Spark: 8), K = 8 units and not a multiple of 256
+    // CUDA few-row MMQ for NVFP4 (also in the loop above): 8-bit src1 (by default and with GGML_PREC_Q8) from 7 tokens,
+    // 4-bit src1 only with GGML_PREC_Q4, from 6 tokens, K = 8 units and not a multiple of 256
     for (int64_t n : {7, 8, 9, 21, 24}) {
         test_cases.emplace_back(new test_mul_mat_w4a8(GGML_TYPE_NVFP4, GGML_TYPE_F32, 1000, n, 4608));
         if (n <= 8) {
@@ -1396,7 +1380,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     test_cases.emplace_back(new test_mul_mat_w4a8(GGML_TYPE_NVFP4, GGML_TYPE_F32,   64, 13, 4608, {3, 2}, {2, 2}));
     // 4-bit src1 with broadcast: src1 rows of different magnitudes, so a wrong row, channel or sample of the src1 scales changes the result
     test_cases.emplace_back(new test_mul_mat_rows_scaled(GGML_TYPE_NVFP4, GGML_TYPE_F32, 63, 13, 4608, {3, 2}, {2, 2}));
-    // 8-bit and 4-bit src1 with the weights in a WEIGHTS buffer (with PDL the kernel reads them before the wait)
+    // 8-bit and 4-bit src1 with the weights in a WEIGHTS buffer
     test_cases.emplace_back(new test_mul_mat        (GGML_TYPE_NVFP4, GGML_TYPE_F32, 6170, 13, 4608, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, true));
     test_cases.emplace_back(new test_mul_mat_src1_q4(GGML_TYPE_NVFP4, GGML_TYPE_F32, 6170, 13, 4608, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, true));
     // 4-bit and 8-bit src1 with padded and permuted rows of src0 and src1
@@ -1416,7 +1400,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_mul_mat        (GGML_TYPE_NVFP4, GGML_TYPE_F32, 1000, 13, 4608, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, false, scale_gran, true));
         test_cases.emplace_back(new test_mul_mat_src1_q4(GGML_TYPE_NVFP4, GGML_TYPE_F32, 1000, 13, 4608, {1, 1}, {1, 1}, {0, 1, 2, 3}, 0, 1, false, 0, 0, 0, false, scale_gran, true));
     }
-    // CUDA few-row MMQ for F8_E4M3 with F16 src1 (Blackwell): 2-24 columns, 1-3 column groups, partial row tiles, K = 18 units (uneven over the warps) and K = 9 units (odd, one unit per ring stage)
+    // CUDA few-row MMQ for F8_E4M3 with F16 src1: 2-24 columns, 1-3 column groups, partial row tiles, K = 18 units and K = 9 units
     for (int64_t n : {2, 3, 5, 8, 9, 13, 16, 17, 21, 24}) {
         test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F8_E4M3, GGML_TYPE_F32, 1000, n, 4608, {1, 1}, {1, 1}));
     }
@@ -1565,10 +1549,10 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16,   GGML_TYPE_BF16, 256,  1, 4096, {1, 1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_BF16,  GGML_TYPE_BF16, 256,  1, 4096, {1, 1}, {1, 1}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F32,   GGML_TYPE_BF16,   1, 16, 2048, {1, 1}, {1, 1}));
-    // FP8 weights with more tokens than MMVF takes: src1 quantized to FP8 for cuBLASLt
+    // FP8 weights with more tokens than MMVF takes
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F8_E4M3, GGML_TYPE_BF16, 16, 16, 64, {1, 1}, {1, 1}));
     // BF16 src1 as a permuted view (rows 4*k values apart, channels k apart): MMVQ, few-row MMQ, MMQ with the Q8_1 and the FP4 src1,
-    // FP8 on cuBLASLt, MMVF for BF16 and FP8 weights
+    // FP8 and BF16 weights on MMVF/cuBLAS
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K,     GGML_TYPE_BF16, 16,  3,  256, {1, 1}, {4, 2}, {0, 2, 1, 3}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K,     GGML_TYPE_BF16, 64, 13, 4608, {1, 1}, {4, 2}, {0, 2, 1, 3}));
     test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q4_K,     GGML_TYPE_BF16, 16, 64,  256, {1, 1}, {4, 2}, {0, 2, 1, 3}));
@@ -1607,7 +1591,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_NVFP4, GGML_TYPE_BF16, 256, 64, 4096));
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_NVFP4, GGML_TYPE_BF16, 256, 16, 4096));
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_F8_E4M3, GGML_TYPE_BF16, 256, 16, 4096));
-    // BF16 result: cuBLAS with BF16 compute (single, strided batched, broadcast batched), with F16 and F32 compute (FP8 cuBLASLt: the weight-scale case below)
+    // BF16 result: cuBLAS with BF16 compute (single, strided batched, broadcast batched), with F16 and F32 compute
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_BF16,  GGML_TYPE_F32,  256, 64, 1024));
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_BF16,  GGML_TYPE_F32,   64, 32,  256, {2, 3}));
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_BF16,  GGML_TYPE_F32,   64, 32,  256, {2, 1}, {2, 1}));
@@ -1615,7 +1599,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_F32,   GGML_TYPE_F32,  256, 64, 1024));
     // BF16 result of a Hadamard-hinted MUL_MAT: the FWHT writes only F32, so the general path runs
     test_cases.emplace_back(new test_mul_mat_hadamard(GGML_TYPE_F32, GGML_TYPE_F32, 128, 4, 128, {1, 1}, {1, 1}, GGML_TYPE_BF16));
-    // BF16 result of MUL_MAT_ID: MMVQ (1 token, and 4 tokens except on DGX Spark), few-row MMQ, MMQ, MMVF (BF16 experts), MMF and the fallback that sorts src1 by expert
+    // BF16 result of MUL_MAT_ID: MMVQ (1 and 4 tokens), few-row MMQ, MMQ, MMVF (BF16 experts), MMF and the fallback that sorts src1 by expert
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_Q4_K, GGML_TYPE_BF16,  8, 2, false, 256,  1, 1024));
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_Q4_K, GGML_TYPE_BF16,  8, 2, false, 256,  4, 1024));
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_Q4_K, GGML_TYPE_BF16, 16, 4, false,  72, 13, 2048));
@@ -1623,12 +1607,12 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_BF16, GGML_TYPE_BF16,  8, 2, false, 256,  4, 1024));
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_F16,  GGML_TYPE_F32,   8, 2, false, 256, 32, 1024));
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_F16,  GGML_TYPE_BF16,  8, 2, false, 256, 32, 1024));
-    // BF16 result of MUL_MAT_ID with skipped slots (id -1), zeroed by MMVQ (1 token, and 4 tokens except on DGX Spark), few-row MMQ and MMQ
+    // BF16 result of MUL_MAT_ID with skipped slots (id -1), zeroed by MMVQ (1 and 4 tokens), few-row MMQ and MMQ
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_Q4_K, GGML_TYPE_BF16,  8, 2, false, 256,  1, 1024, 0, GGML_TYPE_COUNT, true));
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_Q4_K, GGML_TYPE_BF16,  8, 2, false, 256,  4, 1024, 0, GGML_TYPE_COUNT, true));
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_Q4_K, GGML_TYPE_BF16, 16, 4, false,  72, 13, 2048, 0, GGML_TYPE_COUNT, true));
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_Q4_K, GGML_TYPE_BF16,  8, 2, false, 256, 32, 1024, 0, GGML_TYPE_COUNT, true));
-    // BF16 result with a weight scale: per-expert NVFP4 scale applied by MMQ, per-tensor scale applied by cuBLAS as alpha (BF16 weights); on routes that do not apply it (FP8 per channel on MMVF and cuBLASLt, per expert on MMVF, per channel and expert in the fallback) the BF16 result is scaled afterwards
+    // BF16 result with a weight scale: per-expert NVFP4 scale applied by MMQ, per-tensor scale applied by cuBLAS as alpha (BF16 weights); on routes that do not apply it, the BF16 result is scaled afterwards
     test_cases.emplace_back(new test_mul_mat_id_compute_type(GGML_TYPE_BF16, GGML_TYPE_NVFP4,   GGML_TYPE_BF16, 8, 2, false, 256, 32, 1024));
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_BF16,    GGML_TYPE_F32,  256, 64, 1024, {1, 1}, {1, 1}, 1));
     test_cases.emplace_back(new test_mul_mat_compute_type(GGML_TYPE_BF16, GGML_TYPE_F8_E4M3, GGML_TYPE_BF16, 256,  4, 1024, {1, 1}, {1, 1}, 2));
@@ -1786,9 +1770,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_mul_mat_reused_weight(type, 768, 65));
     }
 
-    // These reach the dense ESIMD GEMM with the default thresholds in a GGML_SYCL_F16 build: 2048 rows split K into
-    // ranges, 2064 rows use 16-row tiles, 8192 rows keep the whole K per thread, and the reused-weight products have
-    // more columns than the XMX mat-vec takes (80).
+    // Dense GEMM threshold shapes: 2048/2064/8192 rows and reused-weight products (> 80 columns).
     for (ggml_type type : { GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K, GGML_TYPE_Q8_0,
                             GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_XS }) {
         for (int n : {17, 127}) {
@@ -1846,10 +1828,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         }
     }
 
-    // sycl backend will limit task global_range < MAX_INT
-    // test case for f16-type-convert-to-fp32 kernel with large k under fp32 compute dtype (occurs in stable-diffusion)
-    // however this case needs to alloc more memory which may fail in some devices (Intel Arc770, etc.)
-    // this case is verified (pass) in Intel(R) Data Center GPU Max 1100 (sycl backend) and NV A30 (cuda backend)
+    // Large f16-to-fp32 convert test case omitted due to memory requirements.
     // test_cases.emplace_back(new test_mul_mat(GGML_TYPE_F16, GGML_TYPE_F16, 512, 262144, 9216, {1, 1}, {1, 1}));
 
     // test large experts*tokens
@@ -1885,7 +1864,7 @@ void add_eval_cases_gemm(std::vector<std::unique_ptr<test_case>> & test_cases) {
         test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_F32, GGML_TYPE_F32, 4, 2, false, 32, n, 1));
     }
 
-    // gpt-oss issue with Vulkan mmq_id
+    // MXFP4 mmq_id regression case
     test_cases.emplace_back(new test_mul_mat_id(GGML_TYPE_MXFP4, GGML_TYPE_F32, 32, 2, false, 2880, 32, 2880));
     // more than 256 experts (hoisted row-id path): 512 as in Qwen3.8-Flash-Next,
     // and 1024 at the NANO_MAX_EXPERTS limit

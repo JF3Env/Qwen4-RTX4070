@@ -434,8 +434,8 @@ public:
 //
 
 struct common_log * common_log_main() {
-    // We intentionally leak (i.e. do not delete) the logger singleton because
-    // common_log destructor called at DLL teardown phase will cause hanging on Windows.
+    // We intentionally leak (i.e. do not delete) the logger singleton to avoid
+    // destructor ordering issues at teardown phase.
     // OS will release resources anyway so it should not be a significant issue,
     // though this design may cause logs to be lost if not flushed before the program exits.
     // Refer to upstream issue #22142 for details.

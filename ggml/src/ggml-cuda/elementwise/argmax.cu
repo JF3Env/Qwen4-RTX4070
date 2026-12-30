@@ -26,7 +26,7 @@
 //     bpr=12 (96 blocks, 0 spills): L2 warm 9.16 us (4.70x vs base, 1.02x vs P1) | Cold VRAM 20.39 us (3.52x vs base, 1.02x vs P1)
 //     bpr=24 (192 blocks, 0 spills): L2 warm 9.03 us (4.77x vs base, 1.05x vs P1) | Cold VRAM 20.37 us (3.52x vs base, 1.02x vs P1)
 // ============================================================================
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
 static __device__ __forceinline__ float4 argmax_ldg_f4_ptx(const float * ptr) {
     float4 v;
     asm("ld.global.nc.v4.f32 {%0, %1, %2, %3}, [%4];"
@@ -55,7 +55,7 @@ static __device__ __forceinline__ uint64_t argmax_shfl_bfly_u64_ptx(uint64_t v, 
 static __global__ __launch_bounds__(256, 6) void argmax_f32_split_stage1_ptx(
         const float * __restrict__ x, uint64_t * __restrict__ part,
         const int32_t ncols, const int64_t s01, const int32_t bpr) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
     const int64_t row = blockIdx.x / bpr;
     const int32_t rb  = blockIdx.x % bpr;
     const int32_t tid = threadIdx.x;
@@ -126,7 +126,7 @@ static __global__ __launch_bounds__(256, 6) void argmax_f32_split_stage1_ptx(
 
 static __global__ void argmax_f32_split_stage2_ptx(
         const uint64_t * __restrict__ part, int32_t * __restrict__ dst, const int32_t bpr) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
     const int64_t row = blockIdx.x;
     const int     lane = threadIdx.x;
     uint64_t best = 0ULL;
@@ -232,7 +232,7 @@ void ggml_cuda_argmax(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     const int64_t s01 = src0->nb[1] / sizeof(float);
     const auto & dev  = ggml_cuda_info().devices[ggml_cuda_get_device()];
 
-    if (s00 == 1 && ne00 >= 8192 && nrows > 0 && nrows <= 64 && dev.cc >= 800 && dev.warp_size == 32) {
+    if (s00 == 1 && ne00 >= 8192 && nrows > 0 && nrows <= 64) {
         const int32_t target_blocks = std::max(dev.nsm * 4, 192);
         const int32_t max_bpr       = std::max<int32_t>(1, std::min<int32_t>(32, (int32_t) (ne00 / 2048)));
         const int32_t bpr           = std::min<int32_t>(max_bpr, std::max<int32_t>(2, (int32_t) ((target_blocks + nrows - 1) / nrows)));

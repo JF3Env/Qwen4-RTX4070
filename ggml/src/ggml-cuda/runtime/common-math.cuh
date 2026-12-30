@@ -45,7 +45,7 @@ static __device__ __forceinline__ void ggml_cuda_mad(half2 & acc, const half2 v,
     acc += v*u;
 }
 
-// Aligned memory transfers of 8/16 bytes can be faster than 2 transfers with 4 bytes, especially on AMD.
+// Aligned memory transfers of 8/16 bytes can be faster than 2 transfers with 4 bytes.
 // Important: do not use this function if dst and src both point at registers.
 //     Due to the strict aliasing rule the compiler can do incorrect optimizations if src and dst have different types.
 //     The function is intended for copies between registers and SRAM/VRAM to make the compiler emit the right instructions.

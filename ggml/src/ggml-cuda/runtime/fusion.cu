@@ -4046,7 +4046,7 @@ void ggml_cuda_convert_add_scratch(ggml_cgraph * cgraph, ggml_backend_graph_opti
     }
 }
 
-// the reorder looks for group members in the MMVQ_GROUP_LOOKAHEAD - 1 nodes after the head (like NUM_TO_CHECK in the Vulkan reorder); the farthest member seen so far is 65 nodes away
+// the reorder looks for group members in the MMVQ_GROUP_LOOKAHEAD - 1 nodes after the head; the farthest member seen so far is 65 nodes away
 static constexpr int MMVQ_GROUP_LOOKAHEAD = 80;
 
 bool ggml_cuda_fusion_reorder_mul_mat_vec_q(ggml_cgraph * cgraph) {

@@ -1,9 +1,9 @@
 # Bibliography and scientific model registry
 
-This index lists the entries behind two optimization efforts in this repository: the CUDA backend on an RTX 4070 (`AD104`, `sm_89`) and the SYCL backend on an Intel Arc Pro B70 (`BMG-G31`, Xe2). A row says what an entry is about and what kind of evidence it holds. It does not say whether an idea works. That is in [bibliography/STATUS.md](bibliography/STATUS.md), the only place that keeps the state of an idea. The recipe that came out of the work is in [PLAYBOOK.md](PLAYBOOK.md), and the rules for entries are in [bibliography/README.md](bibliography/README.md).
+This index lists the entries behind the CUDA backend optimization effort in this repository on an RTX 4070 (`AD104`, `sm_89`). A row says what an entry is about and what kind of evidence it holds. It does not say whether an idea works. The rules for entries are in [bibliography/README.md](bibliography/README.md).
 
 Scope:
-- `cuda`, `sycl`: kernels and runtime of one backend. A number in such an entry holds for that card only.
+- `cuda`: kernels and runtime of the CUDA backend. A number in such an entry holds for the RTX 4070 only.
 - `spec`, `model`, `quant`, `kv`, `method`: speculative decoding, model architecture, weight formats, KV cache, and measuring or analysis methods. They hold for more than one backend.
 - `+` after the scope: the entry also has sections on chip, package or power physics. No code here uses them.
 - `off`: the entry is mostly outside the scope of this project. It stays because ids are never reused.
@@ -11,7 +11,7 @@ Scope:
 Evidence, as stated by the entry itself (the full tag names and rules are in [bibliography/README.md](bibliography/README.md)):
 - `ref`: published work or a vendor manual that was cited but not opened. `web`: the cited page was opened and its title and identifier match.
 - `code`: read in the source. `derived`: calculated. `assumed`: a guess that fits the tested models.
-- `measured`: a number taken on this machine. For the B70 this often means a single run or only compiler output, so look in STATUS.md before you rely on it.
+- `measured`: a number taken on this machine.
 
 Note: only for entries that were checked again. An empty note does not mean that the entry was confirmed.
 
@@ -58,7 +58,7 @@ Entry `BIB-033` collects numerical verification methods (certified pruning, exac
 
 ## Candidate techniques ranked for this machine
 
-This list is a log of proposals and keeps their ids. The gains in it are estimates unless a measurement is named, and later results have overtaken parts of it. [bibliography/STATUS.md](bibliography/STATUS.md) says what was implemented, measured or refuted.
+This list is a log of proposals and keeps their ids. The gains in it are estimates unless a measurement is named, and later results have overtaken parts of it.
 
 The ranking orders `CANDIDATE` techniques by expected gain on the RTX 4070 for the project workloads (`Qwen3.8-27B`, `Qwen4-35B-A3B` with `-lzm off`, speculative MTP/DFlash, `UD-IQ4_XS` with PCIe-streamed experts), divided by effort and risk. Gains quoted are from the cited papers or `DERIVED` bounds, not local measurements. Lossless means the greedy SHA-256 output gate must stay exact. Each technique has a stable `CAND-NN` id. Cite it in commit messages, `DEF` entries and wave reports. When one is implemented and measured, mark it here as done with its commit and ABBA result, and move its entry's tag from `CANDIDATE` to `MEASURED_LOCAL`. If it loses, open a `DEF` entry for the negative result.
 

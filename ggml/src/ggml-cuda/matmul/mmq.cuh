@@ -565,7 +565,7 @@ static __global__ void mul_mat_q(
 
 template <ggml_type type, int J, bool fallback>
 static constexpr __device__ int mul_mat_q_stream_k_fixup_nthreads() {
-    // Ampere and newer: when nwarps divides J, all warps halve the sum[] registers and hide more memory latency.
+    // When nwarps divides J, all warps halve the sum[] registers and hide more memory latency.
     constexpr int nthreads = ggml_cuda_mmq_get_nthreads(type, J, fallback);
     constexpr int nwarps   = nthreads / ggml_cuda_get_physical_warp_size();
     return (J % nwarps == 0) ? nthreads : (nthreads / 2);
@@ -789,7 +789,7 @@ static void launch_mul_mat_q_impl(ggml_backend_cuda_context & ctx, const mmq_arg
 
     const dim3 block_nums_fixup(block_nums_stream_k.x, config.I/warp_size, 1);
 
-    // Ampere and newer use all warps when nwarps divides J, as the matmul does.
+    // Use all warps when nwarps divides J, as the matmul does.
     const bool full_nwarps_fixup = (J % nwarps == 0);
     const int nwarps_fixup = full_nwarps_fixup ? nwarps : nwarps/2;
     const dim3 block_dims_fixup(block_dims.x, nwarps_fixup, block_dims.z);

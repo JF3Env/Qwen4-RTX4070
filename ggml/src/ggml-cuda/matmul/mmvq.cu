@@ -1464,7 +1464,7 @@ static __global__ __launch_bounds__(NWARPS_K * ROWS_WARPS * 32, 2) void mul_mat_
         const int64_t sd3,
         const int     channel_ratio,
         const int     sample_ratio) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
     constexpr int N_BLK       = K / QK8_0;
     constexpr int TOTAL_WARPS = NWARPS_K * ROWS_WARPS;
     constexpr int BLK_PER_W   = N_BLK / NWARPS_K;

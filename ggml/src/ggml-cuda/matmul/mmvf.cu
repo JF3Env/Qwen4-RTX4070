@@ -239,7 +239,6 @@ static __global__ void mul_mat_vec_f(
             }
         } else if constexpr (std::is_same_v<T, nv_bfloat16>) {
             const T_y2 * y2 = (const T_y2 *) y;
-//TODO: add support for ggml_cuda_mad for hip_bfloat162
             const nv_bfloat162 * x2 = (const nv_bfloat162 *) x;
             [[maybe_unused]] const nv_bfloat162 * gate_x2 = nullptr;
             if constexpr (has_fusion) {

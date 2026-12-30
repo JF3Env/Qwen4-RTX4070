@@ -74,7 +74,7 @@ value statement::execute(context & ctx) const {
             message = oss.str();
         }
     }
-    // throw outside the catch: MSVC keeps the unwound frames on the stack while a catch block runs
+    // throw outside the catch block to unwind cleanly before rethrowing
     if (pending) {
         std::rethrow_exception(pending);
     }

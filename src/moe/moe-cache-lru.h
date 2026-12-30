@@ -867,7 +867,7 @@ struct moe_cache_pins {
         return ptrs.empty();
     }
 
-    // with -lm auto (unless --no-host), page-lock the mmap'd data of these weights in place for faster uploads, up to half of the RAM minus 4 GiB (divided among GPUs on Windows)
+    // with -lm auto (unless --no-host), page-lock the mmap'd data of these weights in place for faster uploads, up to half of the RAM minus 4 GiB
     // returns the bytes newly pinned by this call
     size_t pin(const nano_model & model, ggml_backend_reg_t reg, const std::vector<const ggml_tensor *> & weights, const std::vector<nano_model::mapping> & mappings) {
         // -lm mmap and --no-host keep the weights pageable
@@ -919,7 +919,6 @@ struct moe_cache_pins {
         }
 
         // pinned pages cannot be evicted, so pin at most half of the RAM and leave 4 GiB free
-        // on Windows WDDM, CUDA maps every registered range into each initialized GPU against the system-wide shared GPU memory limit (50-80% of RAM)
         size_t ram_free;
         size_t ram_total;
         ggml_backend_dev_memory(ggml_backend_dev_by_type(GGML_BACKEND_DEVICE_TYPE_CPU), &ram_free, &ram_total);

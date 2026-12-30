@@ -1046,7 +1046,7 @@ struct ggml_context * ggml_init(struct ggml_init_params params) {
     ggml_critical_section_start();
 
     if (is_first_call) {
-        // initialize time system (required on Windows)
+        // initialize time system
         ggml_time_init();
 
         is_first_call = false;

@@ -396,7 +396,7 @@ static __device__ __forceinline__ float topk_ordered_u32_to_float(uint32_t k) {
     return __uint_as_float(k ^ mask);
 }
 
-// One warp per row for 256-expert top-8 softmax+norm routing on Ampere and newer.
+// One warp per row for 256-expert top-8 softmax+norm routing.
 // The float keys map to order-preserving uint32, so the warp max and min use __reduce_max_sync and __reduce_min_sync.
 template <bool multi_warp>
 __launch_bounds__(multi_warp ? TOPK_MOE_ROWS_PER_BLOCK * 32 : 32, 1)

@@ -943,7 +943,8 @@ struct test_unary_scale_fusion : public test_case {
     bool run_whole_graph() override { return true; }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        if (type == GGML_TYPE_F16 || (mode_str == "lower" && is_htp_backend(backend))) {
+        GGML_UNUSED(backend);
+        if (type == GGML_TYPE_F16) {
             return 5e-5;
         }
         return 1e-6;
@@ -1292,7 +1293,8 @@ struct test_dsv4_hc_chain : public test_case {
     bool run_whole_graph() override { return true; }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        return is_htp_backend(backend) ? 5e-3 : 5e-4;
+        GGML_UNUSED(backend);
+        return 5e-4;
     }
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
@@ -1445,7 +1447,7 @@ struct test_hc_lowrank : public test_case {
     }
 };
 
-// The hyper-connection between two blocks of qwen4exp, in the order of the SYCL graph_optimize: the new residual is the sum of the last one and the block output, scaled for each stream, then a gated mean of its streams is the input of the next block.
+// The hyper-connection between two blocks of qwen4exp: the new residual is the sum of the last one and the block output, scaled for each stream, then a gated mean of its streams is the input of the next block.
 struct test_hyper_connection : public test_case {
     static constexpr int64_t N_EMBD = 2048;
     static constexpr int64_t N_HC   = 4;
@@ -2423,7 +2425,7 @@ struct test_ssm_conv_concat_fusion : public test_case {
           use_silu(use_silu), has_state_cpy(has_state_cpy) {}
 
     double max_nmse_err(ggml_backend_t backend) override {
-        return is_htp_backend(backend) ? 1e-4 : test_case::max_nmse_err(backend);
+        return test_case::max_nmse_err(backend);
     }
 
     std::vector<ggml_tensor *> fusion_test_nodes() override {
@@ -2998,10 +3000,7 @@ struct test_gated_delta_net_cache_fusion : public test_case {
     }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        if (is_htp_backend(backend) && !kda && (head_size == 64 || head_size == 128) && n_seq_tokens >= 64) {
-            return 2e-2;
-        }
-        return is_htp_backend(backend) ? 1e-4 : test_case::max_nmse_err(backend);
+        return test_case::max_nmse_err(backend);
     }
 
     test_gated_delta_net_cache_fusion(ggml_type type = GGML_TYPE_F32,
@@ -3494,7 +3493,8 @@ struct test_ffn_residual_fusion : public test_case {
     bool run_whole_graph() override { return true; }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        return is_htp_backend(backend) ? 5e-3 : 5e-4;
+        GGML_UNUSED(backend);
+        return 5e-4;
     }
 
     ggml_tensor * build_graph(ggml_context * ctx) override {
@@ -4430,13 +4430,7 @@ struct test_mul_mat_epilogue : public test_case {
     }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        // The same tolerances as MUL_MAT: src1 may be quantized to FP4 on Blackwell, or converted to FP8 on backends
-        // with native FP8.
-        if ((type_a == GGML_TYPE_MXFP4 || type_a == GGML_TYPE_NVFP4) &&
-                !graph_mul_mat_hi_prec_act(gf, GGML_OP_MUL_MAT) &&
-                backend_has_feature(backend, "BLACKWELL_NATIVE_FP4")) {
-            return 2e-2;
-        }
+        // The same tolerances as MUL_MAT: src1 may be converted to FP8 on backends with native FP8.
         if (type_a == GGML_TYPE_F8_E4M3 && backend_has_feature(backend, "NATIVE_FP8")) {
             return 5e-3;
         }
@@ -4480,7 +4474,7 @@ struct test_mul_mat_epilogue : public test_case {
         } else if (weight_scale == 2) {
             s = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, m);
         } else if (weight_scale == 3) {
-            // every other float of a [2, m] tensor (from the start, since Vulkan binds the scale unaligned)
+            // every other float of a [2, m] tensor (unaligned-start view)
             s = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2, m);
             s = ggml_view_2d(ctx, s, 1, m, s->nb[1], 0);
             s = ggml_permute(ctx, s, 1, 0, 2, 3);
@@ -4736,7 +4730,7 @@ struct test_epilogue_alias : public test_case {
             ggml_build_forward_expand(gf, y);
             out = ggml_sum_rows(ctx, x);
         } else if (mode == "empty_concat_operand") {
-            // a concat whose other part is empty (only Vulkan validation shows a wrong binding)
+            // a concat whose other part is empty
             ggml_tensor * a = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 64);
             ggml_tensor * b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 0);
             out = ggml_concat(ctx, ggml_abs(ctx, a), b, 0);
@@ -5030,11 +5024,7 @@ struct test_mul_mat_fusion : public test_case {
     }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        // 4-bit activations on Blackwell, see test_mul_mat
-        if (type == GGML_TYPE_NVFP4 && !graph_mul_mat_hi_prec_act(gf, use_id ? GGML_OP_MUL_MAT_ID : GGML_OP_MUL_MAT) &&
-                backend_has_feature(backend, "BLACKWELL_NATIVE_FP4")) {
-            return 2e-2;
-        }
+        GGML_UNUSED(backend);
         return max_nmse_err();
     }
 };
@@ -5743,7 +5733,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
             true, 16, 8, b, false, true, false));
     }
 
-    // Gate and up on the SYCL XMX kernels: rows long enough for 2D block loads, a last tile of 8 rows, and
+    // Gate and up tile cases: rows long enough for 2D block loads, a last tile of 8 rows, and
     // columns on both sides of the 8 and 16 column tiles
     for (ggml_type type : {GGML_TYPE_Q2_K, GGML_TYPE_Q3_K, GGML_TYPE_Q4_K, GGML_TYPE_Q5_K, GGML_TYPE_Q6_K,
                            GGML_TYPE_Q8_0}) {
@@ -5838,7 +5828,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     test_cases.emplace_back(new test_mul_mat_fusion_w4a8(GGML_TYPE_NVFP4, GGML_GLU_OP_SWIGLU, 150,  2560, 256, true, 16, 8, false, false, true, true));
     // K = 2048: few-row MMQ, where enabled, takes the gate and up matmuls instead of the fused MMQ path
     test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_Q4_K,   GGML_GLU_OP_SWIGLU,         9,   128, 2048, false, 1, 1, false, false, true, false, { 1, 1 }));
-    // on DGX Spark also the expert gate and up matmuls at 8 tokens, instead of the fused MMVQ path
+    // also the expert gate and up matmuls at 8 tokens
     test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_Q4_K,   GGML_GLU_OP_SWIGLU,         8,   128, 2048, true, 16, 4, true));
     // NVFP4 gate and up with weight scales at 8-24 tokens: few-row MMQ, where enabled, takes each matmul with its weight scale
     for (int64_t m : {8, 13, 24}) {
@@ -5858,7 +5848,7 @@ void add_eval_cases_fusion(std::vector<std::unique_ptr<test_case>> & test_cases)
     test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_BF16,   GGML_GLU_OP_SWIGLU,         1,    32,  256, false, 1, 1, false, false, true, false, { 1, 1 }, false, GGML_TYPE_BF16));
     test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_NVFP4,  GGML_GLU_OP_SWIGLU,       150,  6912,  256, false, 1, 1, false, false, true, true,  { 2, 3 }, false, GGML_TYPE_BF16));
     test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_NVFP4,  GGML_GLU_OP_SWIGLU,       150,  2560,  256, false, 1, 1, false, false, false, true, { 1, 1 }, false, GGML_TYPE_BF16));
-    // BF16 result: fused gate/up + GLU on MMVQ (with bias), MMVF and MMQ (NVFP4 with weight scales); NVFP4 weight scale applied by MMVQ and MMQ, FP8 one by cuBLASLt
+    // BF16 result: fused gate/up + GLU on MMVQ (with bias), MMVF and MMQ (NVFP4 with weight scales); NVFP4 weight scale applied by MMVQ and MMQ, FP8 one by cuBLAS
     test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_Q4_K,     GGML_GLU_OP_SWIGLU,   1,   32, 256, false, 1, 1, false, true,  true,  false, { 1, 1 }, false, GGML_TYPE_BF16, GGML_TYPE_BF16));
     test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_BF16,     GGML_GLU_OP_SWIGLU,   1,   32, 256, false, 1, 1, false, false, true,  false, { 1, 1 }, false, GGML_TYPE_BF16, GGML_TYPE_BF16));
     test_cases.emplace_back(new test_mul_mat_fusion(GGML_TYPE_NVFP4,    GGML_GLU_OP_SWIGLU, 150, 6912, 256, false, 1, 1, false, false, true,  true,  { 2, 3 }, false, GGML_TYPE_BF16, GGML_TYPE_BF16));

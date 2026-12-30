@@ -839,7 +839,7 @@ ggml_tensor * llm_graph_context::get_input_scale(const ggml_tensor * w) const {
 
 // with BF16 activations, these matmuls keep F32 activations: F16 and F32 weights, float experts, and weights in host memory
 // on CUDA, MMVF writes BF16 only for BF16 and FP8 weights, and MMF reads only F32 (float experts would take the slow sorted path)
-// weights in host memory can be in a CPU extra buffer (repack, AMX, KleidiAI), which supports only an F32 result
+// weights in host memory can be in a CPU extra buffer (repack), which supports only an F32 result
 static bool llm_graph_f32_act(const ggml_tensor * w, bool experts) {
     if (w == nullptr) {
         return false;
@@ -1649,7 +1649,7 @@ ggml_tensor * llm_graph_context::build_inp_embd(ggml_tensor * tok_embd, float to
         }
 
         // find the backend that runs the GET_ROWS, same rule as the scheduler
-        // note: is_host is not enough, device buffers can be host buffers too (ex: hexagon)
+        // note: is_host is not enough, device buffers can be host buffers too
         ggml_backend_t backend_tok = nullptr;
         if (tok_embd->buffer) {
             ggml_backend_buffer_type_t buft = ggml_backend_buffer_get_type(tok_embd->buffer);

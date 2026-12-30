@@ -956,7 +956,7 @@ common_params_context common_params_parser_init(common_params & params, nano_exa
 
     add_opt(common_arg(
         {"--kv-offload-dir"}, "DIR",
-        "keep the K/V of sparse attention layers in a file in DIR, mapped to host memory (errors on unsupported models; Linux and macOS only, default: off)",
+        "keep the K/V of sparse attention layers in a file in DIR, mapped to host memory (errors on unsupported models; Linux only, default: off)",
         [](common_params & params, const std::string & value) {
             params.kv_offload_dir = value;
         }

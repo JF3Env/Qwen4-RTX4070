@@ -7,7 +7,6 @@
 // TODO: add support for sizeless vector types
 #ifdef GGML_SIMD
 
-// TODO: untested on avx512
 // These are in units of GGML_F32_EPR
     static constexpr int GEMM_RM = 6;
     static constexpr int GEMM_RN = 2; // 12+2+1 = 15/16

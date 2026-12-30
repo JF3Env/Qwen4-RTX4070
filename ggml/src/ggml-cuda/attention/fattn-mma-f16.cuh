@@ -138,7 +138,7 @@ static constexpr __host__ __device__ bool ggml_cuda_fattn_mma_get_Q_in_reg(const
 }
 
 static constexpr __device__ int get_cols_per_thread() {
-    return 2; // This is specifically KQ columns, Volta only has a single VKQ column.
+    return 2; // This is specifically KQ columns.
 }
 
 static constexpr __host__ __device__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ, const int DV, const int ncols) {
@@ -336,7 +336,6 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
     constexpr bool Q_in_reg        = ggml_cuda_fattn_mma_get_Q_in_reg (DKQ, DV, ncols);
     constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages  (DKQ, DV, ncols1, ncols2, use_sparse);
 
-    // FIXME this is causing performance regressions on AMD/V100.
     constexpr bool KV_indirection = true;
 
     constexpr int DKQp = GGML_PAD(DKQ, 16);
@@ -479,7 +478,6 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
                 if (!oob_check || k0 + (threadIdx.y % np)*T_C_KQ::I + T_C_KQ::get_i(l) < k_VKQ_sup) {
-                    // Turing + Volta:
                     const int KQ_idx = l % 2;
                     KQ_max_new[KQ_idx] = fmaxf(KQ_max_new[KQ_idx], KQ_C[k0/(np*T_C_KQ::I)].x[l] + FATTN_KQ_MAX_OFFSET);
                 }
@@ -501,7 +499,6 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
                 if (!oob_check || k0 + (threadIdx.y % np)*T_C_KQ::I + T_C_KQ::get_i(l) < k_VKQ_sup) {
-                    // Turing + Volta:
                     const int KQ_idx = l % 2;
                     KQ_C[k0/(np*T_C_KQ::I)].x[l] = expf(KQ_C[k0/(np*T_C_KQ::I)].x[l] - KQ_max_new[KQ_idx]);
                     KQ_rowsum_add[KQ_idx] += KQ_C[k0/(np*T_C_KQ::I)].x[l];
@@ -510,14 +507,13 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
                 }
             }
         }
-    } else { // not Turing mma or T_B_KQ::I > 8
+    } else { // T_B_KQ::I > 8
         if (ncols2 > 1 || mask_h) {
 #pragma unroll
             for (int i00 = 0; i00 < nbatch_fa; i00 += np*T_C_KQ::J) {
                 const int i0 = i00 + (threadIdx.y % np)*T_C_KQ::J;
 
                 // The mask is stored as 16 bit half values, loading them as 32 bit half2 values is preferred in terms of speed.
-                // However, this is not possible for RDNA3 where 2 consecutive l indices are not consecutive in the mask memory layout.
 #pragma unroll
                 for (int l0 = 0; l0 < T_C_KQ::ne; l0 += 2) {
                     const int i  = (i0 + T_C_KQ::get_j(l0)) / 2;
@@ -543,7 +539,6 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
                 if (!oob_check || k0 + (threadIdx.y % np)*T_C_KQ::J + T_C_KQ::get_j(l) < static_cast<uint32_t>(k_VKQ_sup)) {
-                    // Turing + Volta:
                     const int KQ_idx = (l/2) % 2;
                     KQ_max_new[KQ_idx] = fmaxf(KQ_max_new[KQ_idx], KQ_C[(k0/(np*T_C_KQ::J))].x[l] + FATTN_KQ_MAX_OFFSET);
                 }
@@ -567,7 +562,6 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
 #pragma unroll
             for (int l = 0; l < T_C_KQ::ne; ++l) {
                 if (!oob_check || k0 + (threadIdx.y % np)*T_C_KQ::J + T_C_KQ::get_j(l) < static_cast<uint32_t>(k_VKQ_sup)) {
-                    // Turing + Volta:
                     const int KQ_idx = (l/2) % 2;
                     KQ_C[(k0/(np*T_C_KQ::J))].x[l] = expf(KQ_C[(k0/(np*T_C_KQ::J))].x[l] - KQ_max_new[KQ_idx]);
                     KQ_rowsum_add[KQ_idx] += KQ_C[(k0/(np*T_C_KQ::J))].x[l];
@@ -924,7 +918,6 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
         constexpr bool use_cp_async = true;
         constexpr bool oob_check    = false;
         constexpr int  k_VKQ_sup    = nbatch_fa;
-        // FIXME this is causing performance regressions on AMD/V100.
         constexpr bool KV_indirection = true;
         if (ncols2 > 1 || mask_h) {
             flash_attn_ext_f16_load_mask<ncols1, nwarps, nbatch_fa, use_cp_async, oob_check, use_sparse>
@@ -1401,7 +1394,7 @@ static __global__ void flash_attn_ext_f16(
         NO_DEVICE_CODE;
         return;
     }
-    // with an indexed bias only tiles of 64 columns are launched on Volta, Ampere and newer
+    // with an indexed bias only tiles of 64 columns are launched
     if (bias_indexed && ncols1*ncols2 < 64) {
         NO_DEVICE_CODE;
         return;

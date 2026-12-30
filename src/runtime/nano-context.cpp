@@ -2478,8 +2478,7 @@ int nano_context::decode(const nano_batch_ext & batch_inp) {
     if (inject_src) {
         inject_backend = inject_src->ev_layer_inp_written ? backend_from_dev(inject_src->layer_inp_dev_dev) : nullptr;
         if (inject_backend) {
-            // wait on the host: a device-side wait would stall our queue for the whole target batch,
-            // which trips the Metal command buffer timeout on long prompts
+            // wait on the host: a device-side wait would stall our queue for the whole target batch
             ggml_backend_event_synchronize(inject_src->ev_layer_inp_written.get());
         } else {
             inject_src->synchronize();

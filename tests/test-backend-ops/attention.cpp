@@ -338,7 +338,7 @@ struct test_flash_attn_ext : public test_case {
     }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        // Q and P may be converted to FP8 (Vulkan fp8 flash attention)
+        // Q and P may be converted to FP8 on backends with native FP8 flash attention
         if (type_K == GGML_TYPE_F8_E4M3 && type_V == GGML_TYPE_F8_E4M3 && backend_has_feature(backend, "NATIVE_FP8")) {
             return 5e-3;
         }
@@ -501,7 +501,7 @@ struct test_flash_attn_ext_swa : public test_flash_attn_ext {
 };
 
 // With one KV row, attention must return V for every query. Three queries exercise
-// tiled attention on RDNA3, which converts contiguous Q8_0 values to FP16.
+// tiled attention, which converts contiguous Q8_0 values to FP16.
 struct test_flash_attn_ext_q8_signed_values : public test_flash_attn_ext {
     test_flash_attn_ext_q8_signed_values()
         : test_flash_attn_ext(64, 64, 1, {1, 1}, 1, 3, false, false, 0, 0, GGML_PREC_F32,
@@ -628,7 +628,7 @@ struct test_flash_attn_ext_kv_rows : public test_case {
     }
 
     double max_nmse_err(ggml_backend_t backend) override {
-        // Q and P may be converted to FP8 (Vulkan fp8 flash attention)
+        // Q and P may be converted to FP8 on backends with native FP8 flash attention
         if (type_KV == GGML_TYPE_F8_E4M3 && backend_has_feature(backend, "NATIVE_FP8")) {
             return 5e-3;
         }
@@ -1490,8 +1490,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
         }
     }
 
-    // prefill-shaped cases with long KV (nb >= 32, kv >= 1024): covers the
-    // XMX/GEMM-accelerated SYCL FA path which only activates for these shapes.
+    // prefill-shaped cases with long KV (nb >= 32, kv >= 1024)
     for (int kv : { 1024, 2048, }) {
         for (int hs : { 64, 128, 256, }) {
             for (int nb : { 32, 64, }) {
@@ -1502,7 +1501,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
         }
     }
 
-    // A partial prefill batch with long KV fails the scalar attention check on Adreno 830.
+    // partial prefill batch with long KV
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {4, 1}, 9216, 55, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16, {0, 2, 1, 3}, false));
 
     // KV-head counts that do not divide the device count
@@ -1572,7 +1571,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
         }
     }
 
-    // Small head sizes can need fewer threads than the default scalar Vulkan workgroup.
+    // small head sizes
     for (int h : {8, 16}) {
         for (int nb : {1, 5}) {
             test_cases.emplace_back(new test_flash_attn_ext(h, h, 4, {2, 1}, 128, nb));
@@ -1820,11 +1819,11 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
         test_cases.emplace_back(new test_flash_attn_ext_bias_indexed(128, 2, 3, 768, nb, 2, 17, false, true, GGML_TYPE_F16, 10.0f));
     }
     test_cases.emplace_back(new test_flash_attn_ext_bias_indexed(128, 2, 3, 1000, 65, 2, 17, false, true, GGML_TYPE_F16, 10.0f, true));
-    // on Turing and newer GQA 12 uses MMA tiles of 8 Q heads and pads the second group, 4 queries stay on the tile kernel
+    // GQA 12 uses MMA tiles of 8 Q heads and pads the second group, 4 queries stay on the tile kernel
     for (int64_t nb : {4, 65}) {
         test_cases.emplace_back(new test_flash_attn_ext_bias_indexed(128, 1, 12, 768, nb, 2, 17));
     }
-    // at the 64 column MMA cutoff on Turing and newer: GQA 2 in groups of 2 (also with a fully masked query), GQA 3 pads 1 of 4 Q heads, GQA 12 pads the second group of 8
+    // at the 64 column MMA cutoff: GQA 2 in groups of 2 (also with a fully masked query), GQA 3 pads 1 of 4 Q heads, GQA 12 pads the second group of 8
     test_cases.emplace_back(new test_flash_attn_ext_bias_indexed(128, 2,  2, 768, 32, 2, 17));
     test_cases.emplace_back(new test_flash_attn_ext_bias_indexed(128, 2,  2, 768, 32, 2, 17, false, true, GGML_TYPE_F16, 10.0f, true));
     test_cases.emplace_back(new test_flash_attn_ext_bias_indexed( 64, 2,  3, 768, 16, 2, 17));
@@ -1879,7 +1878,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 32768, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 2048));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 32768, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q4_0, {0, 1, 2, 3}, true, false, 2048));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 32768, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E4M3, {0, 1, 2, 3}, true, false, 2048));
-    // single head with quantized K (MMQ on Vulkan)
+    // single head with quantized K
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 1, { 1, 1}, 8192, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false, 512));
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 1, { 1, 1}, 8192, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_1, GGML_TYPE_Q4_1, {0, 1, 2, 3}, true, false, 512));
     // KV not a multiple of the compaction workgroup size.
@@ -1951,7 +1950,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {2, 1},  4096, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {4, 1},  4096, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {12, 1}, 4096, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
-    // GQA with 2-8 query tokens (speculative decoding verify); Vulkan puts several tokens in one GQA row tile
+    // GQA with 2-8 query tokens (speculative decoding verify)
     for (int nr2 : { 2, 3, 4, 5, 8 }) {
         for (int nb : { 5, 8 }) {
             test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {nr2, 1}, 1024, nb, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
@@ -2057,7 +2056,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
     test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {2, 1}, 1024, 32, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(512, 512, 4, {2, 1}, 1024,  4, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_F16, GGML_TYPE_F16));
 
-    // BF16 K/V for the other head sizes of the Metal tensor API kernel
+    // BF16 K/V for additional head sizes
     test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {12, 1}, 512, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_BF16, GGML_TYPE_BF16));
     test_cases.emplace_back(new test_flash_attn_ext(192, 128, 4, { 8, 1}, 512, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_BF16, GGML_TYPE_BF16));
     test_cases.emplace_back(new test_flash_attn_ext(512, 512, 4, { 4, 1}, 512, 75, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_BF16, GGML_TYPE_BF16));
@@ -2107,7 +2106,7 @@ void add_eval_cases_attention(std::vector<std::unique_ptr<test_case>> & test_cas
         }
     }
 
-    // Token and key tails of the vector (batch < 8) and XMX indexer kernels; 129 tokens span two work-groups.
+    // Token and key tails of the vector (batch < 8) and tile indexer kernels; 129 tokens span two work-groups.
     for (int kv : { 255, 4097 }) {
         for (int bs : { 1, 7, 8, 33, 129 }) {
             for (int ns : { 1, 2 }) {

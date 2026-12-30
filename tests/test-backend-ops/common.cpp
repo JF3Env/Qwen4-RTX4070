@@ -1020,17 +1020,8 @@ test_group test_op_group(ggml_op op) {
     }
 }
 
-bool test_case::is_htp_backend(ggml_backend_t backend) {
-    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
-    return reg && strcmp(ggml_backend_reg_name(reg), "HTP") == 0;
-}
-
 double test_case::max_nmse_err(ggml_backend_t backend) {
-    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(backend));
-    // See upstream PR #22976 for explanation.
-    if (contains_f16 && strcmp(ggml_backend_reg_name(reg), "WebGPU") == 0) {
-        return std::max(max_nmse_err(), 1e-6);
-    }
+    GGML_UNUSED(backend);
     return max_nmse_err();
 }
 
@@ -1057,16 +1048,6 @@ bool test_case::same_output(ggml_tensor * t1, ggml_tensor * t2) {
     ggml_backend_tensor_get(t1, t1_data.data(), 0, ggml_nbytes(t1));
     ggml_backend_tensor_get(t2, t2_data.data(), 0, ggml_nbytes(t2));
     return t1_data == t2_data;
-}
-
-void test_case::check_for_f16_tensor(ggml_context * ctx) {
-    contains_f16 = false;
-    for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != nullptr; t = ggml_get_next_tensor(ctx, t)) {
-        if (t->type == GGML_TYPE_F16) {
-            contains_f16 = true;
-            break;
-        }
-    }
 }
 
 void test_case::add_sentinel(ggml_context * ctx) {
@@ -1155,7 +1136,6 @@ test_status_t test_case::eval(ggml_backend_t backend1,
 
     ggml_tensor * out = build_graph(ctx.get(), ctx_weights.get());
     current_op_name   = op_desc(out);
-    check_for_f16_tensor(ctx.get());
 
     if (!matches_filter(out, op_names_filter)) {
         //printf("  %s: skipping\n", op_desc(out).c_str());
@@ -1623,13 +1603,8 @@ test_top_k::test_top_k(ggml_type type,
     : type(type), ne(ne), k(k), ties(ties) {}
 
 bool test_top_k::deterministic(ggml_backend_t backend) {
-    // TODO: SYCL is not deterministic yet, it gathers the ties with an atomic counter
     const char * name = ggml_backend_reg_name(ggml_backend_dev_backend_reg(ggml_backend_get_device(backend)));
-    // ROCm and Vulkan have no cub::DeviceTopK, every row goes through their own deterministic paths
-    if (strcmp(name, "ROCm") == 0 || strcmp(name, "Vulkan") == 0) {
-        return ties;
-    }
-    if (strcmp(name, "CUDA") != 0 && strcmp(name, "MTL") != 0) {
+    if (strcmp(name, "CUDA") != 0) {
         return false;
     }
     // CUDA uses cub::DeviceTopK for 1 or 2 rows, which does not guarantee deterministic ties (CCCL <= 3.5)

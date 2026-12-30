@@ -458,7 +458,7 @@ extern "C" {
     GGML_API int64_t ggml_time_ms(void);
     GGML_API int64_t ggml_time_us(void);
 
-    // accepts a UTF-8 path, even on Windows
+    // accepts a UTF-8 path
     GGML_API FILE *  ggml_fopen(const char * fname, const char * mode);
 
 

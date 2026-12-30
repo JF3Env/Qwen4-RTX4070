@@ -707,7 +707,7 @@ bool fs_validate_filename(const std::string & filename, bool allow_subdirs) {
         offset += result.bytes_consumed;
     }
 
-    // Reject any leading or trailing ' ', or any trailing '.', these are stripped on Windows and will cause a different filename
+    // Reject any leading or trailing ' ', or any trailing '.'
     // Unicode and other whitespace is not affected, only 0x20 space
     if (filename.front() == ' ' || filename.back() == ' ' || filename.back() == '.') {
         return false;

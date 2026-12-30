@@ -392,7 +392,7 @@ nano_moe_cache::impl::impl(const nano_model & model, bool no_alloc, const std::v
             const size_t mem_after     = nano_moe_cache_mem_available();
             size_t mem_avail = mem_after;
             if (mem_after > 0) {
-                // on Windows WDDM, cudaHostRegister defers locking pages until first GPU use
+                // account for any deferred page-locking on cudaHostRegister
                 const size_t dropped  = mem_before > mem_after ? mem_before - mem_after : 0;
                 const size_t deferred = newly_pinned > dropped ? newly_pinned - dropped : 0;
                 mem_avail = mem_after > deferred ? mem_after - deferred : 0;

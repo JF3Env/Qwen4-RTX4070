@@ -1190,7 +1190,7 @@ static void ggml_compute_forward(struct ggml_compute_params * params, struct ggm
     }
 }
 
-// Android's libc implementation "bionic" does not support setting affinity
+    // set affinity
 static void set_numa_thread_affinity(int thread_n) {
     if (!ggml_is_numa()) {
         return;

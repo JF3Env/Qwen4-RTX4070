@@ -421,7 +421,7 @@ static void top_k_block_radix_cuda(const float * src, int * dst, int64_t ncols, 
 }
 
 // ============================================================================
-// Fast 3-launch 11-bit Radix Top-K for large ncols (> 8192) on sm_80+ (DEF-048)
+// Fast 3-launch 11-bit Radix Top-K for large ncols (> 8192) on sm_89 (DEF-048)
 // Replaces 10-launch 8-bit radix (init + 4x hist + 4x serial select + gather)
 // with 3 launches (11-bit hist -> parallel 512-thread select -> gather + last-block 11+10 exact finish).
 // Two-phase optimization history (RTX 4070 sm_89, bench_topk_ptx2 / bench_topk_2l):
@@ -462,7 +462,7 @@ struct alignas(8) top_k_fast11_cand {
 static constexpr int TOP_K_FAST11_NBINS    = 2048;
 static constexpr int TOP_K_FAST11_MAX_CAND = 4096;
 
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
 static __device__ __forceinline__ uint32_t top_k_fast11_f2o_ptx(float value) {
     const uint32_t bits = __float_as_uint(value);
     uint32_t mask, out;
@@ -501,14 +501,14 @@ static __device__ __forceinline__ int top_k_fast11_warp_scan_ptx(int v) {
     }
     return v;
 }
-#endif // defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#endif // defined(__CUDA_ARCH__)
 
 static __global__ __launch_bounds__(512, 3) void top_k_fast11_hist_ptx(
         const float * __restrict__ src,
         int * __restrict__ block_hist,
         const int ncols,
         const int bpr) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
     const int row = blockIdx.x / bpr;
     const int rb  = blockIdx.x % bpr;
     const int tid = threadIdx.x;
@@ -558,7 +558,7 @@ static __global__ __launch_bounds__(512, 3) void top_k_fast11_select_ptx(
         top_k_fast11_state * __restrict__ states,
         const int bpr,
         const int k) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
     const int row  = blockIdx.x;
     const int tid  = threadIdx.x;
     const int lane = tid & 31;
@@ -618,7 +618,7 @@ static __global__ __launch_bounds__(512, 3) void top_k_fast11_gather_finish_ptx(
         const int ncols,
         const int k,
         const int bpr) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
     const int row  = blockIdx.x / bpr;
     const int rb   = blockIdx.x % bpr;
     const int tid  = threadIdx.x;
@@ -962,8 +962,7 @@ static void top_k_fast11_ptx_cuda(
 static void top_k_radix_cuda(
         ggml_cuda_pool & pool,
         const float * src, int * dst, int ncols, int64_t nrows, int k, cudaStream_t stream) {
-    const int device = ggml_cuda_get_device();
-    if (ncols >= 4096 && ggml_cuda_info().devices[device].cc >= 800 && ggml_cuda_info().devices[device].warp_size == 32) {
+    if (ncols >= 4096) {
         top_k_fast11_ptx_cuda(pool, src, dst, ncols, nrows, k, stream);
         return;
     }

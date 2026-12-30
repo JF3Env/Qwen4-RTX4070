@@ -308,8 +308,6 @@ struct test_case {
         return build_graph(ctx);
     }
 
-    static bool is_htp_backend(ggml_backend_t backend);
-
     virtual double max_nmse_err() {
         return 1e-7;
     }
@@ -396,10 +394,6 @@ struct test_case {
     std::vector<ggml_tensor *> sentinels;
 
     std::string current_op_name;
-    bool contains_f16 = false;
-
-    // Used by the WebGPU backend to relax error thresholds on ops on f16 tensors
-    void check_for_f16_tensor(ggml_context * ctx);
 
     void add_sentinel(ggml_context * ctx);
 
@@ -444,8 +438,6 @@ void add_perf_cases_attention(test_cases_t & test_cases);
 void add_perf_cases_recurrent(test_cases_t & test_cases);
 void add_perf_cases_fusion   (test_cases_t & test_cases);
 void add_perf_cases_other    (test_cases_t & test_cases);
-
-// FA vec (Q,NE) forced-config slice on Metal, in attention.cpp
 
 void init_set_rows_row_ids(ggml_tensor * t, int num_rows);
 

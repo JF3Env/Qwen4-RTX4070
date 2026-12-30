@@ -443,7 +443,7 @@ Any server written against the [MCP specification](https://modelcontextprotocol.
 
 ### Nano Chat's settings in ui.json
 
-Nano Chat keeps its settings in `${XDG_CONFIG_HOME:-~/.config}/nano/ui.json` (`%APPDATA%\nano\ui.json` on Windows), so every browser that opens the server starts with the same ones. The file is a flat object of the settings that differ from their defaults, the shape `--ui-config-file` takes, and never holds the API key or the MCP servers. Sending with Enter and the MCP switch also stay in each browser, as their defaults depend on it.
+Nano Chat keeps its settings in `${XDG_CONFIG_HOME:-~/.config}/nano/ui.json`, so every browser that opens the server starts with the same ones. The file is a flat object of the settings that differ from their defaults, the shape `--ui-config-file` takes, and never holds the API key or the MCP servers. Sending with Enter and the MCP switch also stay in each browser, as their defaults depend on it.
 
 - `GET /storage/settings`: `{"writable", "path", "settings"}`, with `settings` null until the file exists.
 - `POST /storage/settings` with the settings object: replaces the file.
@@ -498,16 +498,10 @@ If your host reaches the internet through a corporate proxy, export `HTTP_PROXY`
 
 To get started right away, run the following command, making sure to use the correct path for the model you have:
 
-### Unix-based systems (Linux, macOS, etc.)
+### Linux
 
 ```bash
 ./nano-server -m models/7B/ggml-model.gguf -c 2048
-```
-
-### Windows
-
-```powershell
-nano-server.exe -m models\7B\ggml-model.gguf -c 2048
 ```
 
 The above command will start a server that by default listens on `127.0.0.1:9931`.
@@ -526,7 +520,7 @@ docker run -p 8080:8080 -v /path/to/models:/models --gpus all ghcr.io/ggml-org/N
 
 ## Using with CURL
 
-Using [curl](https://curl.se/). On Windows, `curl.exe` should be available in the base OS.
+Using [curl](https://curl.se/).
 
 ```sh
 curl --request POST \
@@ -2384,7 +2378,7 @@ Listing all models in cache. The model metadata will also include a field to ind
 {
   "data": [{
     "id": "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M",
-    "path": "/Users/REDACTED/Library/Caches/Nano Inference/ggml-org_gemma-3-4b-it-GGUF_gemma-3-4b-it-Q4_K_M.gguf",
+    "path": "/var/cache/nano/ggml-org_gemma-3-4b-it-GGUF_gemma-3-4b-it-Q4_K_M.gguf",
     "status": {
       "value": "loaded",
       "args": ["nano-server", "-ctx", "4096"]
@@ -2736,7 +2730,7 @@ nano service restart   # reuse the running service's arguments
 nano service stop      # stop the router and all its models
 ```
 
-For systemd or launchd, use `nano service run` to keep the router in the foreground. On Windows, start the service from a local console. Windows OpenSSH stops processes started over SSH when the session ends.
+For systemd, use `nano service run` to keep the router in the foreground.
 
 ### Things to watch for
 
@@ -2761,7 +2755,7 @@ For systemd or launchd, use `nano service run` to keep the router in the foregro
 
 ### Service socket and endpoints
 
-`nano service` talks to the router over a UNIX socket. Run `nano service status` to see its path. By default, `service.sock` is in `~/.nano` on Linux and macOS or `%LOCALAPPDATA%\nano` on Windows, or in `$NANO_HOME` when it is set. The same directory contains `service.json` (PID, address and startup arguments) and `service.log` (background output). A service started by an older build keeps its files in `~/.config/Nano Inference` (`%APPDATA%\Nano Inference` on Windows), where `nano service` finds it until it stops.
+`nano service` talks to the router over a UNIX socket. Run `nano service status` to see its path. By default, `service.sock` is in `~/.nano` on Linux, or in `$NANO_HOME` when it is set. The same directory contains `service.json` (PID, address and startup arguments) and `service.log` (background output). A service started by an older build keeps its files in `~/.config/Nano Inference`, where `nano service` finds it until it stops.
 
 **Anyone with access to the socket can use the entire router API without an API key**, even when `--api-key` is set on the HTTP listener. Keep the socket and its directory private.
 
@@ -2798,7 +2792,7 @@ The response `{"model": "local"}` confirms that the router started the model. Ch
 - `args` overrides the service's model arguments. Relative model paths are resolved against `cwd`.
 - `name` defaults to the name derived from the model arguments. Set `replace` to `true` to unload a running model of the same name first.
 - Router options cannot change the running service. Set `check_router_options` to `true` to reject conflicting options as `nano serve` does. By default, the service skips this check.
-- `env` accepts string values. The service forwards variables known to the argument parser, `NANO_CACHE`, and backend or device variables with the prefixes `GGML_`, `CUDA_`, `HIP_`, `ROCR_`, `HSA_`, `MUSA_`, `SYCL_`, `ONEAPI_` and `ZE_`. With `check_router_options`, it uses `NANO_API_KEY` and `NANO_ARG_API_KEY_FILE` only to check authentication settings. It ignores other router-reserved and unknown variables and logs a warning.
+- `env` accepts string values. The service forwards variables known to the argument parser, `NANO_CACHE`, and backend or device variables with the prefixes `GGML_` and `CUDA_`. With `check_router_options`, it uses `NANO_API_KEY` and `NANO_ARG_API_KEY_FILE` only to check authentication settings. It ignores other router-reserved and unknown variables and logs a warning.
 
 ## API errors
 

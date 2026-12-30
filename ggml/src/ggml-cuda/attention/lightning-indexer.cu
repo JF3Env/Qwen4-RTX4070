@@ -233,7 +233,7 @@ static __global__ void lightning_indexer_kernel_gather_q8_0_ptx(
         float * __restrict__ dst, const int32_t * __restrict__ rows,
         int64_t n_kv, int64_t n_batch, int64_t n_rows,
         size_t nb1, size_t nbq1, size_t nbq2, size_t nbk1, size_t nbm1, float w, bool range) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
     constexpr int N_HEAD        = 4;
     constexpr int WARPS         = 4;
     constexpr int KEYS_PER_WARP = 16;

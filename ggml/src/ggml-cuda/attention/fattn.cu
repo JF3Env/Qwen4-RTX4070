@@ -417,7 +417,7 @@ static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const ggml_tensor * dst) 
 
     // Edge cases like no mask, ALiBi, unpadded K/V, or misaligned addresses for large data transfers
     //     are put into the template specialization without GQA optimizations.
-    // a mask with a head dimension is not shared by the Q heads of a K/V head, an indexed bias is read per Q head (grouping it is slower on RDNA3)
+    // a mask with a head dimension is not shared by the Q heads of a K/V head, an indexed bias is read per Q head
     bool use_gqa_opt = mask && mask->ne[2] == 1 && max_bias == 0.0f && n_kv % FATTN_KQ_STRIDE == 0;
     for (const ggml_tensor * t : {Q, K, V, mask}) {
         if (t == nullptr || ggml_is_quantized(t->type)) {
@@ -430,7 +430,7 @@ static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const ggml_tensor * dst) 
             }
         }
     }
-    // on Ampere and newer the bias bins of grouped Q heads are staged in shared memory with 16 byte copies
+    // the bias bins of grouped Q heads are staged in shared memory with 16 byte copies
     if (ggml_flash_attn_ext_bias_is_indexed(dst) && ((uintptr_t) dst->src[7]->data) % 16 != 0) {
         use_gqa_opt = false;
     }
@@ -444,7 +444,7 @@ static int ggml_cuda_flash_attn_ext_mma_f16_get_ncols2(const ggml_tensor * dst) 
 
     const int ncols2_max = ggml_cuda_flash_attn_ext_mma_f16_ncols2_max(int(Q->ne[0]));
 
-    // On Volta and RDNA it is preferable to minimize wasted compute vs. duplicate I/O for the mask:
+    // Minimize wasted compute vs. duplicate I/O for the mask:
     int ncols2 = 1;
     while (gqa_ratio > ncols2 && ncols2 < ncols2_max) {
         ncols2 *= 2;
@@ -593,7 +593,7 @@ static __global__ __launch_bounds__(128, 3) void flash_attn_ext_vec_gqa8_q8_0_pt
         const int64_t s23,
         const int     ne33,
         const int64_t s33) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__)
     constexpr int D_HEAD        = 256;
     constexpr int N_BLK         = D_HEAD / QK8_0; // 8
     constexpr int GQA           = 8;
@@ -970,9 +970,6 @@ static bool ggml_cuda_flash_attn_ext_vec_gqa8_q8_0_try(ggml_backend_cuda_context
 
     const int id = ggml_cuda_get_device();
     const auto & dev = ggml_cuda_info().devices[id];
-    if (dev.cc < 800) {
-        return false;
-    }
 
     // Require 4B alignment of K/V rows so odd block_q8_0.qs offsets are 4B-aligned at compile time.
     const uintptr_t kv_align_mask = (uintptr_t) K->data | (uintptr_t) V->data |
@@ -1203,7 +1200,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel(const ggml_tensor * dst
 
     const bool can_use_vector_kernel = K->ne[1] % FATTN_KQ_STRIDE == 0;
 
-    // If Turing tensor cores are available, use them:
+    // Use tensor cores when available:
     if (can_use_vector_kernel) {
         const bool quantized = ggml_is_quantized(K->type) || ggml_is_quantized(V->type);
 

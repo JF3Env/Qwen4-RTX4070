@@ -905,12 +905,9 @@ bool nano_model::load_tensors(nano_model_loader & ml) {
                 if (!ml.mappings.at(idx)) {
                     continue;
                 }
-                // map the mmap regions that contain the tensors of this context
-                // this is important for metal with apple silicon: a backend buffer pins everything it
-                //     wraps, so the regions owned by the other contexts (lazy tensors read on demand
-                //     from disk, MoE tensors kept on the CPU, etc) are left out and stay out of RAM
-                // this also allows using partial offloading when the model size exceeds the metal buffer
-                //     size, but not the RAM size
+                // map only the mmap regions that contain the tensors of this context
+                // so regions owned by other contexts (lazy tensors read on demand
+                // from disk, MoE tensors kept on the CPU, etc) stay unmapped here
                 void * addr = ml.mappings.at(idx)->addr();
 
                 for (const auto & range : ml.get_mapping_ranges(idx, ctx)) {

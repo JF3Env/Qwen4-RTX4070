@@ -371,7 +371,7 @@ extern "C" {
         float  moe_cache_cpu_share; // share of the MoE cache misses not copied to the cache, 0 = all copied [EXPERIMENTAL]
 
         // directory for a file that holds the K/V of the sparse attention layers, mapped to host memory, nullptr = off
-        // Linux and macOS only [EXPERIMENTAL]
+        // Linux only [EXPERIMENTAL]
         const char * kv_offload_dir;
 
         // Abort callback
