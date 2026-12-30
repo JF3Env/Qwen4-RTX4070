@@ -10,7 +10,7 @@ Nano Inference removes multi-vendor backends, unused model families, multimodal 
 | 12 GiB VRAM layout (`11,924 MiB` usable) | `~8,083 MiB` effective MoE cache (`7,530 MiB` dedicated + `~553 MiB` borrowed during decode), `362 MiB` KV window, `77 MiB` `F32` GDN state, peak `~11.5-11.8 GiB` |
 | Host RAM & startup (`-lm dio -lzm off`) | `~24.2 GiB` `VmRSS`, `~1.2 GiB` `RssAnon` (`VmSwap = 0`), `~11.5 s` startup (`10.73 GiB` `IQ4_NL` PLE shard stays file-backed via `MAP_SHARED`) |
 | Supported engine surface | 2 architectures (`qwen4exp`, `dflash2`), 47 forward-only GGML ops (`8` unary, `1` GLU: `SWIGLU`), 2 binaries (`nano-server`, `nano-perplexity`) |
-| HTTP API | Single-model OpenAI-compatible server on `127.0.0.1:9931` with streaming, tool calling, reasoning budget, and GBNF/JSON-Schema grammars |
+| HTTP API | Single-model OpenAI-compatible server on `127.0.0.1:9931` (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions` with streaming, tool calling, reasoning budget, and GBNF/JSON-Schema grammars) |
 | Numerical contract | Untouched `UD-Q4_K_XL` weights, `Q8_0` KV cache, `F32` GDN recurrent state, all 8 routed experts active (`Mean KLD = 0.000000`, `100.000%` top-1 agreement vs reference) |
 
 ---

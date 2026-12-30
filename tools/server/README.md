@@ -62,7 +62,6 @@ Binary path: `./build/bin/nano-server`.
 | `--cache-prompt` / `--no-cache-prompt` | `NANO_ARG_CACHE_PROMPT` | Prompt prefix caching (default: enabled). |
 | `-cram, --cache-ram N` | `NANO_ARG_CACHE_RAM` | Host prompt-cache limit in MiB (default: `8192`, `0` disable, `-1` unlimited). |
 | `-ctxcp, --ctx-checkpoints N` | `NANO_ARG_CTX_CHECKPOINTS` | Max context checkpoints per slot (default: `32`). |
-| `--slot-save-path PATH` | `NANO_ARG_SLOT_SAVE_PATH` | Directory required to enable `POST /slots/:id_slot`. |
 
 ### Speculative Decoding (DFlash2)
 
@@ -116,12 +115,8 @@ All routes except `GET /health` require `Authorization: Bearer <key>` when API k
 | Method & Path | Auth | Description |
 |---|---|---|
 | `GET /health` | Public | Readiness check. Returns `{"status":"ok"}` once loaded (`503` while loading). |
-| `GET /v1/models` | API key | Returns metadata for the single loaded model. |
-| `POST /completion` | API key | Native text completion (supports `stream`, sampling params, `grammar`, `json_schema`). |
+| `GET /v1/models` | API key | Returns OpenAI-compatible metadata (`{"object":"list","data":[...]}`) for the single loaded model. |
 | `POST /v1/chat/completions` | API key | OpenAI-compatible chat completion (`messages`, `tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `reasoning_format`, `stream`). |
-| `POST /tokenize` | API key | Tokenizes `content` (`add_special`, `parse_special`, `with_pieces`). |
-| `POST /detokenize` | API key | Converts token ID array `tokens` back into UTF-8 `content`. |
-| `POST /slots/:id_slot?action=save\|restore` | API key | Saves or restores slot KV state to `filename` under `--slot-save-path`. Returns error if `--slot-save-path` is unset. |
 
 ### Error Response Format
 
@@ -149,15 +144,10 @@ Status codes produced by `ex_wrapper` and middleware:
 # Health check
 curl http://127.0.0.1:9931/health
 
-# Text completion
-curl http://127.0.0.1:9931/completion \
+# OpenAI chat completion
+curl http://127.0.0.1:9931/v1/chat/completions \
     -H "Content-Type: application/json" \
-    -d '{"prompt": "def fib(n):", "n_predict": 64, "temperature": 0.0}'
-
-# Tokenize
-curl http://127.0.0.1:9931/tokenize \
-    -H "Content-Type: application/json" \
-    -d '{"content": "Hello world", "with_pieces": true}'
+    -d '{"model": "qwen4", "messages": [{"role": "user", "content": "Write a fib(n) function in Python."}], "max_tokens": 64, "temperature": 0.0}'
 ```
 
 ## Diagnostic Environment Variables
@@ -179,5 +169,4 @@ curl http://127.0.0.1:9931/tokenize \
 - **No TLS built in:** Never expose `--host 0.0.0.0` directly without an external TLS reverse proxy and `--api-key`.
 - **Single-model, tight-VRAM process:** Keep `-np 1` at `-c 204800` on a 12 GiB RTX 4070; concurrent GPU apps or higher `-np` risk OOM or graph eviction.
 - **CORS default:** `--cors-origins` defaults to `*` and logs a warning if no API key is configured. Set `--cors-origins localhost` or an explicit origin list when serving browser clients.
-- **Slot persistence path validation:** `POST /slots/:id_slot` validates `filename` with `fs_validate_filename()` and rejects traversal outside `--slot-save-path`.
 - **Graceful shutdown:** First `SIGINT`/`SIGTERM` calls `terminate()` so the server drains and cleans up cleanly; a second signal exits immediately via `_exit(1)`.

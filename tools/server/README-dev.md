@@ -6,9 +6,9 @@ Internal architecture notes for maintaining `tools/server/`. For end-user CLI fl
 
 | File(s) | Responsibility |
 |---|---|
-| `server.cpp` | Entrypoint (`main`), `server_signal_thread`, `ex_wrapper`, route registration (`7` routes), startup/shutdown lifecycle. |
+| `server.cpp` | Entrypoint (`main`), `server_signal_thread`, `ex_wrapper`, route registration (`3` routes), startup/shutdown lifecycle. |
 | `server-http.{h,cpp}` | `cpp-httplib` wrapper, TCP/UNIX listener setup, readiness (`503`) middleware, bearer API-key auth, CORS/Host checks. |
-| `server-routes.cpp` | Request handlers (`/health`, `/v1/models`, `/completion`, `/v1/chat/completions`, `/tokenize`, `/detokenize`, `/slots/:id_slot`). |
+| `server-routes.cpp` | Request handlers (`GET /health`, `GET /v1/models`, `POST /v1/chat/completions`). |
 | `server-schema.{h,cpp}` | OpenAI-compatible JSON schema/request parsing and validation. |
 | `server-chat.{h,cpp}` | Thin bridge into `common/chat/` templates and Qwen3-Coder/Qwen4 parsing. |
 | `server-queue.{h,cpp}` | Thread-safe `server_queue` (HTTP -> engine) and `server_response` (engine -> HTTP) channels. |
@@ -45,7 +45,7 @@ graph TD
 
 1. `server_http_context` applies CORS/Host validation, readiness check (`is_ready`, returning `503` except on `/health`), and optional bearer API-key auth.
 2. `ex_wrapper` wraps every route handler so `std::invalid_argument` / `common_json_error` map to HTTP `400`, other exceptions map to HTTP `500`, and no exception escapes into `cpp-httplib`.
-3. `server_routes` parses the body into native C++ `server_task` fields (`TASK_RESPONSE_TYPE_NONE` or `TASK_RESPONSE_TYPE_OAI_CHAT`), pushes it to `server_queue`, and listens via `server_res_generator`.
+3. `server_routes` parses the OpenAI chat body into native C++ `server_task` fields, tokenizes the rendered Jinja prompt via `tokenize_chat_prompt()`, pushes it to `server_queue`, and listens via `server_res_generator`.
 4. `update_slots()` schedules active slots, runs prompt prefill or DFlash2 speculative draft/verify via `server-spec.h`, invokes `nano_decode()`, samples tokens, and pushes `server_task_result` items to `server_response`.
 5. `server_res_generator` converts incremental results to SSE or final JSON responses and cancels the task if `req.should_stop()` becomes true.
 
