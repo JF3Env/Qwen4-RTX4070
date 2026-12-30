@@ -81,3 +81,4 @@ Hardware ceilings (`DEF-003`, `DEF-006`, `DEF-007`, `DEF-008`, `DEF-009`), host 
 | [DEF-055](defects/DEF-055.md) | 2026-12-29 | ggml-cpu, x86-64 AVX2/AVX-VNNI inline assembly for quantize_row_q8_K and bulk hid_vec quantization | FIXED |
 | [DEF-056](defects/DEF-056.md) | 2026-12-29 | ggml-cuda / nano-mmap, fix non-coherent ld.global.nc and pipelined multi-ubatch slot race in async PLE (DEF-052) and final 200+ tok/s verification | FIXED |
 | [DEF-057](defects/DEF-057.md) | 2026-12-29 | repo-wide refactor, dead-code elimination (-383k LOC, 73->34 MiB), monolith decomposition, 0-warning audit, and 190k zero-regression verification | FIXED |
+| [DEF-058](defects/DEF-058.md) | 2026-12-30 | deep dead-code elimination (-44k LOC, 33.9->30.5 MiB), layer DAG decoupling, single-impl collapse, 0-warning audit, and 190k zero-regression verification | FIXED |

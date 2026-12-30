@@ -2,11 +2,11 @@
 
 **Nano Inference** is a minimal, zero-bloat, maximum-cohesion inference engine built specifically for `Qwen4-35B-A3B-UD-Q4_K_XL` + `DFlash2` (`DFlash v9 Q4_K`) speculative decoding at 200k context (`-c 204800`, 190k active context, `Q8_0` KV cache, `F32` GDN recurrent state, 8 active routed experts) on a single 12 GiB RTX 4070 (`AD104`, `sm_89`) paired with an Intel Core `i5-12600K` and 64 GiB DDR5-4800 over PCIe 4.0 x8.
 
-Stripped to only the exact architectures (`qwen4exp`, `dflash2`, `delta-net-base`), tools (`nano-server`, `nano-perplexity`), 51 forward-only GGML ops, and execution paths (`CUDA sm_89` + `x86-64 AVX2/AVX-VNNI`), Nano Inference trades general-purpose framework overhead (`-383,459` net LOC, `73 -> 34 MiB` binaries, `0` strict unused warnings in [DEF-057](defects/DEF-057.md)) for full-stack co-design against the physical ceilings of this machine. Every architectural decision, memory budget, latency figure, and throughput milestone in this document is grounded directly in the measured defect and experiment ledger ([DEFECTS.md](DEFECTS.md), `DEF-001` through `DEF-057`).
+Stripped to only the exact architectures (`qwen4exp`, `dflash2`), tools (`nano-server`, `nano-perplexity`), 47 forward-only GGML ops (`8` unary, `1` GLU: `SWIGLU`), and execution paths (`CUDA sm_89` + `x86-64 AVX2/AVX-VNNI`), Nano Inference trades general-purpose framework overhead (`-427,665` cumulative net LOC, `73 -> 30.5 MiB` binaries, `0` strict unused warnings, `0` layer violations in [DEF-057](defects/DEF-057.md) and [DEF-058](defects/DEF-058.md)) for full-stack co-design against the physical ceilings of this machine. Every architectural decision, memory budget, latency figure, and throughput milestone in this document is grounded directly in the measured defect and experiment ledger ([DEFECTS.md](DEFECTS.md), `DEF-001` through `DEF-058`).
 
 ## Executive Summary and Hardware Roofline
 
-Across `DEF-031` through `DEF-057`, steady-state 190k-context decode throughput progressed from **`123.7 tok/s` (`30.99 ms/round`)** pre-`DEF-031` (and `134.2 tok/s` / `26.65 ms/round` after `DEF-031` adaptive drafting) to **`205.6 tok/s` (`17.842 ms/round`, category mean `224.6 tok/s`)** on real un-taped 190k tool-calling workloads and **`203.1 tok/s` (`17.733 ms/round`, category mean `224.1 tok/s`, `8/8` exact text)** on the fixed 190k text tape (`q4-057`, matching golden `q4-056` `205.5` / `203.1 tok/s` with **0.0% regression** after halving the compiled footprint from `73 MiB` to `34 MiB`). All weights remain untouched `UD-Q4_K_XL`, with `Mean KLD = 0.000000` (`100.000%` top-1 match across text, code, and math), `4,316/4,316` `test-backend-ops -b CUDA0` passing, `17/17` `ctest` passing, and full `0 -> 190,576 -> 198,862` context verification passing with zero OOMs and zero CUDA graph reallocations.
+Across `DEF-031` through `DEF-058`, steady-state 190k-context decode throughput progressed from **`123.7 tok/s` (`30.99 ms/round`)** pre-`DEF-031` (and `134.2 tok/s` / `26.65 ms/round` after `DEF-031` adaptive drafting) to **`206.7 tok/s` (`17.749 ms/round`, category mean `225.7 tok/s`)** on real un-taped 190k tool-calling workloads and **`206.0 tok/s` (`17.806 ms/round`, category mean `225.2 tok/s`, `8/8` exact text)** on the fixed 190k text tape (`nano-059w6`, matching or beating golden `nano-058` `206.0` / `205.6 tok/s`, `-0.4%` / `-0.1%` ms/round, after shrinking the compiled footprint from `33.86 MiB` to `30.48 MiB`, `-58.2%` from pre-`DEF-057` `73 MiB`). All weights remain untouched `UD-Q4_K_XL`, with `Mean KLD = 0.000000` (`100.000%` top-1 match, 3/3 `cmp` bit-identical across text, code, and math), `12,496/12,502` `test-backend-ops test -b CUDA0` passing (exact same 6 pre-existing `DFLASH_PART(ffn)` NaN cases as baseline, 0 new failures), `16/16` `ctest` passing, and `0` OOMs / `0` CUDA graph reallocations.
 
 | Subsystem / Resource | Measured Specification | Physical Ceiling / Operational Rule | Ledger Reference |
 |---|---|---|---|
@@ -16,45 +16,46 @@ Across `DEF-031` through `DEF-057`, steady-state 190k-context decode throughput 
 | Host Memory | 64 GiB DDR5-4800 | `65-67 GB/s` plain DRAM read bandwidth shared between CPU MoE miss compute and PCIe DMA copies (`--moe-cache-cpu-share 0.7`) | [DEF-032](defects/DEF-032.md), [DEF-037](defects/DEF-037.md), [DEF-052](defects/DEF-052.md) |
 | Target Model (`Qwen4-35B-A3B-UD-Q4_K_XL`) | 40 layers (30 GDN `F32` + 10 QSA `Q8_0` sparse attn), 256 routed experts (top-8, `n_embd=2048`, `n_ff_exp=512`) + shared expert, `hc=4`, `248,320` vocab, `10.73 GiB` `IQ4_NL` PLE | `-lm dio -lzm off --moe-cache-mib 7530 --moe-cache-cpu-share 0.7`; `~8,083 MiB` effective MoE VRAM cache with compute-buffer borrowing | [DEF-035](defects/DEF-035.md), [DEF-040](defects/DEF-040.md), [DEF-043](defects/DEF-043.md), [DEF-052](defects/DEF-052.md) |
 | Drafter (`DFlash v9 Q4_K`) | 5 block-diffusion layers (20 local convs/round) + rank-256 top-k candidate selector lattice | Block size 8 (1 anchor + up to 7 draft tokens), adaptive early truncation `p_path = 0.4`, `15.9 MiB` reserve | [DEF-031](defects/DEF-031.md), [DEF-040](defects/DEF-040.md), [DEF-042](defects/DEF-042.md), [DEF-043](defects/DEF-043.md) |
-| Codebase & Binary Surface (`q4-057`) | `559` tracked files, `241,021` active C/C++/CUDA LOC (`397` files), `51` GGML ops, `34 MiB` total binaries | Zero unused warnings (`-Wall -Wextra -Wunused-*`); all Phase 1 C++/CUDA originals retained commented alongside Phase 2 PTX/ASM | [DEF-057](defects/DEF-057.md) |
+| Codebase & Binary Surface (`nano-059w6`) | `539` tracked files, `198,119` non-vendor C/C++/CUDA LOC (`382` files), `47` GGML ops, `30.48 MiB` total binaries | Zero `-Wunused-* -Wunused-macros` warnings; `0` layer violations, `0` duplicate header basenames, `0` include cycles; Phase 1 originals retained commented | [DEF-057](defects/DEF-057.md), [DEF-058](defects/DEF-058.md) |
 
 ---
 
-## 1. Cohesive Story-Telling Codebase & Zero-Bloat Footprint (`DEF-057`)
+## 1. Cohesive Story-Telling Codebase & Zero-Bloat Footprint (`DEF-057` + `DEF-058`)
 
-Waves 1-6 ([DEF-057](defects/DEF-057.md), 14 commits on `main`, `8be5294 -> bc2e1c7`) stripped every non-essential subsystem from the inherited `Nano Inference`/`ggml` repository and reorganized all remaining sources into a 4-tier story-telling layout where directory boundaries match runtime execution boundaries one-to-one.
+`DEF-057` (`8be5294 -> bc2e1c7`) and `DEF-058` (`7a0dbc5 -> eadc088`, [DEF-058](defects/DEF-058.md), 18 atomic commits across Waves 1-6) stripped non-essential subsystems, platform branches, dead ops/quants, and single-implementation class hierarchies, leaving a strict single-direction 4-tier DAG (`tools -> common -> src -> include/ggml`) with `0` layer violations, `0` duplicate header basenames, and `0` header include cycles.
 
 ### 1.1 Directory-to-Runtime Architecture Map
 
 ```mermaid
 flowchart LR
-    subgraph tier_tools ["Layer 1: Entrypoints (tools/, 15,428 LOC / 24 files)"]
+    subgraph tier_tools ["Layer 1: Entrypoints (tools/, 10,643 LOC / 24 files)"]
         TS1["tools/server/: server.cpp, server-http.cpp, server-routes.cpp, server-schema.cpp"]
         TS2["tools/server/ Core Loop: server-context.cpp, server-context-impl.h, server-loop.cpp, server-slot.h, server-spec.h"]
         TP1["tools/perplexity/: main.cpp, perplexity.cpp (3-Domain KLD & PPL Gate)"]
     end
 
-    subgraph tier_common ["Layer 2: Control, Chat & Speculation (common/, 30,266 LOC / 50 files)"]
+    subgraph tier_common ["Layer 2: Control, Chat & Speculation (common/, 25,322 LOC / 45 files)"]
         CC1["common/cli/: arg.cpp, common.cpp, log.cpp"]
-        CC2["common/chat/: chat.cpp, jinja/, parsers/qwen3-coder.cpp, peg-parser.cpp, json-schema.cpp"]
+        CC2["common/chat/: chat.cpp, jinja/, parsers/qwen3-coder.cpp, peg-parser.cpp, utf8.cpp, json-schema.cpp"]
         CC3["common/sampling/: sampling.cpp, reasoning-budget.cpp"]
         CC4["common/speculative/: speculative.cpp (DFlash2 Draft & p_path=0.4 Early Stop)"]
     end
 
-    subgraph tier_src ["Layer 3: Engine Orchestration (src/, 69,161 LOC / 66 files)"]
+    subgraph tier_src ["Layer 3: Engine Orchestration (include/ 1,445 LOC / 3 files + src/ 48,033 LOC / 59 files)"]
+        SR0["include/: nano.h, nano-ext.h (public layer boundary)"]
         SR1["src/runtime/: nano.cpp, nano-context.cpp, nano-graph.cpp, nano-batch.cpp, nano-grammar.cpp"]
         SR2["src/model/: nano-model.cpp, nano-model-loader.cpp, nano-mmap.cpp (O_DIRECT + io_uring PLE), nano-hparams.cpp"]
-        SR3["src/models/: qwen4exp-model.cpp, qwen4exp-ple.cpp, qwen4exp-qsa.cpp, qwen4exp-graph.cpp, dflash2.cpp, delta-net-base.cpp"]
-        SR4["src/memory/: nano-kv-cache.cpp, nano-kv-cells.h (AVX2), nano-memory-hybrid-idx.cpp, nano-memory-recurrent.cpp"]
-        SR5["src/moe/: moe-cache.cpp, moe-cache-borrow.cpp, moe-cache-copy.cpp, moe-cache-host.cpp, moe-cache-lru.h"]
+        SR3["src/models/: qwen4exp-{model,ple,qsa,gdn,graph}.cpp, dflash2.cpp"]
+        SR4["src/memory/: nano-kv-cache.cpp, nano-kv-cells.h (AVX2), nano-memory-hybrid.cpp, nano-memory-recurrent.cpp"]
+        SR5["src/moe/: moe-cache.cpp, moe-cache-{borrow,copy,host}.cpp, moe-cache-lru.h"]
     end
 
-    subgraph tier_ggml ["Layer 4: Tensor IR & Hardware Kernels (ggml/src/, 84,587 LOC / 218 files)"]
-        GG1["ggml/src/core/: ggml.c (51 Forward Ops), ggml-alloc.c, ggml-backend.cpp, ggml-quants.c, gguf.cpp"]
-        GG2["ggml/src/ggml-cuda/runtime/ & elementwise/: ggml-cuda.cu, graph.cuh, fusion.cu, internal-ops.cu, argmax.cu, argsort.cu, dsv4-hc.cu"]
+    subgraph tier_ggml ["Layer 4: Tensor IR & Hardware Kernels (ggml/src/, 76,296 LOC / 216 files)"]
+        GG1["ggml/src/core/: ggml.c (47 Forward Ops), ggml-alloc.c, ggml-backend.cpp, ggml-quants.c, gguf.cpp"]
+        GG2["ggml/src/ggml-cuda/runtime/ & elementwise/: ggml-cuda.cu, common.cuh, graph.cuh, fusion.cu, internal-ops.cu, argmax.cu, argsort.cu, dsv4-hc.cu"]
         GG3["ggml/src/ggml-cuda/attention/ & matmul/: fattn-vec-quant.cuh, lightning-indexer.cu, kv-window.cu, mm-small-k.cu, mmvq.cu, mmq.cu"]
         GG4["ggml/src/ggml-cuda/moe/, recurrent/ & speculative/: cache-ops.cu, host-call.cu, gated_delta_net.cu, dflash2-ops.cu, ple-sync.cu"]
-        GG5["ggml/src/ggml-cpu/: moe-fast/ (Q4K/Q5K/Q6K/Reduce ASM), quants/ (AVX2/VNNI q8_K), runtime/, ops/, tiled/"]
+        GG5["ggml/src/ggml-cpu/: moe-fast/ (Q4K/Q5K/Q6K/Reduce ASM), quants/ (AVX2/VNNI q8_K), runtime/ (cpu-common.h), ops/, tiled/"]
     end
 
     TS1 --> CC1
@@ -62,8 +63,10 @@ flowchart LR
     TS2 --> CC3
     TS2 --> CC4
     TP1 --> CC1
-    CC4 --> SR1
-    CC1 --> SR2
+    CC4 --> SR0
+    CC1 --> SR0
+    SR0 --> SR1
+    SR1 --> SR2
     SR1 --> SR3
     SR1 --> SR4
     SR1 --> SR5
@@ -77,50 +80,50 @@ flowchart LR
     GG1 --> GG5
 ```
 
-### 1.2 Binary Footprint Reduction (`q4-056` Bar vs `q4-057` Line, MiB)
+### 1.2 Binary Footprint Reduction (`q4-056` Bar vs `nano-059w6` Line, MiB)
 
 ```mermaid
 xychart-beta
-    title "DEF-057 Binary Footprint Reduction: q4-056 (Bar) vs q4-057 (Line) (MiB)"
+    title "Cumulative Binary Footprint: q4-056 (Bar) vs nano-059w6 (Line) (MiB)"
     x-axis ["Total", "ggml-cuda", "common", "libnano", "ggml-cpu", "libmtmd", "ggml-base"]
     y-axis "Size (MiB)" 0 --> 80
     bar [73.0, 58.0, 6.0, 3.7, 1.5, 0.9, 0.8]
-    line [34.0, 24.0, 3.8, 3.2, 0.6, 0.0, 0.5]
+    line [30.5, 21.8, 3.2, 2.3, 0.5, 0.0, 0.4]
 ```
 
 ### 1.3 Non-CUDA Library Shrinkage Zoom (MiB) & Footprint vs Throughput Retained (`%` of `q4-056`)
 
 ```mermaid
 xychart-beta
-    title "Core & Removed Shared Libraries: q4-056 (Bar) vs q4-057 (Line) (MiB)"
+    title "Core & Removed Shared Libraries: q4-056 (Bar) vs nano-059w6 (Line) (MiB)"
     x-axis ["common", "libnano", "ggml-cpu", "libmtmd", "ggml-base", "bench-impl", "quant-impl"]
     y-axis "Size (MiB)" 0 --> 7
     bar [6.0, 3.7, 1.5, 0.9, 0.8, 0.46, 0.13]
-    line [3.8, 3.2, 0.61, 0.0, 0.48, 0.0, 0.0]
+    line [3.2, 2.3, 0.51, 0.0, 0.44, 0.0, 0.0]
 ```
 
 ```mermaid
 xychart-beta
-    title "DEF-057 Surface Remaining vs 190k Performance Retained (% of q4-056)"
+    title "DEF-058 Surface Remaining vs 190k Performance Retained (% of nano-058)"
     x-axis ["Total MiB", "CUDA .so", "Files", "GGML Ops", "190k Tape", "190k Real"]
-    y-axis "Percent of q4-056 Baseline (%)" 0 --> 110
-    bar [46.6, 41.4, 45.2, 50.5, 100.0, 100.0]
+    y-axis "Percent of nano-058 Baseline (%)" 0 --> 110
+    bar [90.0, 94.0, 96.6, 92.2, 100.3, 100.3]
     line [100.0, 100.0, 100.0, 100.0, 100.0, 100.0]
 ```
 
-### 1.4 Monolith Decompositions and Footprint Summary (`8be5294 -> bc2e1c7`)
+### 1.4 Monolith Decompositions, Hierarchy Collapses, and Footprint Summary (`7a0dbc5 -> eadc088`)
 
-| Area / Artifact | `q4-056` | `q4-057` | Delta / Result |
+| Area / Artifact | `nano-058` (`7a0dbc5`) | `nano-059w6` (`eadc088`) | Delta / Result |
 |---|---:|---:|---|
-| Total build binaries (`libggml-cuda.so` + core libs) | `73 MiB` | **`34 MiB`** | **`-53.4%`** (`libggml-cuda.so` `58 -> 24 MiB`, `libmtmd/bench/quant` deleted) |
-| Tracked files / Git diff (`8be5294 -> bc2e1c7`) | `1,238` files | **`559` files** | **`-54.8%` files**, **`-383,459` net LOC** (`+27,603 / -411,062`) |
-| `GGML_OP_COUNT` / Autodiff / Dead Quants | `101` ops | **`51` ops** | **`-49.5%` ops**, backward engine removed, 19 dead quants pruned |
-| Strict unused warnings (`-Wall -Wextra -Wunused-*`) | Unaudited | **`0` warnings** | 103 dead `hparams`, 174 `LLM_KV`, 329 `LLM_TENSOR`, 243 `nano_layer` fields removed |
-| `tools/server/server-context.cpp` | `5,244 L` monolith | 6 units | `server-spec.h`, `server-slot.h`, `server-context-impl.h`, `server-loop.cpp`, `server-routes.cpp`, `server-context.cpp` |
-| `src/nano-moe-cache.cpp` | `3,694 L` monolith | 6 units (`src/moe/`) | `moe-cache.cpp`, `moe-cache-borrow.cpp`, `moe-cache-copy.cpp`, `moe-cache-host.cpp`, `moe-cache-internal.h`, `moe-cache-lru.h` |
-| `ggml/src/ggml-cuda/internal-ops.cu` | `2,781 L` monolith | 5 units | `runtime/internal-ops.cu`, `moe/cache-ops.cu`, `moe/host-call.cu`, `speculative/dflash2-ops.cu`, `speculative/ple-sync.cu` |
-| `ggml/src/ggml-cpu/moe-fast-x86.h` | `2,149 L` monolith | 6 headers (`moe-fast/`) | `moe-fast-common.h`, `moe-fast-q4k-asm.h`, `moe-fast-q5k-asm.h`, `moe-fast-q6k-asm.h`, `moe-fast-reduce-asm.h`, `moe-fast-x86.h` |
-| `src/models/qwen4exp.cpp` | `2,073 L` monolith | 5 units (`src/models/`) | `qwen4exp-internal.h`, `qwen4exp-model.cpp`, `qwen4exp-ple.cpp`, `qwen4exp-qsa.cpp`, `qwen4exp-graph.cpp` |
+| Total build binaries (9 real artifacts) | `33.86 MiB` | **`30.48 MiB`** | **`-10.0%`** (`-58.2%` vs pre-`DEF-057` `73 MiB`) |
+| Tracked files / Git diff (`7a0dbc5 -> eadc088`) | `558` files | **`539` files** | **`-19` files**, **`-44,162` net LOC** (`-427,665` from `8be5294`) |
+| `GGML_OP_COUNT` / Unary / GLU | `51` / `22` / `7` | **`47` / `8` / `1`** | `SWIGLU` only; `IQ4_NL` matmul & non-VMM CUDA pool removed |
+| Strict unused warnings & header DAG | `33` warn | **`0` warn, `0/0/0`** | `0` layer violations, `0` duplicate basenames, `0` include cycles |
+| `nano_model_base` / `nano_model` | 2-class hierarchy + 8 virtuals | Single `nano_model` | Self-pointer & 8 virtual dispatches removed |
+| `llm_build_delta_net_base` | Separate base class | `qwen4exp-gdn.cpp` | Methods folded into `nano_model_qwen4exp::graph` |
+| `nano_memory_hybrid_idx` | Subclass (1,110L) + `use_idx` | `nano-memory-hybrid.cpp` | Optional `filter_idx = nullptr`, no duplicated `init_batch`/`state_read` |
+| `common_chat_dialect` | Virtual interface + factory | 2 free functions | `common_chat_is_qwen3_coder`, `common_chat_params_qwen3_coder` |
+| `src/runtime/nano-ext.h` | Internal header leaking out | `include/nano-ext.h` | Public boundary; `common.h` -> `cpu-common.h`, `unicode.*` -> `utf8.*` |
 
 ---
 
@@ -475,26 +478,26 @@ Key low-level techniques validated through Phase 2:
 
 ### 7.1 190k-Context Throughput Progression (tok/s)
 
-Note: `Base` through `DEF-055` plot measured 190k fixed-tape totals (`NANO_SPEC_TAPE_TEXT=1`, `res.py`); `DEF-056` plots its 3-block real `--tools` ledger value (`202.2 tok/s` under `1.58` other cores); and `DEF-057` plots the final paired idle-host 3-block real `--tools` total (`205.6 tok/s` vs golden `q4-056` `205.5 tok/s`, `-0.1%` ms/round; paired fixed-tape `203.1 vs 203.1 tok/s`, `-0.0%` ms/round = zero regression).
+Note: `Base` through `DEF-055` plot measured 190k fixed-tape totals (`NANO_SPEC_TAPE_TEXT=1`, `res.py`); `DEF-056` plots its 3-block real `--tools` ledger value (`202.2 tok/s` under `1.58` other cores); `DEF-057` plots its paired idle-host real `--tools` total (`205.6 tok/s`); and `DEF-058` plots the final paired idle-host real `--tools` total (`206.7 tok/s` vs golden `nano-058` `206.0 tok/s`, `-0.4%` ms/round; paired fixed-tape `206.0 vs 205.6 tok/s`, `-0.1%` ms/round).
 
 ```mermaid
 xychart-beta
-    title "190k Context Throughput Progression: Baseline to DEF-057 (tok/s)"
-    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D041", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056", "D057"]
+    title "190k Context Throughput Progression: Baseline to DEF-058 (tok/s)"
+    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D041", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056", "D057", "D058"]
     y-axis "Throughput (tok/s)" 110 --> 220
-    bar [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 185.5, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2, 205.6]
-    line [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 185.5, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2, 205.6]
+    bar [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 185.5, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2, 205.6, 206.7]
+    line [123.7, 134.2, 140.0, 149.1, 161.1, 164.0, 174.3, 184.2, 185.5, 188.2, 192.1, 193.8, 195.6, 197.4, 200.4, 202.7, 202.2, 205.6, 206.7]
 ```
 
 ### 7.2 Per-Round Latency Progression (ms/round, Fixed Text Tape)
 
 ```mermaid
 xychart-beta
-    title "190k Context Fixed-Tape Round Latency: Baseline to DEF-057 (ms/round)"
-    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D041", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056", "D057"]
+    title "190k Context Fixed-Tape Round Latency: Baseline to DEF-058 (ms/round)"
+    x-axis ["Base", "D031", "D032", "D033", "D035", "D038", "D039", "D040", "D041", "D043", "D045", "D046", "D047", "D048", "D051", "D055", "D056", "D057", "D058"]
     y-axis "Latency (ms/round)" 15 --> 33
-    bar [30.99, 26.65, 25.58, 24.28, 22.40, 22.08, 20.55, 19.59, 19.45, 19.17, 18.75, 18.59, 18.48, 18.31, 18.04, 17.76, 17.93, 17.73]
-    line [30.99, 26.65, 25.58, 24.28, 22.40, 22.08, 20.55, 19.59, 19.45, 19.17, 18.75, 18.59, 18.48, 18.31, 18.04, 17.76, 17.93, 17.73]
+    bar [30.99, 26.65, 25.58, 24.28, 22.40, 22.08, 20.55, 19.59, 19.45, 19.17, 18.75, 18.59, 18.48, 18.31, 18.04, 17.76, 17.93, 17.73, 17.81]
+    line [30.99, 26.65, 25.58, 24.28, 22.40, 22.08, 20.55, 19.59, 19.45, 19.17, 18.75, 18.59, 18.48, 18.31, 18.04, 17.76, 17.93, 17.73, 17.81]
 ```
 
 ### 7.3 Subsystem Latency Before (Bar) vs After (Line) in Microseconds per Round
@@ -510,14 +513,14 @@ xychart-beta
     line [167, 291, 799, 189, 7, 143, 29, 18, 20]
 ```
 
-### 7.4 Final 190k Workload Category Throughput (`DEF-057`, Real Un-Taped `--tools`)
+### 7.4 Final 190k Workload Category Throughput (`DEF-058`, Real Un-Taped `--tools`)
 
 ```mermaid
 xychart-beta
-    title "Final Real Un-Taped 190k Throughput by Request Category (DEF-057, tok/s)"
+    title "Final Real Un-Taped 190k Throughput by Request Category (DEF-058, tok/s)"
     x-axis ["Prose", "Tool Calls", "Math", "Code", "Total Pool", "Cat Mean"]
     y-axis "Throughput (tok/s)" 0 --> 285
-    bar [140.8, 213.5, 263.2, 269.8, 205.6, 224.6]
+    bar [141.4, 214.9, 264.6, 271.2, 206.7, 225.7]
 ```
 
 ### 7.5 Detailed Component Latency Reduction Table
@@ -563,7 +566,8 @@ xychart-beta
 | [DEF-053](defects/DEF-053.md) | `7,530 + 553` | `18.00` (quiet) | `200.1` | `219.9` | CPU AVX2 weighted MoE reduce + PTX `host_add_ptx` + `async_reorder` fusion fix |
 | [DEF-055](defects/DEF-055.md) | `7,530 + 553` | `17.76` (quiet) | `202.7` | `223.2` | x86-64 AVX2/VNNI ASM `quantize_row_q8_K` (`14.1x-20.1x`) + bulk `hid_vec` |
 | [DEF-056](defects/DEF-056.md) | `7,530 + 553` | `18.14` real / `17.93` tape (`17.85 / 17.74` idle) | `202.2` real / `200.8` tape (`205.5 / 203.1` idle) | `220.3 / 221.1` (`224.4 / 223.9` idle) | Coherent `ld.global.cv` + FIFO `hdr[2]` async PLE fix; `KLD = 0.000000`, `6/6` 200k pass |
-| [DEF-057](defects/DEF-057.md) | `7,530 + 553` | **`17.84`** real / **`17.73`** tape | **`205.6`** real / **`203.1`** tape | **`224.6`** real / **`224.1`** tape | Waves 1-7 refactor: `-383,459` LOC, `73 -> 34 MiB`, `101 -> 51` ops, `0` warnings, `0.0%` regression |
+| [DEF-057](defects/DEF-057.md) | `7,530 + 553` | `17.84` real / `17.73` tape | `205.6` real / `203.1` tape | `224.6` real / `224.1` tape | Waves 1-7 refactor: `-383,459` LOC, `73 -> 34 MiB`, `101 -> 51` ops, `0` warnings, `0.0%` regression |
+| [DEF-058](defects/DEF-058.md) | `7,530 + 553` | **`17.75`** real / **`17.81`** tape | **`206.7`** real / **`206.0`** tape | **`225.7`** real / **`225.2`** tape | Deep DCE + DAG + collapse: `-44,162` LOC (`-427,665` cum.), `33.9 -> 30.5 MiB`, `51 -> 47` ops, `0` warn/viol, `-0.4%` real ms/r |
 
 ---
 
@@ -582,7 +586,7 @@ flowchart LR
         W4["Cut Critical-Path Launches & Serial Scans (DFlash2 DEF-042, Top-K DEF-048, Argmax DEF-049, CacheAssign DEF-051)"]
         W5["Zero-Spill x86-64 AVX2/VNNI ASM on CPU Critical Path (DEF-032, 041, 050, 053, 055)"]
         W6["Hide Cold Storage I/O & Drop RssAnon (Async io_uring PLE Behind L0 + PTX Dequant, DEF-052/056)"]
-        W7["Eliminate Dead Code & Decompose Monoliths (-383k LOC, 73->34 MiB, 0 Warnings, 0.0% Delta, DEF-057)"]
+        W7["Eliminate Dead Code, Decouple DAG & Collapse Hierarchies (-428k LOC, 73->30.5 MiB, 0 Warn, -0.4% Real ms/r, DEF-057/058)"]
     end
 
     subgraph ceilings ["Strategies Blocked by Physical Ceilings (WONTFIX / OPEN)"]
